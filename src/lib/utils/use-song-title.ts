@@ -10,14 +10,16 @@ import { displayTitle, formatTitleParts, type TitleCredit } from "./title";
 export function useDisplayTitle(): (
 	title: string,
 	keepTitle?: boolean,
+	artist?: string,
 ) => string {
 	const [settings] = useSettings();
 	return useCallback(
-		(title: string, keepTitle = false) =>
+		(title: string, keepTitle = false, artist?: string) =>
 			displayTitle(
 				title,
 				keepTitle ? "both" : settings.titleMode,
 				settings.cleanTitles,
+				artist,
 			),
 		[settings.cleanTitles, settings.titleMode],
 	);

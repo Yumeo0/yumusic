@@ -791,6 +791,32 @@ describe("cover markers and artist credit tails", () => {
 });
 
 describe("VTuber cover title shapes", () => {
+	test("colon-separated cover credits preserve the complete song title", () => {
+		const title = "Bling-Bang-Bang-Born：麻婆豆腐：歌ってみた";
+		const artist = "麻婆豆腐";
+		expect(displayTitle(title, "both", true, artist)).toBe(
+			"Bling-Bang-Bang-Born",
+		);
+		expect(main(title, artist)).toBe("Bling-Bang-Bang-Born");
+		expect(displayTitle(title, "both", false, artist)).toBe(title);
+		expect(detectTitleTags(title)).toContain("cover");
+		expect(main("Theme: Reprise: 麻婆豆腐: 歌ってみた", artist)).toBe(
+			"Theme: Reprise",
+		);
+		expect(main("Theme: Reprise: 歌ってみた", artist)).toBe("Theme: Reprise");
+	});
+
+	test("keeps the quoted song before the credited cover artist", () => {
+		const title = "『おどれ！VRダンス！』 Ninomae Ina'nis (Cover)";
+		const artist = "Ninomae Ina'nis (";
+		expect(formatTitleParts(title, "both", true, artist).main).toBe(
+			"おどれ！VRダンス！",
+		);
+		expect(formatArtistName(artist)).toBe("Ninomae Ina'nis");
+		expect(detectTitleTags(title)).toContain("cover");
+		expect(main("「全力」 妄想 (Cover)", artist)).toBe("妄想");
+	});
+
 	test("wrapped title + marker + cast bracket", () => {
 		const title =
 			"【オリジナルMV】「クノイチでも恋がしたい」歌ってみた【神楽めあ× 湊あくあ】";

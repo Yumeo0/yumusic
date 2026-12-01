@@ -100,7 +100,7 @@ function indexTracks(songs: PlaylistTrack[]): IndexedTrack[] {
 function orderTracks(
 	tracks: IndexedTrack[],
 	sort: PlaylistSort,
-	displayTitle: (title: string) => string,
+	displayTitle: ReturnType<typeof useDisplayTitle>,
 ): IndexedTrack[] {
 	if (sort === "newest") return tracks;
 	if (sort === "oldest") return [...tracks].reverse();
@@ -114,7 +114,9 @@ function orderTracks(
 	}
 	const byTitle = sort === "title-asc" || sort === "title-desc";
 	const names = tracks.map(({ song }) =>
-		byTitle ? displayTitle(song.title) : (song.artist ?? ""),
+		byTitle
+			? displayTitle(song.title, song.upload, song.artist)
+			: (song.artist ?? ""),
 	);
 	const direction = sort === "title-asc" || sort === "artist-asc" ? 1 : -1;
 	return [...tracks].sort(

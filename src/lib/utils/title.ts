@@ -55,6 +55,11 @@ const CHANNEL_MARKER = /(?:channel|ch\.|ちゃんねる|チャンネル)$/iu;
 /** Slash-separated alias form, e.g. "カグラナナchannel／ななかぐら". */
 const ALIAS_NAME = /^(.+?)\s*[／/]\s*(.+)$/u;
 
+/** Drops an opening parenthesis left behind by a stripped credit link. */
+export function stripDanglingArtistParen(name: string): string {
+	return name.replace(/(?<=\S)\s+[(（]\s*$/u, "");
+}
+
 /** One normalization step for an artist name, or null when nothing changes. */
 function normalizeArtistName(name: string): string | null {
 	// A channel marker before the slash makes the right half an alias of the
@@ -107,7 +112,7 @@ function normalizeArtistName(name: string): string | null {
  * unchanged.
  */
 export function formatArtistName(name: string): string {
-	let out = name.trim();
+	let out = stripDanglingArtistParen(name.trim());
 	for (let step = 0; step < 4; step++) {
 		const next = normalizeArtistName(out);
 		if (!next || next === out) break;
@@ -276,6 +281,14 @@ const COVER_BRACKET =
 	BRACKET_OPEN +
 	String.raw`\s*cover(?:ed)?\s*` +
 	BRACKET_CLOSE;
+
+/** A quoted song followed by its performer and a bare cover marker. */
+const QUOTED_COVER_CREDIT = new RegExp(
+	String.raw`^\s*(?:『([^』]+)』|「([^」]+)」)\s+(.+?)` +
+		COVER_BRACKET +
+		String.raw`\s*$`,
+	"iu",
+);
 
 /**
  * Whether a split credit entry is a marker or descriptor rather than a name —
@@ -466,6 +479,20 @@ export function formatTitleParts(
 		const extracted = extractCredits(title);
 		credits = dropRedundantAuthors(extracted.credits, coverArtists);
 		title = extracted.title;
+		// Confirm the performer before removing a cover credit that could be
+		// part of the song title.
+		const quotedCover = title.match(QUOTED_COVER_CREDIT);
+		const colonCover = title.match(COLON_COVER_CREDIT);
+		const performer = quotedCover?.[3] ?? colonCover?.[2];
+		if (
+			performer &&
+			artist &&
+			artistKey(formatArtistName(performer)) ===
+				artistKey(formatArtistName(artist))
+		) {
+			const song = quotedCover?.[1] ?? quotedCover?.[2] ?? colonCover?.[1];
+			title = song?.trim() || title;
+		}
 		// "Bao - girls like me don't cry (cover)": shed an artist prefix
 		// before the cover cleanup would mistake the song for the performer
 		// ("Song - Performer (cover)" shape).
@@ -719,9 +746,18 @@ export function stripArtistSuffix(title: string, artist?: string): string {
  */
 type NoiseRule = RegExp | { pattern: RegExp; replacement: string };
 
-/** Bare "歌ってみた" marker, optionally carrying a "Ver.<performer>" credit. */
-const BARE_COVER_MARKER =
-	/\s*[歌弾踊叩]ってみた(?:\s*ver(?:sion)?\.?\s*\S{1,60})?\s*$/iu;
+/** "歌ってみた" marker, optionally carrying a "Ver.<performer>" credit. */
+const JAPANESE_COVER_TAIL = String.raw`[歌弾踊叩]ってみた(?:\s*ver(?:sion)?\.?\s*\S{1,60})?\s*$`;
+const BARE_COVER_MARKER = new RegExp(
+	String.raw`\s*(?:[:：]\s*)?` + JAPANESE_COVER_TAIL,
+	"iu",
+);
+
+/** A cover upload titled "Song：Performer：歌ってみた". */
+const COLON_COVER_CREDIT = new RegExp(
+	String.raw`^(.+?)\s*[:：]\s*([^:：]{1,60}?)\s*[:：]\s*` + JAPANESE_COVER_TAIL,
+	"iu",
+);
 
 const TITLE_NOISE: NoiseRule[] = [
 	// Treat official audio labels as upload packaging, not a song version.

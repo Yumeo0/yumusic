@@ -4,6 +4,7 @@ import {
 	formatTitleParts,
 	splitDualTitle,
 	splitLeadingPerformers,
+	stripDanglingArtistParen,
 } from "./title";
 
 /**
@@ -118,7 +119,7 @@ function stripOriginalNote(value: string): string {
 /** Cleans a credit value: drops links/handles and surrounding punctuation. */
 function cleanValue(raw: string): string | null {
 	const value = raw
-		.replace(/https?:\/\/\S+/gi, " ")
+		.replace(/[(（]\s*https?:\/\/\S+\s*[)）]|https?:\/\/\S+/giu, " ")
 		.replace(/(?<![\p{L}\p{N}])@[\w.]+/gu, " ")
 		.replace(/\s+/g, " ")
 		.replace(/^[\s\-–—:：·・]+|[\s\-–—:：·・,，、&]+$/g, "")
@@ -390,8 +391,8 @@ function linkedArtistIds(song: Song, description: string): Map<string, string> {
  * artist through the description's @handles and profile links ("La+
  * Darknesss" ↔ "@LaplusDarknesss"). Performers parsed from the original
  * title's credits ("A×B「Song」" lists, cover casts) carry over when the
- * description replaces the title. Returns the same object when the
- * description was already applied or adds nothing.
+ * description replaces the title. Returns the same object when the stored
+ * description and artist credit are up to date or there is no description.
  */
 export function applySongDescription<T extends Song>(
 	song: T,
@@ -403,7 +404,12 @@ export function applySongDescription<T extends Song>(
 		full.length > MAX_STORED_DESCRIPTION_LENGTH
 			? full.slice(0, MAX_STORED_DESCRIPTION_LENGTH)
 			: full;
-	if (song.description === text) return song;
+	if (
+		song.description === text &&
+		stripDanglingArtistParen(song.artist) === song.artist
+	) {
+		return song;
+	}
 	const next = { ...song, description: text };
 	const credits = parseDescriptionCredits(full, song.title);
 	if (!credits) return next;
@@ -412,7 +418,17 @@ export function applySongDescription<T extends Song>(
 	// so a featured performer renders as a link even without the artist role.
 	const linked = linkedArtistIds(song, full);
 	if (linked.size > 0) {
-		const creditIds = [...(next.creditIds ?? [])];
+		const creditIds: NonNullable<Song["creditIds"]> = [];
+		for (const credit of next.creditIds ?? []) {
+			const name = stripDanglingArtistParen(credit.name);
+			if (
+				!creditIds.some(
+					(entry) => entry.name === name && entry.id === credit.id,
+				)
+			) {
+				creditIds.push({ name, id: credit.id });
+			}
+		}
 		for (const [name, id] of linked) {
 			if (!creditIds.some((credit) => sameArtistName(credit.name, name))) {
 				creditIds.push({ name, id });
@@ -441,7 +457,7 @@ export function applySongDescription<T extends Song>(
 				const match = existing.find((artist) =>
 					sameArtistName(artist.name, name),
 				);
-				const resolved = match?.name ?? name;
+				const resolved = match ? stripDanglingArtistParen(match.name) : name;
 				// An exact match without an id still benefits from the
 				// description's channel links.
 				const id = match?.id ?? linked.get(name);

@@ -9,6 +9,8 @@
 ### Bug fixes
 
 - Fixed paused Discord Rich Presence lingering on desktop when YuMusic is in the background.
+- Fixed cover uploads displaying the performer as the title or cutting off part of a hyphenated song title.
+- Fixed stray parentheses in vocalist names when the video description links to a performer’s profile.
 
 ## [1.2.0] - 2026-11-26
 

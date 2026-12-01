@@ -114,6 +114,34 @@ describe("parseDescriptionCredits", () => {
 });
 
 describe("applySongDescription", () => {
+	test("keeps the singer's linked credit when a profile URL is parenthesized", () => {
+		const name = "Ninomae Ina'nis";
+		const id = "UCeSflFgEVmvwChpTB0lLO1w";
+		const artist = { name, id };
+		const malformed = { name: `${name} (`, id };
+		const original = song({
+			id: "5KCpe82_jW4",
+			title: `『おどれ！VRダンス！』 ${name} (Cover)`,
+			artist: name,
+			artistId: id,
+			artists: [artist],
+			creditIds: [artist],
+			upload: true,
+		});
+		const description =
+			"◆Original Music: おどれ！VRダンス！ / 和田たけあき(くらげP)\n◆Vocals: Ninomae Ina'nis (https://twitter.com/ninomaeinanis)";
+		expect(parseDescriptionCredits(description)?.artist).toBe(name);
+		const expected = { ...original, description };
+		expect(applySongDescription(original, description)).toEqual(expected);
+		const cached: Song = {
+			...expected,
+			artist: malformed.name,
+			artists: [malformed],
+			creditIds: [artist, malformed],
+		};
+		expect(applySongDescription(cached, description)).toEqual(expected);
+	});
+
 	test("adopts the description's singer and song when the title credits them", () => {
 		const updated = applySongDescription(
 			song(),
