@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
 	cleanUpTitle,
+	creditedVideoArtist,
 	detectTitleTags,
 	displayTitle,
 	formatArtistName,
@@ -16,6 +17,14 @@ const main = (title: string, artist?: string) =>
 	formatTitleParts(title, "original", true, artist).main;
 
 describe("noise, credit and decoration tails", () => {
+	test("numbered soundtrack titles display the track name", () => {
+		const title = "ブルーアーカイブ Blue Archive OST 5. Colorful Mess";
+		expect(main(title, "MO2")).toBe("Colorful Mess");
+		expect(displayTitle(title, "both", false, "MO2")).toBe(title);
+		expect(scrobbleTitle(title, "MO2").trackName).toBe("Colorful Mess");
+		expect(main("Game OST 5", "Uploader")).toBe("Game OST 5");
+	});
+
 	test("official audio labels are removed from uploader titles", () => {
 		const title = "Fox Stevenson - Human In The Evening (Official Audio)";
 		expect(main(title, "Fox Stevenson")).toBe("Human In The Evening");
@@ -38,6 +47,94 @@ describe("noise, credit and decoration tails", () => {
 		expect(parts.main).toBe("Song");
 		expect(parts.feats).toEqual(["Guest"]);
 		expect(main("Song (Audio Mix)")).toBe("Song (Audio Mix)");
+	});
+
+	test("bilingual video titles use the quoted song and its original feature credit", () => {
+		const title =
+			"wowaka 『ローリンガール』feat. 初音ミク / wowaka - Rollin Girl (Official Video) ft. Hatsune Miku";
+		const artist = "hitorie";
+		for (const upload of [undefined, true]) {
+			expect(formatTitleParts(title, "original", true, artist, upload)).toEqual(
+				{
+					main: "ローリンガール",
+					feats: ["初音ミク"],
+					credits: [],
+					coverArtists: [],
+				},
+			);
+			expect(displayTitle(title, "translation", true, artist, upload)).toBe(
+				"Rollin Girl (feat. 初音ミク)",
+			);
+			expect(displayTitle(title, "both", true, artist, upload)).toBe(
+				"ローリンガール / Rollin Girl (feat. 初音ミク)",
+			);
+		}
+		expect(displayTitle(title, "original", false, artist)).toBe(title);
+		expect(scrobbleTitle(title, artist).trackName).toBe(
+			"ローリンガール (feat. 初音ミク)",
+		);
+	});
+
+	test("a quoted video title without a translation keeps both vocalists", () => {
+		const song = {
+			title: "wowaka 『ワールズエンド・ダンスホール』feat. 初音ミク＆巡音ルカ",
+			artist: "hitorie",
+			artistId: "UCxMijt1N7bsZEslRHpVOkHw",
+		};
+		for (const mode of ["original", "translation", "both"] as const) {
+			expect(
+				formatTitleParts(song.title, mode, true, song.artist, true),
+			).toEqual({
+				main: "ワールズエンド・ダンスホール",
+				feats: ["初音ミク", "巡音ルカ"],
+				credits: [],
+				coverArtists: [],
+			});
+		}
+		expect(creditedVideoArtist(song)).toEqual({
+			name: "wowaka",
+			id: undefined,
+		});
+		expect(scrobbleTitle(song.title, song.artist).trackName).toBe(
+			"ワールズエンド・ダンスホール (feat. 初音ミク & 巡音ルカ)",
+		);
+	});
+
+	test("series labels and music video labels do not become artist credits", () => {
+		for (const title of [
+			"Series 『曲名』",
+			"Artist MV - 『曲名』 feat. Guest",
+		]) {
+			expect(creditedVideoArtist({ title, artist: "Channel" })).toBeNull();
+		}
+	});
+
+	test("the repeated artist credit keeps only a matching channel link", () => {
+		const song = {
+			title:
+				"wowaka 「ローリンガール」 ／ WOWAKA – Rollin Girl ft. Hatsune Miku",
+			artist: "hitorie",
+			artistId: "UCxMijt1N7bsZEslRHpVOkHw",
+		};
+		expect(creditedVideoArtist(song)).toEqual({
+			name: "wowaka",
+			id: undefined,
+		});
+		expect(
+			creditedVideoArtist({
+				...song,
+				title: song.title.replace("WOWAKA", "Other"),
+			}),
+		).toBeNull();
+		expect(
+			creditedVideoArtist({
+				...song,
+				creditIds: [{ name: "WOWAKA", id: "UC-wowaka" }],
+			}),
+		).toEqual({ name: "wowaka", id: "UC-wowaka" });
+		expect(displayTitle(song.title, "original", true, song.artist)).toBe(
+			"ローリンガール (feat. Hatsune Miku)",
+		);
 	});
 
 	test("artist MV wrappers keep the quoted song title", () => {
@@ -351,6 +448,35 @@ describe("noise, credit and decoration tails", () => {
 		expect(parts.credits).toEqual([
 			{ tag: "remix", author: "Aiobahn & Jh-Anu" },
 		]);
+	});
+
+	test("numbered track titles put the song before the feature and artist credits", () => {
+		const song = {
+			title: "02. Rolling Girl ft. Hatsune Miku - Wowaka",
+			artist: "Lucy -senpai",
+			artistId: "UCX6vS1Q2KAzEPv9f2hFKnWw",
+		};
+		expect(formatTitleParts(song.title, "original", true, song.artist)).toEqual(
+			{
+				main: "Rolling Girl",
+				feats: ["Hatsune Miku"],
+				credits: [],
+				coverArtists: [],
+			},
+		);
+		expect(creditedVideoArtist(song)).toEqual({
+			name: "Wowaka",
+			id: undefined,
+		});
+		expect(
+			creditedVideoArtist({ ...song, title: "02. Track ft. Guest - Live" }),
+		).toBeNull();
+		expect(
+			creditedVideoArtist({
+				title: "02. Artist ft. Guest - Song",
+				artist: "Artist",
+			}),
+		).toBeNull();
 	});
 
 	test("repeated title halves collapse to one", () => {
@@ -755,13 +881,11 @@ describe("cover markers and artist credit tails", () => {
 		expect(detectTitleTags(title)).toContain("cover");
 	});
 
-	test("uploader titles keep their whole string in every mode", () => {
-		// A reupload's raw title ("Artist - Song") is shown as-is: display
-		// sites pass "both" for songs marked as uploads (no release behind
-		// them), because the pair is not an original/translation form.
+	test("ambiguous artist-title uploads stay whole in every mode", () => {
 		const title = "かめりあ - Towards the Horizon";
-		expect(displayTitle(title, "both", true)).toBe(title);
-		// The default parse reads the same string as a dual title instead…
+		for (const mode of ["original", "translation", "both"] as const) {
+			expect(displayTitle(title, mode, true, undefined, true)).toBe(title);
+		}
 		expect(displayTitle(title, "original", true)).toBe("かめりあ");
 	});
 

@@ -13,10 +13,9 @@ export interface Song {
 	/** Uploader description; its credits refine the title and artist. */
 	description?: string;
 	/**
-	 * Uploader video without a music release behind it (no album). Its title
-	 * is the uploader's own string — e.g. "かめりあ - Towards the Horizon" —
-	 * and is shown as-is instead of being read as an original/translation
-	 * pair. Undefined means "not checked" (normal parsing).
+	 * Uploader video without a music release behind it (no album). A plain
+	 * "Artist - Song" title such as "かめりあ - Towards the Horizon" stays whole.
+	 * Undefined means "not checked" (normal parsing).
 	 */
 	upload?: boolean;
 	/**

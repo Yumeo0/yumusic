@@ -11,10 +11,7 @@ export function applySongEnrichment<S extends Song>(
 	enrichment: SongEnrichment,
 ): S {
 	const { description, upload } = enrichment;
-	const described =
-		description && !song.description
-			? applySongDescription(song, description)
-			: song;
+	const described = applySongDescription(song, song.description || description);
 	return upload && described.upload === undefined
 		? { ...described, upload }
 		: described;

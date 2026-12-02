@@ -30,7 +30,9 @@ import type { Song } from "@/lib/music/song";
 import { shareSong } from "@/lib/services/share";
 import { type Settings, useSettings } from "@/lib/stores/settings";
 import { showToast } from "@/lib/stores/toast";
+import { applySongDescription } from "@/lib/utils/description";
 import {
+	creditedVideoArtist,
 	detectTitleTags,
 	displayTitle,
 	formatArtistName,
@@ -67,11 +69,9 @@ async function copySongData(
 ) {
 	const description =
 		song.description ?? (await fetchSongDescription(song.id)) ?? undefined;
+	const described = applySongDescription(song, description);
 	const seconds =
 		knownDuration > 0 ? knownDuration : parseDuration(song.duration);
-	// Uploader videos keep their raw title: no dual-language parsing applies.
-	const mode = song.upload ? "both" : settings.titleMode;
-	const originalMode = song.upload ? "both" : "original";
 	const data = {
 		...song,
 		description,
@@ -79,23 +79,28 @@ async function copySongData(
 		length: seconds > 0 ? formatDuration(seconds) : undefined,
 		lengthSeconds: seconds > 0 ? Math.round(seconds) : undefined,
 		displayTitle: displayTitle(
-			song.title,
-			mode,
+			described.title,
+			settings.titleMode,
 			settings.cleanTitles,
-			song.artist,
+			described.artist,
+			song.upload,
 		),
-		displayArtist: formatArtistName(song.artist),
+		displayArtist:
+			creditedVideoArtist(described)?.name ??
+			formatArtistName(described.artist),
 		originalTitle: displayTitle(
-			song.title,
-			originalMode,
+			described.title,
+			"original",
 			settings.cleanTitles,
-			song.artist,
+			described.artist,
+			song.upload,
 		),
 		parsedTitle: formatTitleParts(
-			song.title,
-			originalMode,
+			described.title,
+			"original",
 			settings.cleanTitles,
-			song.artist,
+			described.artist,
+			song.upload,
 		),
 		tags: detectTitleTags(song.title),
 	};
@@ -265,9 +270,10 @@ export function SongContextMenu({
 												void copyText(
 													displayTitle(
 														song.title,
-														song.upload ? "both" : "original",
+														"original",
 														settings.cleanTitles,
 														song.artist,
+														song.upload,
 													),
 													"Original title",
 												)

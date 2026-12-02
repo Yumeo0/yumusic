@@ -2,7 +2,11 @@ import { Fragment } from "react";
 import { useNavigate } from "react-router-dom";
 import type { Song } from "@/lib/music/song";
 import { closeNowPlaying } from "@/lib/player/player-ui";
-import { formatArtistName, mergeArtistNames } from "@/lib/utils/title";
+import {
+	creditedVideoArtist,
+	formatArtistName,
+	mergeArtistNames,
+} from "@/lib/utils/title";
 import { useFormatTitle } from "@/lib/utils/use-song-title";
 import { cn } from "@/lib/utils/utils";
 import { artistSubtitle } from "@/lib/youtube/youtube.utils";
@@ -81,8 +85,10 @@ export function ArtistLinks({
 	});
 	const list = (song.artists ?? []).map(cleanCredit).filter((a) => a.name);
 	const { feats, coverArtists } = formatTitle(song.title, song.artist);
-	const primaries =
-		list.length > 0
+	const videoArtist = creditedVideoArtist(song);
+	const primaries = videoArtist
+		? [videoArtist]
+		: list.length > 0
 			? list
 			: [cleanCredit({ name: song.artist, id: song.artistId })];
 	// Cover performers lack channel ids, so they render as plain names after

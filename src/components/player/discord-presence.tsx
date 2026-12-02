@@ -5,7 +5,11 @@ import { useSettings } from "@/lib/stores/settings";
 import { loadCoverCrop } from "@/lib/utils/cover-crop";
 import { discordArtworkUrl } from "@/lib/utils/discord-artwork";
 import { IS_ANDROID, proxiedImageUrl } from "@/lib/utils/tauri";
-import { displayTitle, formatArtistName } from "@/lib/utils/title";
+import {
+	creditedVideoArtist,
+	displayTitle,
+	formatArtistName,
+} from "@/lib/utils/title";
 import { getArtistAvatar } from "@/lib/youtube/channel-data";
 
 /**
@@ -26,13 +30,14 @@ export function DiscordPresenceSync() {
 	const [mediaDuration, setMediaDuration] = useState(0);
 
 	const songId = currentSong?.id;
-	const artist = currentSong?.artist ?? "";
+	const videoArtist = currentSong && creditedVideoArtist(currentSong);
+	const artist = videoArtist?.name ?? currentSong?.artist ?? "";
 	const title = displayTitle(
 		currentSong?.title ?? "",
-		// Uploader videos keep their raw title (no original/translation split).
-		currentSong?.upload ? "both" : settings.titleMode,
+		settings.titleMode,
 		settings.cleanTitles,
 		artist,
+		currentSong?.upload,
 	);
 	const cover = currentSong?.thumbnail ?? "";
 	const [discordCover, setDiscordCover] = useState({ source: "", url: "" });
@@ -51,8 +56,9 @@ export function DiscordPresenceSync() {
 			cancelled = true;
 		};
 	}, [cover, settings.discordRpc]);
-	const artistId =
-		currentSong?.artistId ?? currentSong?.artists?.find((a) => a.id)?.id;
+	const artistId = videoArtist
+		? videoArtist.id
+		: (currentSong?.artistId ?? currentSong?.artists?.find((a) => a.id)?.id);
 	const discordEnabled = settings.discordRpc;
 	const [pauseTimedOut, setPauseTimedOut] = useState(false);
 	const discordIdle = pauseTimedOut && !isPlaying;

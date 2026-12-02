@@ -7,7 +7,11 @@ import {
 	type NativeAudioEvent,
 } from "@/lib/player/native-audio";
 import { useSettings } from "@/lib/stores/settings";
-import { displayTitle, formatArtistName } from "@/lib/utils/title";
+import {
+	creditedVideoArtist,
+	displayTitle,
+	formatArtistName,
+} from "@/lib/utils/title";
 
 interface MediaControlPayload {
 	action: string;
@@ -118,13 +122,16 @@ export function MediaSessionSync() {
 	const title = currentSong
 		? displayTitle(
 				currentSong.title,
-				// Uploader videos keep their raw title.
-				currentSong.upload ? "both" : settings.titleMode,
+				settings.titleMode,
 				settings.cleanTitles,
 				currentSong.artist,
+				currentSong.upload,
 			)
 		: null;
-	const artist = currentSong ? formatArtistName(currentSong.artist) : null;
+	const artist = currentSong
+		? (creditedVideoArtist(currentSong)?.name ??
+			formatArtistName(currentSong.artist))
+		: null;
 	const cover = currentSong?.thumbnail ?? null;
 	const songId = currentSong?.id ?? null;
 

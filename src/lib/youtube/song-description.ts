@@ -2,7 +2,12 @@ import type { Song } from "@/lib/music/song";
 import type { SongEnrichment } from "@/lib/music/song-enrichment";
 import { titleNeedsDescription } from "@/lib/utils/description";
 import { LruCache } from "@/lib/utils/lru-cache";
-import { formatTitleParts, splitDualTitle } from "@/lib/utils/title";
+import {
+	formatTitleParts,
+	soundtrackTrackTitle,
+	splitDualTitle,
+	splitNumberedTrackTitle,
+} from "@/lib/utils/title";
 import { getYoutubeClient } from "./client-session";
 import { getTrackQueueMeta } from "./track-meta";
 import { isVideoId } from "./youtube.utils";
@@ -137,12 +142,21 @@ export function createSongRowEnrichment(deliver: DeliverEnrichment) {
 			for (const song of songs) {
 				if (!isVideoId(song.id)) continue;
 				// Playback supplies its own description for the current song.
-				if (
-					song.id !== playingId &&
-					!song.description &&
-					(titleNeedsDescription(song) || resolved.has(song.id))
-				) {
-					descriptions.add(song.id);
+				if (song.id !== playingId) {
+					if (
+						song.description &&
+						(splitNumberedTrackTitle(song.title) ||
+							soundtrackTrackTitle(song.title))
+					) {
+						if (!resolved.has(song.id))
+							rememberSongDescription(song.id, song.description);
+						descriptions.add(song.id);
+					} else if (
+						!song.description &&
+						(titleNeedsDescription(song) || resolved.has(song.id))
+					) {
+						descriptions.add(song.id);
+					}
 				}
 				if (needsUploadCheck(song)) uploads.add(song.id);
 			}

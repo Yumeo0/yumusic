@@ -32,7 +32,7 @@ export function SongTitle({
 }: {
 	title: string;
 	artist?: string;
-	/** Uploader video: show the raw title without dual-language parsing. */
+	/** Preserve ambiguous artist-title pairs on uploader videos. */
 	keepTitle?: boolean;
 }) {
 	const formatTitle = useFormatTitle();

@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { Song } from "@/lib/music/song";
+import { applySongEnrichment } from "@/lib/music/song-enrichment";
 import {
 	applySongDescription,
 	parseDescriptionCredits,
 	titleNeedsDescription,
 } from "./description";
+import { formatTitleParts } from "./title";
 
 const song = (overrides: Partial<Song> = {}): Song => ({
 	id: "ltHkpEmf_mo",
@@ -114,6 +116,80 @@ describe("parseDescriptionCredits", () => {
 });
 
 describe("applySongDescription", () => {
+	test("uses an explicit composer credit for a numbered soundtrack upload", () => {
+		const description =
+			"Composer: KARUT (Twitter: https://twitter.com/triplebullets)";
+		const raw = song({
+			id: "OF9cu3cutj0",
+			title: "ブルーアーカイブ Blue Archive OST 5. Colorful Mess",
+			artist: "MO2",
+			artistId: "UCHMLXT0wc0jCQba_uuEcB0w",
+			artists: [{ name: "MO2", id: "UCHMLXT0wc0jCQba_uuEcB0w" }],
+			description,
+		});
+		expect(titleNeedsDescription(raw)).toBe(true);
+		const enriched = applySongEnrichment(raw, { description });
+		expect(enriched.title).toBe("Colorful Mess");
+		expect(enriched.artist).toBe("KARUT");
+		expect(enriched.artists).toEqual([{ name: "KARUT" }]);
+		expect(enriched.artistId).toBeUndefined();
+		expect(applySongDescription(enriched, description)).toBe(enriched);
+		expect(
+			applySongDescription({ ...raw, title: "Colorful Mess" }, description)
+				.artist,
+		).toBe("MO2");
+		expect(
+			applySongDescription(raw, `${description}\nComposer: Someone Else`)
+				.artist,
+		).toBe("MO2");
+		expect(
+			applySongDescription(raw, `${description}\nArtist: MO2`).artist,
+		).toBe("MO2");
+	});
+
+	test("a matching numbered heading and composer resolve the original title and artist", () => {
+		const description =
+			"02. ローリンガール\nVocal: Hatsune Miku\nMusic and lyrics: wowaka";
+		const raw = song({
+			id: "Mhfo7AK2-Bc",
+			title: "02. Rolling Girl ft. Hatsune Miku - Wowaka",
+			artist: "Lucy -senpai",
+			artistId: "UCX6vS1Q2KAzEPv9f2hFKnWw",
+			artists: [{ name: "Lucy -senpai", id: "UCX6vS1Q2KAzEPv9f2hFKnWw" }],
+			upload: true,
+		});
+		const updated = applySongDescription(raw, description);
+		expect(updated.artist).toBe("wowaka");
+		expect(updated.artistId).toBeUndefined();
+		expect(updated.artists).toEqual([{ name: "wowaka" }]);
+		for (const [mode, main] of [
+			["original", "ローリンガール"],
+			["translation", "Rolling Girl"],
+			["both", "ローリンガール // Rolling Girl"],
+		] as const) {
+			const parsed = formatTitleParts(
+				updated.title,
+				mode,
+				true,
+				updated.artist,
+				updated.upload,
+			);
+			expect(parsed.main).toBe(main);
+			expect(parsed.feats).toEqual(["Hatsune Miku"]);
+		}
+		const cached: Song = { ...raw, description };
+		expect(applySongEnrichment(cached, { description })).toEqual(updated);
+		expect(applySongDescription(updated, description)).toBe(updated);
+		for (const unmatched of [
+			description.replace("02.", "03."),
+			description.replace("wowaka", "Other"),
+		]) {
+			const unchanged = applySongDescription(raw, unmatched);
+			expect(unchanged.title).toBe(raw.title);
+			expect(unchanged.artist).toBe(raw.artist);
+		}
+	});
+
 	test("keeps the singer's linked credit when a profile URL is parenthesized", () => {
 		const name = "Ninomae Ina'nis";
 		const id = "UCeSflFgEVmvwChpTB0lLO1w";

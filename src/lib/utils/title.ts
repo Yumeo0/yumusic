@@ -1,3 +1,5 @@
+import type { Song } from "@/lib/music/song";
+
 export type TitleMode = "both" | "original" | "translation";
 
 /**
@@ -12,11 +14,15 @@ const LATIN_ONLY = /^[\p{Script=Latin}\p{M}\p{N}\p{P}\p{S}\s]+$/u;
 
 export function splitDualTitle(
 	title: string,
+	explicitOnly = false,
 ): { original: string; translation: string } | null {
 	// Typographic hyphens (U+2010–U+2015) are folded to the ASCII " - " form
 	// YouTube uses, so "音乃瀬奏 ‐ ReGLOSS" splits like "Name - Reading".
 	const normalized = title.replace(/\s[\u2010-\u2015]\s/gu, " - ");
-	for (const separator of [" - ", " / ", "／", "//"]) {
+	const separators = explicitOnly
+		? [" // "]
+		: [" // ", " - ", " / ", "／", "//"];
+	for (const separator of separators) {
 		const idx = normalized.lastIndexOf(separator);
 		if (idx <= 0 || idx >= normalized.length - separator.length) continue;
 		const left = normalized.slice(0, idx).trim();
@@ -29,9 +35,9 @@ export function splitDualTitle(
 }
 
 /** Applies the dual-title display mode to a cleaned title. */
-function applyMode(main: string, mode: TitleMode): string {
+function applyMode(main: string, mode: TitleMode, upload: boolean): string {
 	if (mode === "both") return main;
-	const split = splitDualTitle(main);
+	const split = splitDualTitle(main, upload);
 	if (!split) return main;
 	return mode === "original" ? split.original : split.translation;
 }
@@ -254,10 +260,10 @@ function splitFeatTail(tail: string): { names: string; song?: string } {
 	return { names: match[1].trim(), song: match[2].trim() };
 }
 
-/** Splits a featured-artist list on commas, Japanese commas and " & ". */
+/** Splits featured artists on commas, full-width ampersands and " & ". */
 function splitArtistList(raw: string): string[] {
 	return raw
-		.split(/\s*[，,]\s*|\s+&\s+/)
+		.split(/\s*[，,＆]\s*|\s+&\s+/)
 		.map((name) => name.trim())
 		.filter(Boolean);
 }
@@ -266,6 +272,94 @@ function splitArtistList(raw: string): string[] {
 export function joinArtists(feats: string[]): string {
 	if (feats.length <= 2) return feats.join(" & ");
 	return `${feats.slice(0, -1).join(", ")} & ${feats[feats.length - 1]}`;
+}
+
+/** "Artist 『曲名』feat. ゲスト", optionally followed by the translated video title. */
+const QUOTED_VIDEO_TITLE =
+	/^([^『「/／]{1,60}?)\s*(?:『([^』]+)』|「([^」]+)」)([^/／]*)(?:[/／]\s*\1\s+[-\u2010-\u2015]\s+(.+))?$/iu;
+
+function splitQuotedVideoTitle(title: string) {
+	const match = title.match(QUOTED_VIDEO_TITLE);
+	if (!match) return null;
+	const [, prefix, cornerQuote, doubleCornerQuote, tail, translatedTitle] =
+		match;
+	const artist = prefix.trim();
+	const original = (cornerQuote ?? doubleCornerQuote).trim();
+	const translation = translatedTitle?.trim();
+	if (!artist || !original) return null;
+	if (
+		translation !== undefined &&
+		(!NON_LATIN.test(original) || !isLatinName(translation))
+	) {
+		return null;
+	}
+	const { main, feats } = splitFeaturedTitle(tail.trim());
+	if (main) return null;
+	// Untranslated titles need a feature credit and a single artist prefix.
+	// Performer lists and video labels such as "Artist MV -" have their own rules.
+	if (
+		!translation &&
+		(feats.length === 0 || /[×✕]|[-\u2010-\u2015]$/u.test(artist))
+	) {
+		return null;
+	}
+	return { artist, original, translation, feats };
+}
+
+/** Reads the track number and the text after it from a tracklist entry. */
+export function splitTrackNumber(title: string) {
+	const match = title.match(/^\s*(\d{1,3})[.．]\s+(\S.*)$/u);
+	return match ? { number: Number(match[1]), title: match[2].trim() } : null;
+}
+
+/** "Game Name OST 5. Track Name" uses the numbered entry as the song title. */
+export function soundtrackTrackTitle(title: string): string | undefined {
+	const entry = title.match(/^\s*\S.*?\s+OST\s+(\d.*)$/iu)?.[1];
+	return entry ? splitTrackNumber(entry)?.title : undefined;
+}
+
+/** Version labels and role markers that can follow a title separator. */
+export function startsWithTitleQualifier(text: string): boolean {
+	return /^(?:feat|ft|featuring|cover(?:ed)?|remix|rmx|ver|version|inst|instrumental|mv|m\/v|pv|official|lyrics?|english|japanese|korean|chinese|romaji|live|acoustic|karaoke|demo|extended|remaster(?:ed)?|nightcore|sped|slowed|reverb|lofi|tv)\b/i.test(
+		text,
+	);
+}
+
+/** "02. Song ft. Guest - Artist" puts the song before both artist credits. */
+export function splitNumberedTrackTitle(title: string, knownArtist?: string) {
+	const track = splitTrackNumber(title);
+	const credit = track?.title.match(
+		/^(.+)\s+[-–—]\s+([^()（）【】[\]]{1,60})$/u,
+	);
+	if (!track || !credit) return null;
+	const artist = credit[2].trim();
+	if (!artist || startsWithTitleQualifier(artist)) return null;
+	const { main, feats } = splitFeaturedTitle(credit[1]);
+	if (
+		knownArtist &&
+		artistKey(main) === artistKey(formatArtistName(knownArtist))
+	) {
+		return null;
+	}
+	return main && feats.length ? { ...track, title: main, artist, feats } : null;
+}
+
+/** Artist credited in the video title, with any matching channel link. */
+export function creditedVideoArtist(
+	song: Pick<Song, "title" | "artist" | "artistId" | "artists" | "creditIds">,
+): { name: string; id?: string } | null {
+	const video =
+		splitQuotedVideoTitle(song.title) ??
+		splitNumberedTrackTitle(song.title, song.artist);
+	if (!video) return null;
+	const name = formatArtistName(video.artist);
+	const matches = (candidate: string) =>
+		artistKey(formatArtistName(candidate)) === artistKey(name);
+	const id =
+		song.artists?.find((artist) => artist.id && matches(artist.name))?.id ??
+		(matches(song.artist) ? song.artistId : undefined) ??
+		song.creditIds?.find((credit) => matches(credit.name))?.id;
+	return { name, id };
 }
 
 const BRACKET_OPEN = String.raw`[(（【\[]`;
@@ -456,13 +550,15 @@ function dropRedundantAuthors(
  * Full title pipeline: credit extraction → noise cleanup → artist-prefix
  * strip → feat-tail extraction → dual-title mode. Returns the display main
  * title, featured artists (styled separately), credit pills and the cover
- * performers parsed from the title.
+ * performers parsed from the title. Uploads need an explicit bilingual
+ * layout or a " // " separator, since a plain "Artist - Song" can look bilingual.
  */
 export function formatTitleParts(
 	title: string,
 	mode: TitleMode,
 	clean = false,
 	artist?: string,
+	upload = false,
 ): {
 	main: string;
 	feats: string[];
@@ -471,6 +567,27 @@ export function formatTitleParts(
 } {
 	let credits: TitleCredit[] = [];
 	let coverArtists: string[] = [];
+	if (clean) title = soundtrackTrackTitle(title) ?? title;
+	const track = clean ? splitNumberedTrackTitle(title, artist) : null;
+	if (track) {
+		const extracted = extractCredits(track.title);
+		return {
+			main: cleanUpTitle(extracted.title),
+			feats: track.feats,
+			credits: extracted.credits,
+			coverArtists,
+		};
+	}
+	// Read the quoted song before cleanup treats it as a trailing tag or a
+	// feature marker consumes the translation.
+	const video = splitQuotedVideoTitle(title);
+	if (video?.translation) {
+		if (!clean) return { main: title, feats: [], credits, coverArtists };
+		title = video.translation;
+		artist = undefined;
+	} else if (video && clean) {
+		return { main: video.original, feats: video.feats, credits, coverArtists };
+	}
 	// Cover evidence is read from the raw title: credit extraction removes
 	// the very marker ("【covered by …】") the flavor-bracket strip keys on.
 	const coverContext = COVER_CONTEXT.test(title);
@@ -505,9 +622,16 @@ export function formatTitleParts(
 	// ("HOP HOP (Music Video) - ft. X") only becomes a tail after the split.
 	const split = splitFeaturedTitle(title);
 	const main = clean ? cleanUpTitle(split.main, coverContext) : split.main;
+	let displayMain = main;
+	if (video?.translation) {
+		if (mode === "original") displayMain = video.original;
+		if (mode === "both") displayMain = `${video.original} / ${main}`;
+	} else {
+		displayMain = applyMode(main, mode, upload);
+	}
 	return {
-		main: applyMode(main, mode),
-		feats: split.feats,
+		main: displayMain,
+		feats: video?.translation && video.feats.length ? video.feats : split.feats,
 		credits,
 		coverArtists,
 	};
@@ -529,8 +653,15 @@ export function displayTitle(
 	mode: TitleMode,
 	clean = false,
 	artist?: string,
+	upload = false,
 ): string {
-	const { main, feats, credits } = formatTitleParts(title, mode, clean, artist);
+	const { main, feats, credits } = formatTitleParts(
+		title,
+		mode,
+		clean,
+		artist,
+		upload,
+	);
 	let out = feats.length > 0 ? `${main} (feat. ${joinArtists(feats)})` : main;
 	const remix = remixAuthors(credits);
 	if (remix.length > 0) out += ` (${joinArtists(remix)} remix)`;

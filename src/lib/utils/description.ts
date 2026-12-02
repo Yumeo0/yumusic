@@ -2,8 +2,13 @@ import type { Song } from "@/lib/music/song";
 import {
 	formatArtistName,
 	formatTitleParts,
+	joinArtists,
+	soundtrackTrackTitle,
 	splitDualTitle,
 	splitLeadingPerformers,
+	splitNumberedTrackTitle,
+	splitTrackNumber,
+	startsWithTitleQualifier,
 	stripDanglingArtistParen,
 } from "./title";
 
@@ -192,7 +197,7 @@ export function parseDescriptionCredits(
 			const artist = cleanValue(prose[2]);
 			if (!work || !artist) continue;
 			if (PRODUCTION_WORK.test(work)) continue;
-			if (CREDIT_TAIL.test(artist)) continue;
+			if (startsWithTitleQualifier(artist)) continue;
 			if (!folded.includes(work.toLowerCase())) continue;
 			credits.title = work;
 			credits.artist = artist;
@@ -202,6 +207,57 @@ export function parseDescriptionCredits(
 	return credits.title !== undefined || credits.artist !== undefined
 		? credits
 		: null;
+}
+
+/** Pairs a numbered original title with its upload when the composer agrees. */
+function numberedTrackCredits(description: string, title: string) {
+	const track = splitNumberedTrackTitle(title);
+	if (!track) return null;
+	const [heading, ...lines] = description.trimStart().split(/\r?\n/);
+	const original = splitTrackNumber(heading);
+	if (!original || original.number !== track.number) return null;
+	const pair = `${original.title} // ${track.title}`;
+	if (!splitDualTitle(pair, true)) return null;
+	for (const line of lines) {
+		const credit = line.match(CREDIT_LINE);
+		if (
+			!credit ||
+			!/^(?:music (?:and|&) lyrics|lyrics (?:and|&) music)$/.test(
+				creditLineKey(credit[1]),
+			)
+		) {
+			continue;
+		}
+		const artist = cleanValue(credit[2]);
+		if (artist && sameArtistName(artist, track.artist)) {
+			return { title: `${pair} (feat. ${joinArtists(track.feats)})`, artist };
+		}
+	}
+	return null;
+}
+
+/** A numbered soundtrack upload can credit its composer as the track artist. */
+function soundtrackTrackCredits(description: string, title: string) {
+	const track = soundtrackTrackTitle(title);
+	if (!track) return null;
+	let artist: string | null = null;
+	for (const line of description.split(/\r?\n/)) {
+		const credit = line.match(CREDIT_LINE);
+		if (!credit) continue;
+		const key = creditLineKey(credit[1]);
+		if (ARTIST_KEYS.has(key) && cleanValue(credit[2])) return null;
+		if (key !== "composer") continue;
+		const name = cleanValue(
+			credit[2].replace(
+				/\s*[(（][^()（）]*https?:\/\/[^()（）\s]+\s*[)）]/giu,
+				"",
+			),
+		);
+		if (!name) continue;
+		if (artist && !sameArtistName(artist, name)) return null;
+		artist = name;
+	}
+	return artist ? { title: track, artist } : null;
 }
 
 /** Splits a credit list ("A, B & C") into individual names. */
@@ -404,14 +460,18 @@ export function applySongDescription<T extends Song>(
 		full.length > MAX_STORED_DESCRIPTION_LENGTH
 			? full.slice(0, MAX_STORED_DESCRIPTION_LENGTH)
 			: full;
+	const trackCredits =
+		numberedTrackCredits(full, song.title) ??
+		soundtrackTrackCredits(full, song.title);
 	if (
+		!trackCredits &&
 		song.description === text &&
 		stripDanglingArtistParen(song.artist) === song.artist
 	) {
 		return song;
 	}
 	const next = { ...song, description: text };
-	const credits = parseDescriptionCredits(full, song.title);
+	const credits = trackCredits ?? parseDescriptionCredits(full, song.title);
 	if (!credits) return next;
 	if (credits.title) next.title = credits.title;
 	// The description's credited names keep their channel links on the song,
@@ -437,12 +497,15 @@ export function applySongDescription<T extends Song>(
 		next.creditIds = creditIds;
 	}
 	if (credits.artist) {
-		const names = splitArtistNames(credits.artist);
+		const names = trackCredits
+			? [trackCredits.artist]
+			: splitArtistNames(credits.artist);
 		// Several performers ("Vocal: A × B") are the track's artists even
 		// when the title doesn't name them; a single name is adopted only
 		// when the title credits it or no real artist is known, so production
 		// credit rolls ("Vocals: vally.exe") keep the channel.
 		const adopt =
+			trackCredits !== null ||
 			names.length >= 2 ||
 			artistMentionedInTitle(song.title, credits.artist) ||
 			isPlaceholderArtist(song.artist);
@@ -503,10 +566,6 @@ export function applySongDescription<T extends Song>(
  */
 const LEADING_CREDIT = /^(.{1,60}?)(?:\s+[-–—]\s+|\s*／\s*|\s+\/\s+)(.+)$/u;
 
-/** Right sides that are version/credit tails, not an unknown artist name. */
-const CREDIT_TAIL =
-	/^(?:feat|ft|featuring|cover(?:ed)?|remix|rmx|ver|version|inst|instrumental|mv|m\/v|pv|official|lyrics?|english|japanese|korean|chinese|romaji|live|acoustic|karaoke|demo|extended|remaster(?:ed)?|nightcore|sped|slowed|reverb|lofi|tv)\b/i;
-
 /** Comparison key for an artist name: normalized, lowercase, punctuation-free. */
 function creditKey(name: string): string {
 	return formatArtistName(name)
@@ -534,6 +593,8 @@ function knownArtistKeys(song: Song): string[] {
  * description's "Singer:"/"Song:" lines can.
  */
 export function titleNeedsDescription(song: Song): boolean {
+	if (splitNumberedTrackTitle(song.title) || soundtrackTrackTitle(song.title))
+		return true;
 	// "藍月なくる×DECO*27×tepe「Hookah, whoo!」MV" uploaded by a label: the
 	// description's "歌:"/"Singer:" line names the actual performers.
 	const leading = splitLeadingPerformers(song.title);
@@ -549,7 +610,7 @@ export function titleNeedsDescription(song: Song): boolean {
 	const right = match[2].trim();
 	if (!left || !right) return false;
 	// "Song - Remix" / "Song - ft. X": a version/feat tail, not a credit.
-	if (CREDIT_TAIL.test(right)) return false;
+	if (startsWithTitleQualifier(right)) return false;
 	// "夜駆け - Night Run": the dual-title parser already resolves this pair.
 	if (splitDualTitle(song.title)) return false;
 	// A real credit is a short, plain name (no brackets, no decorations).

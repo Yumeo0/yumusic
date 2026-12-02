@@ -3,36 +3,35 @@ import { useSettings } from "../stores/settings";
 import { displayTitle, formatTitleParts, type TitleCredit } from "./title";
 
 /**
- * Settings-bound title formatter for plain-string display sites. `keepTitle`
- * is for uploader videos, whose raw "Original - Translation"-shaped title is
- * shown whole — the title mode doesn't apply to them.
+ * Settings-bound title formatter for plain-string display sites. Pass
+ * `upload` for uploader videos whose titles may carry an artist prefix.
  */
 export function useDisplayTitle(): (
 	title: string,
-	keepTitle?: boolean,
+	upload?: boolean,
 	artist?: string,
 ) => string {
 	const [settings] = useSettings();
 	return useCallback(
-		(title: string, keepTitle = false, artist?: string) =>
+		(title: string, upload = false, artist?: string) =>
 			displayTitle(
 				title,
-				keepTitle ? "both" : settings.titleMode,
+				settings.titleMode,
 				settings.cleanTitles,
 				artist,
+				upload,
 			),
 		[settings.cleanTitles, settings.titleMode],
 	);
 }
 
 /**
- * Settings-bound variant that keeps feats and credits separate; `keepTitle`
- * behaves as in `useDisplayTitle`.
+ * Settings-bound variant that keeps feats and credits separate.
  */
 export function useFormatTitle(): (
 	title: string,
 	artist?: string,
-	keepTitle?: boolean,
+	upload?: boolean,
 ) => {
 	main: string;
 	feats: string[];
@@ -41,12 +40,13 @@ export function useFormatTitle(): (
 } {
 	const [settings] = useSettings();
 	return useCallback(
-		(title: string, artist?: string, keepTitle = false) =>
+		(title: string, artist?: string, upload = false) =>
 			formatTitleParts(
 				title,
-				keepTitle ? "both" : settings.titleMode,
+				settings.titleMode,
 				settings.cleanTitles,
 				artist,
+				upload,
 			),
 		[settings.cleanTitles, settings.titleMode],
 	);

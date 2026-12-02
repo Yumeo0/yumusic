@@ -3,7 +3,12 @@ import { usePlayer } from "@/contexts/player-context";
 import { listeningSession } from "@/lib/player/listening";
 import { findRecording, submitListen } from "@/lib/services/listenbrainz";
 import { useSettings } from "@/lib/stores/settings";
-import { formatArtistName, scrobbleTitle } from "@/lib/utils/title";
+import {
+	creditedVideoArtist,
+	formatArtistName,
+	scrobbleTitle,
+	soundtrackTrackTitle,
+} from "@/lib/utils/title";
 
 export function ListenBrainzSync() {
 	const { currentSong, currentTrackMeta, activeMedia, duration } = usePlayer();
@@ -13,13 +18,14 @@ export function ListenBrainzSync() {
 
 	useEffect(() => {
 		if (!enabled || !currentSong) return;
-		const title = scrobbleTitle(
-			currentTrackMeta?.originalTitle ?? currentSong.title,
-			currentSong.artist,
-		);
-		const artistName = formatArtistName(
-			currentTrackMeta?.originalArtist ?? currentSong.artist,
-		);
+		const originalTitle = currentTrackMeta?.originalTitle ?? currentSong.title;
+		const title = scrobbleTitle(originalTitle, currentSong.artist);
+		const artist = soundtrackTrackTitle(originalTitle)
+			? currentSong.artist
+			: (currentTrackMeta?.originalArtist ?? currentSong.artist);
+		const artistName =
+			creditedVideoArtist({ ...currentSong, title: originalTitle })?.name ??
+			formatArtistName(artist);
 		return listeningSession.subscribe((event, songId, startedAt) => {
 			if (songId !== currentSong.id) return;
 			const mediaDuration = activeMedia?.duration;
