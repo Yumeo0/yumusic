@@ -106,6 +106,9 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.2.2" date="2026-12-02">
+      <url type="details">https://git.yumeo.dev/Yumeo/YuMusic/releases/tag/v1.2.2</url>
+    </release>
     <release version="1.2.1" date="2026-12-01">
       <url type="details">https://git.yumeo.dev/Yumeo/YuMusic/releases/tag/v1.2.1</url>
     </release>

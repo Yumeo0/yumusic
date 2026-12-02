@@ -8,6 +8,10 @@
 
 ### Bug fixes
 
+## [1.2.2] - 2026-12-02
+
+### Bug fixes
+
 - Fixed incorrect title and artist parsing for some songs.
 - Fixed some uploads ignoring the title language setting.
 
