@@ -33,6 +33,7 @@ After installing plugins, restart `bun run tauri dev`. Check that the audio
 plugin is available with `gst-inspect-1.0 autoaudiosink`.
 
 ```sh
+git submodule update --init vendor/mcp-server-tauri
 bun install --frozen-lockfile
 bun run tauri dev
 ```

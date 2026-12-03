@@ -6,6 +6,7 @@ import {
 	type RefObject,
 	useCallback,
 	useEffect,
+	useEffectEvent,
 	useMemo,
 	useRef,
 	useState,
@@ -15,13 +16,7 @@ import { DeviceMenu } from "@/components/player/device-picker";
 import { Button } from "@/components/ui/button";
 import { usePlayerControls } from "@/contexts/player-context";
 import { useRoomRole } from "@/lib/listen-together/room";
-import {
-	createSpring,
-	GestureVelocity,
-	prefersReducedMotion,
-	projectMomentum,
-	rubberband,
-} from "@/lib/motion/spring";
+import { prefersReducedMotion } from "@/lib/motion/spring";
 import { useSettings } from "@/lib/stores/settings";
 import { legacyWrappedCues } from "@/lib/wrapped/insights";
 import type { WrappedSnapshot } from "@/lib/wrapped/saved";
@@ -34,8 +29,11 @@ import {
 	wrappedChapters,
 	wrappedSoundtrack,
 } from "@/lib/wrapped/story";
+import { useWrappedChapterScroll } from "./use-wrapped-chapter-scroll";
 import { useWrappedSound } from "./use-wrapped-sound";
 import { ChapterBackdrop, ChapterStage } from "./wrapped-chapter";
+import { WrappedOpeningRecord } from "./wrapped-opening-record";
+import "./wrapped-chapter-scroll.css";
 
 const PREVIEW_WAIT_MS = 5_000;
 
@@ -75,9 +73,9 @@ function WrappedStory({
 	chapters,
 	soundtrack,
 	menuContainer,
-	close,
 	position,
 	setPosition,
+	story,
 	notice,
 }: {
 	username: string;
@@ -85,14 +83,13 @@ function WrappedStory({
 	chapters: WrappedChapter[];
 	soundtrack: (WrappedCue | undefined)[];
 	menuContainer: HTMLDivElement | null;
-	close: RefObject<HTMLButtonElement | null>;
 	position: number;
 	setPosition: (position: number) => void;
+	story: RefObject<HTMLElement | null>;
 	notice?: ReactNode;
 }) {
 	const [running, setRunning] = useState(true);
 	const [finished, setFinished] = useState(false);
-	const [dragging, setDragging] = useState(false);
 	const [scrub, setScrub] = useState<StoryPosition | null>(null);
 	const [skippedPreview, setSkippedPreview] = useState(false);
 	const [rewound, setRewound] = useState(false);
@@ -106,24 +103,15 @@ function WrappedStory({
 	const room = useRoomRole();
 	const opened = useRef(false);
 	const shownPosition = scrub?.index ?? position;
-	const chapter = chapters[shownPosition];
 	const currentChapter = chapters[position];
 	const finale = currentChapter.id === "finale";
 	const duration = wrappedChapterDuration(currentChapter);
 	const chapterNav = useRef<HTMLElement>(null);
+	const controls = useRef<HTMLElement>(null);
+	const openingRecord = useRef<HTMLDivElement>(null);
 	const elapsed = useRef(0);
 	const previewWait = useRef(0);
-	const chapterViewport = useRef<HTMLDivElement>(null);
-	const stage = useRef<HTMLDivElement>(null);
 	const scrubPointer = useRef<number | null>(null);
-	const swipe = useRef<{
-		id: number;
-		x: number;
-		y: number;
-		horizontal: boolean;
-		velocity: GestureVelocity;
-	} | null>(null);
-	const spring = useRef<ReturnType<typeof createSpring> | null>(null);
 	const canPlay = chapters.length > 1;
 	const hasAlbumStack = chapters.some(
 		({ id, ranking }) => id === "albums" && ranking,
@@ -150,9 +138,10 @@ function WrappedStory({
 		playingAudio && (audio.status === "loading" || audio.status === "ready");
 	const isPreparingPreview =
 		!genreSelection && !skippedPreview && bufferingAudio;
+	const matchesGenreCue =
+		genreSelection && audio.cueKey === genreSelection.cue.key;
 	const genreSongFinished =
-		genreSelection &&
-		audio.cueKey === cue?.key &&
+		matchesGenreCue &&
 		(audio.status === "ended" || audio.status === "unavailable");
 	const playing =
 		canPlay &&
@@ -163,15 +152,13 @@ function WrappedStory({
 			audio.status === "ready" ||
 			audio.status === "playing" ||
 			audio.status === "blocked");
-	const storyPlaying = playing && !genreSelection && !dragging && !scrub;
-
 	useEffect(() => {
 		if (opened.current) return;
 		opened.current = true;
 		if (hasMusic && mainPlaying && !room) pauseMain();
 	}, [hasMusic, mainPlaying, pauseMain, room]);
 
-	const seek = useCallback(
+	const setChapterPosition = useCallback(
 		(index: number, fraction = 0) => {
 			const target = chapters[index];
 			if (!target) return;
@@ -184,13 +171,31 @@ function WrappedStory({
 			if (index !== position) {
 				setGenreSelection(undefined);
 				setRewound(index < position);
-				if (chapterViewport.current) chapterViewport.current.scrollTop = 0;
 			}
 			setFinished(false);
 			setSkippedPreview(false);
 			setPosition(index);
 		},
 		[chapters, position, setPosition],
+	);
+	const { scrollToChapter, scrolling, controlsPosition } =
+		useWrappedChapterScroll({
+			viewport: story,
+			controls,
+			openingRecord,
+			position,
+			count: chapters.length,
+			scrubbing: scrub !== null,
+			onChapterChange: setChapterPosition,
+		});
+	const storyPlaying = playing && !genreSelection && !scrolling && !scrub;
+	const seek = useCallback(
+		(index: number, fraction = 0) => {
+			if (!chapters[index]) return;
+			if (index !== position || scrub) scrollToChapter(index);
+			setChapterPosition(index, fraction);
+		},
+		[chapters, position, scrub, scrollToChapter, setChapterPosition],
 	);
 
 	useEffect(() => {
@@ -235,7 +240,6 @@ function WrappedStory({
 		document.addEventListener("visibilitychange", whenHidden);
 		return () => {
 			document.removeEventListener("visibilitychange", whenHidden);
-			spring.current?.stop();
 		};
 	}, []);
 
@@ -258,6 +262,40 @@ function WrappedStory({
 		if (hasMusic && mainPlaying && !room) pauseMain();
 		setRunning(true);
 	}
+
+	const handleSpace = useEffectEvent((event: KeyboardEvent) => {
+		if (
+			!canPlay ||
+			event.key !== " " ||
+			event.defaultPrevented ||
+			event.isComposing ||
+			event.altKey ||
+			event.ctrlKey ||
+			event.metaKey ||
+			event.shiftKey
+		)
+			return;
+		const { target } = event;
+		const section = story.current;
+		if (
+			!section ||
+			!(target instanceof Element) ||
+			(!section.contains(target) && !target.contains(section)) ||
+			target.closest(
+				'button, input, select, textarea, summary, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="slider"]',
+			)
+		)
+			return;
+		event.preventDefault();
+		event.stopPropagation();
+		if (!event.repeat) toggleStory();
+	});
+
+	useEffect(() => {
+		const onKeyDown = (event: KeyboardEvent) => handleSpace(event);
+		document.addEventListener("keydown", onKeyDown);
+		return () => document.removeEventListener("keydown", onKeyDown);
+	}, []);
 
 	function playGenre(stop: WrappedGenreStop) {
 		const request = ++genreRequest.current;
@@ -285,12 +323,17 @@ function WrappedStory({
 		if (!canPlay || !event.isPrimary || event.button !== 0) return;
 		event.currentTarget.setPointerCapture(event.pointerId);
 		scrubPointer.current = event.pointerId;
-		setScrub(scrubPosition(event, chapters.length));
+		previewScrub(event);
 	}
 
 	function moveScrub(event: PointerEvent<HTMLElement>) {
-		if (scrubPointer.current === event.pointerId)
-			setScrub(scrubPosition(event, chapters.length));
+		if (scrubPointer.current === event.pointerId) previewScrub(event);
+	}
+
+	function previewScrub(event: PointerEvent<HTMLElement>) {
+		const next = scrubPosition(event, chapters.length);
+		if (next.index !== shownPosition) scrollToChapter(next.index, true);
+		setScrub(next);
 	}
 
 	function endScrub(event: PointerEvent<HTMLElement>) {
@@ -299,68 +342,10 @@ function WrappedStory({
 		if (event.type === "pointerup") {
 			const { index, fraction } = scrubPosition(event, chapters.length);
 			seek(index, fraction);
+		} else if (shownPosition !== position) {
+			scrollToChapter(position);
 		}
 		setScrub(null);
-	}
-
-	function pointerDown(event: PointerEvent<HTMLDivElement>) {
-		if (!canPlay || event.pointerType === "mouse" || !event.isPrimary) return;
-		if (
-			event.target instanceof Element &&
-			event.target.closest(".wrapped-genre-map")
-		)
-			return;
-		const velocity = new GestureVelocity();
-		velocity.add(event.clientX);
-		swipe.current = {
-			id: event.pointerId,
-			x: event.clientX,
-			y: event.clientY,
-			horizontal: false,
-			velocity,
-		};
-	}
-
-	function pointerMove(event: PointerEvent<HTMLDivElement>) {
-		const gesture = swipe.current;
-		if (!gesture || gesture.id !== event.pointerId) return;
-		const x = event.clientX - gesture.x;
-		const y = event.clientY - gesture.y;
-		gesture.velocity.add(event.clientX);
-		if (!gesture.horizontal) {
-			if (Math.abs(y) > 12 && Math.abs(y) > Math.abs(x)) swipe.current = null;
-			if (Math.abs(x) < 12 || Math.abs(x) <= Math.abs(y)) return;
-			gesture.horizontal = true;
-			event.currentTarget.setPointerCapture(event.pointerId);
-			setDragging(true);
-		}
-		if (prefersReducedMotion()) return;
-		spring.current ??= createSpring(0, (offset) =>
-			stage.current?.style.setProperty("--story-drag", `${offset}px`),
-		);
-		const edge = x > 0 ? position === 0 : position === chapters.length - 1;
-		spring.current.jump(
-			edge ? rubberband(x, event.currentTarget.clientWidth) : x,
-		);
-	}
-
-	function finishSwipe(event: PointerEvent<HTMLDivElement>) {
-		const gesture = swipe.current;
-		if (!gesture || gesture.id !== event.pointerId) return;
-		swipe.current = null;
-		if (!gesture.horizontal) return;
-		const speed = gesture.velocity.read();
-		const delta = event.clientX - gesture.x;
-		const projected =
-			delta + Math.max(-100, Math.min(100, projectMomentum(speed)));
-		if (
-			event.type === "pointerup" &&
-			Math.abs(delta) >= 30 &&
-			Math.abs(projected) >= 70
-		)
-			seek(position + (projected < 0 ? 1 : -1));
-		spring.current?.animate(0, { velocity: speed, momentum: true });
-		setDragging(false);
 	}
 
 	const PlaybackIcon = playing
@@ -377,15 +362,14 @@ function WrappedStory({
 			: finished
 				? "Replay story"
 				: "Play story";
+	const controlsChapter = chapters[controlsPosition] ?? currentChapter;
 
 	return (
 		<section
 			aria-label={`${username}’s Wrapped story`}
-			className="wrapped-story-shell relative isolate flex min-h-0 flex-1 flex-col overflow-hidden"
-			data-chapter={chapter.id}
-			data-playing={storyPlaying}
-			data-scrubbing={scrub !== null || undefined}
-			data-tone={chapter.tone}
+			className="wrapped-story-shell relative isolate flex min-h-0 flex-1 flex-col overflow-hidden outline-none"
+			data-palette={chapters[0].id}
+			data-tone={chapters[0].tone}
 			onKeyDown={(event) => {
 				if (
 					event.defaultPrevented ||
@@ -399,8 +383,12 @@ function WrappedStory({
 			}}
 			onPointerMoveCapture={hasAlbumStack ? followAlbumPointer : undefined}
 		>
-			<ChapterBackdrop chapter={chapter} />
-			<header className="wrapped-story-header relative z-10 mx-auto w-full max-w-[90rem] shrink-0">
+			<header
+				className="wrapped-story-header pointer-events-none absolute inset-x-0 top-0 z-10 mx-auto w-full max-w-[90rem]"
+				data-palette={controlsChapter.id}
+				data-tone={controlsChapter.tone}
+				ref={controls}
+			>
 				<nav
 					aria-label="Story chapters"
 					className="-mx-0.5 flex touch-none select-none sm:-mx-[3px]"
@@ -448,6 +436,7 @@ function WrappedStory({
 						<>
 							<div className="flex min-w-0 items-center gap-1 sm:gap-2">
 								<Button
+									aria-keyshortcuts="Space"
 									aria-label={playbackLabel}
 									className="wrapped-story-playback"
 									onClick={toggleStory}
@@ -508,7 +497,6 @@ function WrappedStory({
 					<Dialog.Close
 						aria-label="Close Wrapped"
 						className="ml-auto inline-grid size-10 shrink-0 place-items-center rounded-full hover:bg-current/10 focus-visible:outline-2"
-						ref={close}
 						title="Close Wrapped"
 					>
 						<X aria-hidden className="size-5" />
@@ -520,34 +508,45 @@ function WrappedStory({
 				aria-live="polite"
 				className="sr-only"
 			>{`Chapter ${position + 1} of ${chapters.length}. ${chapters[position].label}. ${chapters[position].headline}.`}</p>
-			<div
-				className="wrapped-story-viewport relative min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain pb-[var(--safe-area-bottom)]"
-				onLostPointerCapture={(event) => {
-					if (event.target === event.currentTarget) finishSwipe(event);
-				}}
-				onPointerCancel={finishSwipe}
-				onPointerDown={pointerDown}
-				onPointerMove={pointerMove}
-				onPointerUp={finishSwipe}
-				ref={chapterViewport}
+			<section
+				aria-label="Story screens"
+				className="wrapped-story-viewport relative min-h-0 flex-1 touch-pan-y overflow-x-hidden overflow-y-auto overscroll-contain outline-none"
+				ref={story}
+				tabIndex={-1}
 			>
-				<div
-					className="wrapped-story-drag flex min-h-full flex-col"
-					ref={stage}
-				>
-					<ChapterStage
-						activeGenre={genreSelection?.id}
-						chapter={chapter}
-						chapters={chapters}
-						pauseStory={() => {
-							if (!genreSelection) setRunning(false);
-						}}
-						playGenre={playGenre}
-						range={range}
-						resumeStory={resumeStory}
-					/>
-				</div>
-			</div>
+				{chapters.map((screen, index) => (
+					<div
+						className="wrapped-chapter-screen"
+						data-chapter={screen.id}
+						data-palette={screen.id}
+						data-tone={screen.tone}
+						inert={index !== position}
+						key={screen.id}
+					>
+						<ChapterBackdrop chapter={screen} />
+						<ChapterStage
+							activeGenre={genreSelection?.id}
+							chapter={screen}
+							genreAudioStatus={
+								matchesGenreCue ? audio.status : genreSelection && "loading"
+							}
+							genreCueKey={genreSelection?.cue.key}
+							genreSongTitle={matchesGenreCue ? audio.song?.title : undefined}
+							pauseStory={() => {
+								if (!genreSelection) setRunning(false);
+							}}
+							playGenre={playGenre}
+							range={range}
+							resumeStory={resumeStory}
+						/>
+					</div>
+				))}
+				<WrappedOpeningRecord
+					chapter={chapters[0]}
+					range={range}
+					ref={openingRecord}
+				/>
+			</section>
 			{/* Desktop media alternates between the active and preloaded preview. */}
 			<video className="hidden" playsInline preload="none" ref={audio.first}>
 				<track kind="captions" />
@@ -572,8 +571,7 @@ export function WrappedExperience({
 }) {
 	const [settings] = useSettings();
 	const token = settings.listenbrainzToken.trim();
-	const popup = useRef<HTMLDivElement>(null);
-	const close = useRef<HTMLButtonElement>(null);
+	const story = useRef<HTMLElement>(null);
 	const [content, setContent] = useState<HTMLDivElement | null>(null);
 	const [position, setPosition] = useState(0);
 	const [legacy, setLegacy] =
@@ -621,8 +619,7 @@ export function WrappedExperience({
 			<Dialog.Portal>
 				<Dialog.Popup
 					className="ui-popup ui-fullscreen fixed inset-0 z-[120] flex h-dvh w-full flex-col overflow-hidden bg-background text-foreground outline-none"
-					initialFocus={() => close.current ?? popup.current}
-					ref={popup}
+					initialFocus={story}
 				>
 					<Titlebar />
 					<Dialog.Title className="sr-only">{username}’s Wrapped</Dialog.Title>
@@ -632,13 +629,13 @@ export function WrappedExperience({
 					>
 						<WrappedStory
 							chapters={chapters}
-							close={close}
 							menuContainer={content}
 							notice={notice}
 							position={position}
 							range={snapshot.range}
 							setPosition={setPosition}
 							soundtrack={soundtrack}
+							story={story}
 							username={username}
 						/>
 					</div>

@@ -200,23 +200,27 @@
 	);
 }
 
-.wrapped-story-shell {
+:where(.wrapped-story-shell, .wrapped-chapter-screen, .wrapped-story-header) {
 	--story-display: "Barlow Condensed", var(--font-sans);
+	--story-paper-base: #f6eedb;
+	--story-night-base: #171b32;
+	--story-bright-base: #dce7ff;
+	--story-accent: #ccebc1;
 	--story-paper: color-mix(
 		in oklab,
 		var(--primary) 16%,
-		var(--story-paper-base, #f6eedb)
+		var(--story-paper-base)
 	);
 	--story-ink: #13192c;
 	--story-night: color-mix(
 		in oklab,
 		var(--primary) 15%,
-		var(--story-night-base, #171b32)
+		var(--story-night-base)
 	);
 	--story-bright: color-mix(
 		in oklab,
 		var(--primary) 22%,
-		var(--story-bright-base, #dce7ff)
+		var(--story-bright-base)
 	);
 	--story-mark: color-mix(in oklab, var(--primary) 50%, var(--story-ink));
 	--background: var(--story-paper);
@@ -226,21 +230,28 @@
 	--muted: var(--input);
 	--muted-foreground: var(--foreground);
 	--ring: var(--foreground);
-	background: var(--background);
 	color: var(--foreground);
 }
 
-.wrapped-story-shell[data-tone="night"] {
-	--story-mark: color-mix(
-		in oklab,
-		var(--primary) 28%,
-		var(--story-accent, #ccebc1)
-	);
+:where(.wrapped-story-shell, .wrapped-chapter-screen) {
+	background: var(--background);
+}
+
+:is(
+	.wrapped-story-shell,
+	.wrapped-chapter-screen,
+	.wrapped-story-header
+)[data-tone="night"] {
+	--story-mark: color-mix(in oklab, var(--primary) 28%, var(--story-accent));
 	--background: var(--story-night);
 	--foreground: #f8f2f4;
 }
 
-.wrapped-story-shell[data-tone="bright"] {
+:is(
+	.wrapped-story-shell,
+	.wrapped-chapter-screen,
+	.wrapped-story-header
+)[data-tone="bright"] {
 	--background: var(--story-bright);
 }
 
@@ -248,10 +259,15 @@
 	padding-top: calc(0.5rem + var(--safe-area-top));
 	padding-left: max(clamp(1.25rem, 4vw, 4rem), var(--safe-area-left));
 	padding-right: max(clamp(1.25rem, 4vw, 4rem), var(--safe-area-right));
+	text-shadow: 0 1px 2px var(--background);
 }
 
-.wrapped-story-drag {
-	transform: translateX(var(--story-drag, 0px));
+.wrapped-story-header :where(nav:has(button:enabled), button:enabled, a[href]) {
+	pointer-events: auto;
+}
+
+.wrapped-story-header :where(nav span, button svg) {
+	filter: drop-shadow(0 1px 1px var(--background));
 }
 
 @layer base {

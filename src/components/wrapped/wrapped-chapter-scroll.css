@@ -1,0 +1,24 @@
+.wrapped-story-viewport {
+	scroll-padding-block-start: var(--story-controls-height, 0px);
+}
+
+.wrapped-chapter-screen {
+	position: relative;
+	isolation: isolate;
+	display: flex;
+	min-height: 100%;
+	flex-direction: column;
+	overflow: clip;
+	padding-block-start: var(--story-controls-height, 0px);
+	padding-block-end: var(--safe-area-bottom);
+}
+
+[data-chapter="overview"] .wrapped-chapter-backdrop::after {
+	position: absolute;
+	inset-block-start: 0;
+	inset-inline: 0;
+	block-size: max(0px, var(--chapter-wipe, 0px));
+	background: var(--story-night);
+	clip-path: polygon(0 0, 100% 0, 100% 92%, 0 36%);
+	content: "";
+}

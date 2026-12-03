@@ -181,7 +181,7 @@ export function wrappedChapters(
 			headline: `${username}’s Wrapped`,
 			caption: recap.total ? undefined : "No listens in this range",
 			tone: "night",
-			art: sections.includes("songs") ? top?.cover : undefined,
+			art: top?.cover,
 			track: top,
 		},
 	];

@@ -1,23 +1,17 @@
 import { Disc3, Play, SkipForward } from "lucide-react";
-import {
-	type CSSProperties,
-	useLayoutEffect,
-	useMemo,
-	useRef,
-	useState,
-} from "react";
+import { type CSSProperties, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import type { WrappedAudioState } from "@/lib/wrapped/preview-player";
 import type { Count } from "@/lib/wrapped/recap";
-import type { WrappedSnapshot } from "@/lib/wrapped/saved";
+import { type WrappedSnapshot, wrappedYear } from "@/lib/wrapped/saved";
 import type { WrappedChapter, WrappedGenreStop } from "@/lib/wrapped/story";
-import { percent, whole } from "./wrapped-chart";
+import { decimal, percent, whole } from "./wrapped-chart";
 import { WrappedCover } from "./wrapped-cover";
 import { RangeLabel } from "./wrapped-report";
 import "./wrapped-chapter.css";
 
 function showsRecord({ id, art, meter }: WrappedChapter) {
 	return (
-		id === "opening" ||
 		id === "songs" ||
 		id === "repeat" ||
 		id === "finale" ||
@@ -25,28 +19,20 @@ function showsRecord({ id, art, meter }: WrappedChapter) {
 	);
 }
 
-function RecordArtwork({
-	cover,
-	covers,
-	hidden,
-}: {
-	cover?: string;
-	covers: string[];
-	hidden: boolean;
-}) {
+function RecordArtwork({ cover }: { cover?: string }) {
 	return (
-		<div aria-hidden="true" className="wrapped-record-stage" hidden={hidden}>
+		<div aria-hidden="true" className="wrapped-record-stage">
 			<div className="wrapped-record">
 				<div className="wrapped-record-label">
 					<Disc3 className="size-1/2 opacity-55" strokeWidth={1} />
-					{covers.map((src) => (
+					{cover && (
 						<WrappedCover
 							className="wrapped-cover-image"
-							key={src}
-							selected={cover === src}
-							src={src}
+							key={cover}
+							selected
+							src={cover}
 						/>
-					))}
+					)}
 					<span className="wrapped-record-hole" />
 				</div>
 			</div>
@@ -54,24 +40,13 @@ function RecordArtwork({
 	);
 }
 
-function AlbumStack({
-	chapter,
-	active,
-}: {
-	chapter: WrappedChapter;
-	active: boolean;
-}) {
+function AlbumStack({ chapter }: { chapter: WrappedChapter }) {
 	const sleeves = [
 		{ id: chapter.id, label: chapter.headline, cover: chapter.art },
 		...(chapter.ranking?.slice(0, 2) ?? []),
 	];
 	return (
-		<div
-			aria-hidden="true"
-			className="wrapped-albums-stage"
-			data-active={active}
-			hidden={!active}
-		>
+		<div aria-hidden="true" className="wrapped-albums-stage">
 			<div className="wrapped-albums-fan">
 				{[...sleeves].reverse().map(({ id, label, cover }, index) => (
 					<div
@@ -157,76 +132,112 @@ function Chart({ rows, type }: { rows: Count[]; type: WrappedChapter["id"] }) {
 	return null;
 }
 
-function GenreRoute({
+type GenrePlayback = {
+	activeGenre?: string;
+	genreAudioStatus?: WrappedAudioState["status"];
+	genreCueKey?: string;
+	genreSongTitle?: string;
+};
+
+function GenreList({
 	route: { stops, classified },
 	activeGenre,
+	genreAudioStatus,
+	genreCueKey,
+	genreSongTitle,
 	playGenre,
 	pauseStory,
 	resumeStory,
 }: {
 	route: NonNullable<WrappedChapter["genreRoute"]>;
-	activeGenre?: string;
 	playGenre: (stop: WrappedGenreStop) => void;
 	pauseStory: () => void;
 	resumeStory: () => void;
-}) {
+} & GenrePlayback) {
 	const playable = stops.some(({ tracks }) => tracks.length > 0);
 	const canSwitch = stops.some(({ tracks }) => tracks.length > 1);
+	const song =
+		genreAudioStatus === "unavailable"
+			? "Song unavailable"
+			: (genreSongTitle ??
+				(genreAudioStatus === "loading" ? "Loading song…" : undefined));
 	return (
-		<div className="wrapped-chart wrapped-genre-route">
-			<div className="wrapped-genre-map">
-				<ol
-					aria-label="Top genres by share of genre-tagged plays"
-					className="wrapped-genre-stops"
-				>
-					{stops.map((stop) => {
-						const active = activeGenre === stop.id;
-						const share = percent(stop.count, classified);
-						const another = active && stop.tracks.length > 1;
-						const action = !stop.tracks.length
-							? "No matched songs"
-							: another
-								? "Play another song"
-								: "Play a song";
-						return (
-							<li key={stop.id}>
-								<button
-									aria-current={active || undefined}
-									aria-label={`${stop.label}, ${share}. ${action}`}
-									className="wrapped-genre-stop"
-									disabled={!stop.tracks.length}
-									onClick={() => playGenre(stop)}
-									onFocus={(event) => {
-										if (event.currentTarget.matches(":focus-visible"))
-											pauseStory();
-									}}
-									title={`${stop.label} · ${action}`}
-									type="button"
-								>
+		<div className="wrapped-chart wrapped-genre-list">
+			<ol
+				aria-label="Top genres by share of genre-tagged plays"
+				className="wrapped-genre-rows"
+				// biome-ignore lint/a11y/noRedundantRoles: Preserve list semantics in WebKit when CSS removes the markers.
+				role="list"
+			>
+				{stops.map((stop) => {
+					const active = activeGenre === stop.id;
+					const share = percent(stop.count, classified);
+					const plays = `${decimal.format(stop.count)} ${stop.count === 1 ? "play" : "plays"}`;
+					const another = active && stop.tracks.length > 1;
+					const action = !stop.tracks.length
+						? "No matched songs"
+						: another
+							? "Play another song"
+							: "Play a song";
+					const detail = active ? song : undefined;
+					const ActionIcon = another ? SkipForward : Play;
+					return (
+						<li key={stop.id}>
+							<button
+								aria-current={active || undefined}
+								aria-label={`${stop.label}, ${share}, ${plays}. ${detail ? `${detail}. ` : ""}${action}`}
+								className="wrapped-genre-row"
+								disabled={!stop.tracks.length}
+								onClick={() => playGenre(stop)}
+								onFocus={(event) => {
+									if (event.currentTarget.matches(":focus-visible"))
+										pauseStory();
+								}}
+								title={action}
+								type="button"
+							>
+								<span className="wrapped-genre-description">
 									<span className="wrapped-genre-name">{stop.label}</span>
-									<span aria-hidden="true" className="wrapped-genre-node">
-										{active && (another ? <SkipForward /> : <Play />)}
-									</span>
+									{detail && (
+										<span
+											className="wrapped-genre-song"
+											key={`${genreCueKey}:${detail}`}
+											title={detail}
+										>
+											{detail}
+										</span>
+									)}
+								</span>
+								<span className="wrapped-genre-stats">
 									<span className="wrapped-genre-share">{share}</span>
-								</button>
-							</li>
-						);
-					})}
-				</ol>
-			</div>
-			<div className="wrapped-genre-controls">
-				<p>
-					{playable
-						? "Choose a stop to play a song."
-						: "No songs could be matched to these stops."}
-					{canSwitch && " Choose it again to switch tracks."}
-				</p>
-				{activeGenre && (
-					<Button onClick={resumeStory} size="sm" variant="outline">
-						Resume story
-					</Button>
-				)}
-			</div>
+									<span className="wrapped-genre-plays">{plays}</span>
+								</span>
+								<span aria-hidden="true" className="wrapped-genre-action">
+									{stop.tracks.length > 0 && (
+										<ActionIcon key={active ? genreCueKey : undefined} />
+									)}
+								</span>
+							</button>
+						</li>
+					);
+				})}
+			</ol>
+			{(!playable || canSwitch || activeGenre) && (
+				<div className="wrapped-genre-controls">
+					{(!playable || canSwitch) && (
+						<p>
+							{playable
+								? "Select a genre again to switch songs."
+								: "No songs could be matched to these genres."}
+						</p>
+					)}
+					{activeGenre && (
+						<Button onClick={resumeStory} size="sm" variant="outline">
+							Resume story
+						</Button>
+					)}
+				</div>
+			)}
 		</div>
 	);
 }
@@ -297,33 +308,31 @@ export function ChapterBackdrop({ chapter }: { chapter: WrappedChapter }) {
 
 export function ChapterStage({
 	chapter,
-	chapters,
 	range,
 	activeGenre,
+	genreAudioStatus,
+	genreCueKey,
+	genreSongTitle,
 	playGenre,
 	pauseStory,
 	resumeStory,
 }: {
 	chapter: WrappedChapter;
-	chapters: WrappedChapter[];
 	range: WrappedSnapshot["range"];
-	activeGenre?: string;
 	playGenre: (stop: WrappedGenreStop) => void;
 	pauseStory: () => void;
 	resumeStory: () => void;
-}) {
-	const covers = useMemo(
-		() => [
-			...new Set(
-				chapters.flatMap((item) =>
-					item.art && showsRecord(item) ? [item.art] : [],
-				),
-			),
-		],
-		[chapters],
-	);
-	const albums = chapters.find(({ id, ranking }) => id === "albums" && ranking);
-	const opening = chapter.id === "opening";
+} & GenrePlayback) {
+	if (chapter.id === "opening") {
+		const year = wrappedYear(range);
+		return (
+			<div className="sr-only">
+				<h1>{chapter.headline}</h1>
+				<p>{year ?? <RangeLabel range={range} />}</p>
+				{chapter.caption && <p>{chapter.caption}</p>}
+			</div>
+		);
+	}
 	return (
 		<div className="wrapped-story-frame">
 			<div className="wrapped-stage-grid">
@@ -332,15 +341,10 @@ export function ChapterStage({
 					data-long-title={chapter.headline.length > 36 || undefined}
 					key={chapter.id}
 				>
-					{!opening && chapter.id !== "finale" && (
+					{chapter.id !== "finale" && (
 						<p className="text-sm font-semibold opacity-80">{chapter.label}</p>
 					)}
 					<h1 className="wrapped-story-headline">{chapter.headline}</h1>
-					{opening && (
-						<p className="text-sm font-medium opacity-85">
-							<RangeLabel range={range} />
-						</p>
-					)}
 					{chapter.caption && (
 						<p className="wrapped-story-caption">{chapter.caption}</p>
 					)}
@@ -355,6 +359,9 @@ export function ChapterStage({
 						</dl>
 					)}
 				</div>
+				{chapter.id === "overview" && (
+					<div aria-hidden="true" className="wrapped-overview-sleeve-slot" />
+				)}
 				{chapter.chart && (
 					<Chart
 						key={`${chapter.id}:chart`}
@@ -363,8 +370,11 @@ export function ChapterStage({
 					/>
 				)}
 				{chapter.genreRoute && (
-					<GenreRoute
+					<GenreList
 						activeGenre={activeGenre}
+						genreAudioStatus={genreAudioStatus}
+						genreCueKey={genreCueKey}
+						genreSongTitle={genreSongTitle}
 						pauseStory={pauseStory}
 						playGenre={playGenre}
 						resumeStory={resumeStory}
@@ -378,13 +388,9 @@ export function ChapterStage({
 						style={{ "--level": `${chapter.meter * 100}%` } as CSSProperties}
 					/>
 				)}
-				<RecordArtwork
-					cover={chapter.art}
-					covers={covers}
-					hidden={!showsRecord(chapter)}
-				/>
-				{albums && (
-					<AlbumStack active={chapter.id === "albums"} chapter={albums} />
+				{showsRecord(chapter) && <RecordArtwork cover={chapter.art} />}
+				{chapter.id === "albums" && chapter.ranking && (
+					<AlbumStack chapter={chapter} />
 				)}
 				{!!chapter.ranking?.length && (
 					<ol

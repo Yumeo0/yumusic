@@ -25,7 +25,10 @@ export type SavedWrapped = {
 	snapshot: WrappedSnapshot;
 };
 
-export function wrappedYear({ from, through }: WrappedSummary): number | null {
+export function wrappedYear({
+	from,
+	through,
+}: Pick<WrappedRange, "from" | "through">): number | null {
 	const year = from?.slice(0, 4);
 	return year &&
 		from === `${year}-01-01` &&
