@@ -4,7 +4,11 @@ import { Link } from "react-router-dom";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { openSavedWrapped } from "@/lib/sync/wrapped-repository";
 import { listSavedWraps, WRAPPED_LIBRARY_CHANGED } from "@/lib/wrapped/library";
-import { isWrappedId, type SavedWrapped } from "@/lib/wrapped/saved";
+import {
+	isWrappedId,
+	type SavedWrapped,
+	wrappedYear,
+} from "@/lib/wrapped/saved";
 import { formatDay, whole } from "./wrapped-chart";
 import { WrappedReport } from "./wrapped-report";
 import { WrappedExperience } from "./wrapped-story";
@@ -41,78 +45,90 @@ export function SavedWraps({ owner }: { owner: string | null }) {
 	const visible = expanded ? entries : entries?.slice(0, RECENT_LIMIT);
 	return (
 		<section
-			aria-labelledby="saved-wraps"
+			aria-label="Saved Wraps"
 			className="rounded-2xl border border-border bg-card p-4 sm:p-5"
 		>
-			<h2 className="text-base font-semibold" id="saved-wraps">
-				Saved Wraps
-			</h2>
 			{failed && (
-				<p className="mt-2 text-sm text-muted-foreground" role="alert">
+				<p className="text-sm text-muted-foreground" role="alert">
 					Could not read saved Wraps on this device.
 				</p>
 			)}
 			{!failed && !entries && (
-				<p className="mt-2 text-sm text-muted-foreground" role="status">
+				<p className="text-sm text-muted-foreground" role="status">
 					Loading saved Wraps…
 				</p>
 			)}
 			{!failed && entries?.length === 0 && (
-				<p className="mt-2 text-sm text-muted-foreground">
-					Your Wraps appear here after you generate them.
-				</p>
+				<div className="flex flex-col gap-1 py-3">
+					<h2 className="font-semibold">No saved Wraps yet</h2>
+					<p className="text-sm text-muted-foreground">
+						Yearly Wraps appear here automatically from December 1 when your
+						ListenBrainz account is linked.
+					</p>
+				</div>
 			)}
 			{!!visible?.length && (
-				<ul className="mt-2 divide-y divide-border">
-					{visible.map((entry) => (
-						<li
-							className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2"
-							key={entry.id}
-						>
-							<Link
-								className="flex min-w-48 flex-1 items-center gap-3 rounded-lg px-2 py-2 hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring"
-								to={{ search: `?report=${entry.id}` }}
+				<ul className="divide-y divide-border">
+					{visible.map((entry) => {
+						const year = wrappedYear(entry);
+						const dates = entry.from
+							? `${formatDay(entry.from)} to ${formatDay(entry.through)}`
+							: `All time through ${formatDay(entry.through)}`;
+						return (
+							<li
+								className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2"
+								key={entry.id}
 							>
-								<Disc3
-									aria-hidden="true"
-									className="size-5 shrink-0 text-primary"
-								/>
-								<span className="min-w-0 flex-1">
-									<span className="block wrap-break-word text-sm font-medium">
-										{entry.from
-											? `${formatDay(entry.from)} to ${formatDay(entry.through)}`
-											: `All time through ${formatDay(entry.through)}`}
+								<Link
+									className="flex min-w-48 flex-1 items-center gap-3 rounded-lg px-2 py-2 hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring"
+									to={{ search: `?report=${entry.id}` }}
+								>
+									<Disc3
+										aria-hidden="true"
+										className="size-5 shrink-0 text-primary"
+									/>
+									<span className="min-w-0 flex-1">
+										<span className="block wrap-break-word text-sm font-medium">
+											{year ? `${year} Wrapped` : dates}
+										</span>
+										<span className="block wrap-break-word text-xs text-muted-foreground">
+											{year && `${dates} · `}
+											{entry.username} · {whole.format(entry.total)}{" "}
+											{entry.total === 1 ? "play" : "plays"} · Saved{" "}
+											{new Date(entry.createdAt).toLocaleDateString(undefined, {
+												dateStyle: "medium",
+											})}
+											{entry.pending && " · Waiting to sync"}
+										</span>
 									</span>
-									<span className="block wrap-break-word text-xs text-muted-foreground">
-										{entry.username} · {whole.format(entry.total)}{" "}
-										{entry.total === 1 ? "play" : "plays"} · Saved{" "}
-										{new Date(entry.createdAt).toLocaleDateString(undefined, {
-											dateStyle: "medium",
+									<ChevronRight
+										aria-hidden="true"
+										className="size-4 shrink-0 text-muted-foreground"
+									/>
+								</Link>
+								<div className="flex flex-wrap gap-2 pl-2 sm:pl-0">
+									<Link
+										className={buttonVariants({
+											size: "sm",
+											variant: "outline",
 										})}
-										{entry.pending && " · Waiting to sync"}
-									</span>
-								</span>
-								<ChevronRight
-									aria-hidden="true"
-									className="size-4 shrink-0 text-muted-foreground"
-								/>
-							</Link>
-							<div className="flex flex-wrap gap-2 pl-2 sm:pl-0">
-								<Link
-									className={buttonVariants({ size: "sm", variant: "outline" })}
-									to={{ search: `?report=${entry.id}&view=edit` }}
-								>
-									Edit Wrapped
-								</Link>
-								<Link
-									className={buttonVariants({ size: "sm", variant: "outline" })}
-									to={{ search: `?report=${entry.id}&view=stats` }}
-								>
-									Full stats
-								</Link>
-							</div>
-						</li>
-					))}
+										to={{ search: `?report=${entry.id}&view=edit` }}
+									>
+										Edit Wrapped
+									</Link>
+									<Link
+										className={buttonVariants({
+											size: "sm",
+											variant: "outline",
+										})}
+										to={{ search: `?report=${entry.id}&view=stats` }}
+									>
+										Full stats
+									</Link>
+								</div>
+							</li>
+						);
+					})}
 				</ul>
 			)}
 			{entries && entries.length > RECENT_LIMIT && (

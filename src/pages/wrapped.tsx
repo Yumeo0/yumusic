@@ -1,6 +1,12 @@
 import { Field } from "@base-ui/react/field";
 import { Fieldset } from "@base-ui/react/fieldset";
-import { ChevronDown, Disc3, LoaderCircle } from "lucide-react";
+import {
+	ArrowLeft,
+	ChevronDown,
+	Disc3,
+	LoaderCircle,
+	Plus,
+} from "lucide-react";
 import {
 	type FormEvent,
 	useCallback,
@@ -10,7 +16,7 @@ import {
 } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SavedWrappedView, SavedWraps } from "@/components/wrapped/saved-wraps";
 import { RangeLabel, WrappedReport } from "@/components/wrapped/wrapped-report";
@@ -20,12 +26,9 @@ import { useListenBrainzAccount } from "@/lib/services/use-listenbrainz-account"
 import { useSettings } from "@/lib/stores/settings";
 import { useCloudSync } from "@/lib/sync/sync";
 import { cn } from "@/lib/utils/utils";
+import { generateWrapped } from "@/lib/wrapped/generate";
 import { loadWrappedHistory, type WrappedListen } from "@/lib/wrapped/history";
-import {
-	fillAlbumTitles,
-	makeInsights,
-	WrappedMetadata,
-} from "@/lib/wrapped/insights";
+import { WrappedMetadata } from "@/lib/wrapped/insights";
 import { saveWrapped } from "@/lib/wrapped/library";
 import {
 	FIRST_LISTEN_YEAR,
@@ -33,8 +36,7 @@ import {
 	type WrappedRange,
 	wrappedRange,
 } from "@/lib/wrapped/range";
-import { makeRecap } from "@/lib/wrapped/recap";
-import { newSavedWrapped, type SavedWrapped } from "@/lib/wrapped/saved";
+import type { SavedWrapped } from "@/lib/wrapped/saved";
 import {
 	DEFAULT_WRAPPED_SECTIONS,
 	WRAPPED_SECTIONS,
@@ -54,25 +56,6 @@ type View =
 			saving?: boolean;
 	  };
 
-function BuilderHeader() {
-	return (
-		<header className="relative isolate flex min-h-44 flex-col justify-end overflow-hidden rounded-3xl bg-wrapped-sleeve p-5 text-wrapped-ink sm:p-8">
-			<div
-				aria-hidden="true"
-				className="wrapped-vinyl absolute -right-13 -bottom-28 -z-10 hidden size-72 items-center justify-center rounded-full sm:flex"
-			>
-				<div className="grid size-24 place-items-center rounded-full bg-wrapped-label">
-					<div className="size-2.5 rounded-full bg-wrapped-ink" />
-				</div>
-			</div>
-			<h1 className="text-4xl font-bold tracking-tight sm:text-5xl">Wrapped</h1>
-			<p className="mt-2 max-w-64 text-sm sm:max-w-80">
-				Choose a period and build a recap from your ListenBrainz history.
-			</p>
-		</header>
-	);
-}
-
 function WrappedBuilder({
 	token,
 	owner,
@@ -82,12 +65,13 @@ function WrappedBuilder({
 }) {
 	const [params, setParams] = useSearchParams();
 	const reportId = params.get("report");
+	const creating = params.has("create") && !reportId;
 	const requestedView = params.get("view");
 	const reportMode =
 		requestedView === "edit" || requestedView === "stats"
 			? requestedView
 			: "story";
-	const { account, retry } = useListenBrainzAccount(reportId ? "" : token);
+	const { account, retry } = useListenBrainzAccount(creating ? token : "");
 	const now = new Date();
 	const today = localDay(now);
 	const year = now.getFullYear();
@@ -99,7 +83,7 @@ function WrappedBuilder({
 	);
 	const [view, setView] = useState<View>({ status: "builder" });
 	const root = useRef<HTMLDivElement>(null);
-	const previousReport = useRef<string | null>(null);
+	const wasInDetail = useRef(false);
 	const run = useRef<AbortController | null>(null);
 	const history = useRef<{ range: WrappedRange; listens: WrappedListen[] }>(
 		null,
@@ -107,22 +91,30 @@ function WrappedBuilder({
 	const metadata = useRef<WrappedMetadata>(null);
 	const range = wrappedRange(preset, from, through, now);
 
-	useEffect(() => () => run.current?.abort(), []);
 	useEffect(() => {
-		if (reportId || previousReport.current || view.status === "unsaved")
+		if (!creating) setView({ status: "builder" });
+		return () => {
+			run.current?.abort();
+			run.current = null;
+		};
+	}, [creating]);
+	useEffect(() => {
+		const inDetail = Boolean(reportId || creating);
+		if (inDetail || wasInDetail.current)
 			root.current?.focus({ preventScroll: true });
-		previousReport.current = reportId;
+		wasInDetail.current = inDetail;
 		root.current?.scrollIntoView({ block: "start" });
-	}, [reportId, view.status]);
+	}, [creating, reportId]);
 
-	async function persist(report: SavedWrapped, signal?: AbortSignal) {
+	async function persist(report: SavedWrapped, signal: AbortSignal) {
+		if (signal.aborted) return;
 		try {
 			await saveWrapped(owner, report);
-			if (signal?.aborted) return;
+			if (signal.aborted) return;
 			setView({ status: "builder" });
 			setParams({ report: report.summary.id });
 		} catch {
-			if (!signal?.aborted)
+			if (!signal.aborted)
 				setView((current) => ({
 					status: "unsaved",
 					report,
@@ -130,6 +122,17 @@ function WrappedBuilder({
 					statsOpen: current.status === "unsaved" && current.statsOpen,
 				}));
 		}
+	}
+
+	async function retrySave(report: SavedWrapped) {
+		if (run.current) return;
+		const controller = new AbortController();
+		run.current = controller;
+		setView((current) =>
+			current.status === "unsaved" ? { ...current, saving: true } : current,
+		);
+		await persist(report, controller.signal);
+		if (run.current === controller) run.current = null;
 	}
 
 	const edit = useCallback(
@@ -140,7 +143,7 @@ function WrappedBuilder({
 			setThrough(range.through);
 			setSections(sections);
 			setView({ status: "builder" });
-			setParams({}, { replace: true });
+			setParams({ create: "1" }, { replace: true });
 		},
 		[setParams],
 	);
@@ -183,39 +186,18 @@ function WrappedBuilder({
 			signal.throwIfAborted();
 			history.current = { range: chosenRange, listens };
 			metadata.current ??= new WrappedMetadata();
-			const reportListens = sections.includes("albums")
-				? await fillAlbumTitles(
-						listens,
-						token,
-						metadata.current,
-						progress,
-						signal,
-					)
-				: listens;
-			signal.throwIfAborted();
-			progress("Calculating your listening recap…");
-			const recap = makeRecap(reportListens, chosenRange, sections);
-			const insights = await makeInsights(
-				reportListens,
-				recap,
+			const report = await generateWrapped({
+				username: account.username,
+				range: chosenRange,
 				sections,
 				token,
-				metadata.current,
+				listens,
+				metadata: metadata.current,
 				progress,
 				signal,
-			);
-			signal.throwIfAborted();
+			});
 			progress("Saving your Wrapped…");
-			await persist(
-				newSavedWrapped(
-					account.username,
-					chosenRange,
-					sections,
-					recap,
-					insights,
-				),
-				signal,
-			);
+			await persist(report, signal);
 		} catch (error) {
 			if (!signal.aborted) {
 				const relink =
@@ -242,6 +224,20 @@ function WrappedBuilder({
 		run.current = null;
 		setView({ status: "builder" });
 	}
+	const builderHeader = (
+		<header className="flex flex-col items-start gap-3">
+			<Button
+				onClick={() => setParams({}, { replace: true })}
+				size="sm"
+				variant="ghost"
+			>
+				<ArrowLeft data-icon="inline-start" /> Your Wraps
+			</Button>
+			<h1 className="text-3xl font-bold tracking-tight sm:text-4xl">
+				Create a custom Wrap
+			</h1>
+		</header>
+	);
 
 	const saveNotice = (
 		<Alert className="my-1" variant="destructive">
@@ -267,10 +263,34 @@ function WrappedBuilder({
 					mode={reportMode}
 					owner={owner}
 				/>
+			) : !creating ? (
+				<>
+					<header className="flex flex-wrap items-center justify-between gap-3">
+						<h1 className="text-3xl font-bold tracking-tight sm:text-4xl">
+							Your Wraps
+						</h1>
+						<Link
+							className={buttonVariants({ variant: "outline" })}
+							to={{ search: "?create=1" }}
+						>
+							<Plus data-icon="inline-start" /> Create custom Wrap
+						</Link>
+					</header>
+					<SavedWraps owner={owner} />
+					{!token && (
+						<div>
+							<Link
+								className={buttonVariants({ size: "sm", variant: "outline" })}
+								to={SETTINGS_LINK}
+							>
+								Link ListenBrainz
+							</Link>
+						</div>
+					)}
+				</>
 			) : view.status === "unsaved" ? (
 				<>
-					<BuilderHeader />
-					<SavedWraps owner={owner} />
+					{builderHeader}
 					{!view.storyOpen && saveNotice}
 					<div className="flex flex-wrap gap-2">
 						<Button
@@ -281,10 +301,7 @@ function WrappedBuilder({
 						</Button>
 						<Button
 							disabled={view.saving}
-							onClick={() => {
-								setView({ ...view, saving: true });
-								void persist(view.report);
-							}}
+							onClick={() => void retrySave(view.report)}
 							size="sm"
 							variant="outline"
 						>
@@ -324,8 +341,7 @@ function WrappedBuilder({
 				</>
 			) : (
 				<>
-					<BuilderHeader />
-					{view.status === "builder" && <SavedWraps owner={owner} />}
+					{builderHeader}
 					{account.status === "checking" && (
 						<p className="text-sm text-muted-foreground" role="status">
 							Checking your ListenBrainz account…
@@ -347,7 +363,7 @@ function WrappedBuilder({
 										? "Check your connection and try verifying your account again."
 										: "Enter your ListenBrainz user token in Settings to use your listening history."}
 							</AlertDescription>
-							{account.status === "unavailable" && (
+							{account.status === "unavailable" ? (
 								<Button
 									className="mt-2 w-fit"
 									onClick={retry}
@@ -356,6 +372,17 @@ function WrappedBuilder({
 								>
 									Retry
 								</Button>
+							) : (
+								<Link
+									className={buttonVariants({
+										className: "mt-2 w-fit",
+										size: "sm",
+										variant: "outline",
+									})}
+									to={SETTINGS_LINK}
+								>
+									Open ListenBrainz settings
+								</Link>
 							)}
 						</Alert>
 					)}

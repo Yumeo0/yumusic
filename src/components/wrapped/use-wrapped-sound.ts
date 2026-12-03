@@ -28,7 +28,12 @@ export function useWrappedSound({
 			: [first.current, second.current].filter((element) => element !== null);
 		const preview = new WrappedPreviewPlayer(media, 0, (state) => {
 			setAudio((old) =>
-				old.status === state.status && old.song === state.song ? old : state,
+				old.status === state.status &&
+				old.song === state.song &&
+				old.cueKey === state.cueKey &&
+				old.trackId === state.trackId
+					? old
+					: state,
 			);
 		});
 		player.current = preview;

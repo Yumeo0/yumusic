@@ -37,6 +37,17 @@ export async function openSavedWrapped(
 	const cached = await readSavedWrapped(owner, id);
 	signal.throwIfAborted();
 	if (cached || !owner) return cached;
+	const report = await readCloudWrapped(owner, id, signal);
+	// An offline quota failure should not prevent opening a downloaded report.
+	if (report) await cacheCloudWrapped(owner, report).catch(() => undefined);
+	return report;
+}
+
+async function readCloudWrapped(
+	owner: string,
+	id: string,
+	signal: AbortSignal,
+) {
 	const { data, error } = await accountDataClient(owner)
 		.from("wrapped_reports")
 		.select(`${SUMMARY_COLUMNS},report`)
@@ -47,13 +58,34 @@ export async function openSavedWrapped(
 	signal.throwIfAborted();
 	if (error) throw new Error(error.message);
 	if (!data) return null;
-	const report: SavedWrapped = {
+	return {
 		summary: summary(data),
 		snapshot: readWrappedSnapshot(data.report),
-	};
-	// An offline quota failure should not prevent opening a downloaded report.
-	await cacheCloudWrapped(owner, report).catch(() => undefined);
-	return report;
+	} satisfies SavedWrapped;
+}
+
+export async function findCloudYearlyWrapped(
+	owner: string,
+	username: string,
+	year: number,
+	signal: AbortSignal,
+) {
+	const { data, error } = await accountDataClient(owner)
+		.from("wrapped_reports")
+		.select(SUMMARY_COLUMNS)
+		.eq("user_id", owner)
+		.eq("username", username)
+		.eq("start_day", `${year}-01-01`)
+		.gte("end_day", `${year}-12-01`)
+		.lte("end_day", `${year}-12-31`)
+		.limit(1)
+		.abortSignal(signal)
+		.maybeSingle();
+	signal.throwIfAborted();
+	if (error) throw new Error(error.message);
+	if (!data) return false;
+	await cacheWrappedSummaries(owner, [summary(data)]);
+	return true;
 }
 
 export async function syncWrappedLibrary(
@@ -69,7 +101,7 @@ export async function syncWrappedLibrary(
 		const report = await readSavedWrapped(owner, entry.id);
 		if (!report) throw new Error("Could not read a saved Wrapped to sync it.");
 		signal.throwIfAborted();
-		const { error } = await client
+		const { data, error } = await client
 			.from("wrapped_reports")
 			.upsert(
 				{
@@ -84,10 +116,18 @@ export async function syncWrappedLibrary(
 				},
 				{ onConflict: "user_id,id", ignoreDuplicates: true },
 			)
+			.select("id")
 			.abortSignal(signal);
 		signal.throwIfAborted();
 		if (error) throw new Error(error.message);
-		await markWrappedUploaded(owner, entry.id);
+		if (data.length) {
+			await markWrappedUploaded(owner, entry.id);
+		} else {
+			// Simultaneous yearly generation can produce different snapshots with the same ID.
+			const existing = await readCloudWrapped(owner, entry.id, signal);
+			if (!existing) throw new Error("Could not read the synced Wrapped.");
+			await cacheCloudWrapped(owner, existing);
+		}
 	}
 	const entries: WrappedSummary[] = [];
 	for (let offset = 0; ; offset += PAGE_SIZE) {

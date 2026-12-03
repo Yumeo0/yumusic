@@ -12,13 +12,19 @@ type Status =
 	| "blocked"
 	| "ended"
 	| "unavailable";
-export type WrappedAudioState = { status: Status | null; song?: Song };
+export type WrappedAudioState = {
+	status: Status | null;
+	song?: Song;
+	cueKey?: string;
+	trackId?: string;
+};
 type Job = {
 	cue: WrappedCue;
 	fullTrack?: boolean;
 	controller: AbortController;
 	status: Status;
 	song?: Song;
+	trackId?: string;
 	starting?: boolean;
 };
 type Slot = { media: PlaybackMedia; deck: PlaybackDeck; job?: Job };
@@ -110,6 +116,8 @@ export class WrappedPreviewPlayer {
 		this.report({
 			status: job?.status ?? (cue ? "loading" : null),
 			song: job?.song,
+			cueKey: cue?.key,
+			trackId: job?.trackId,
 		});
 	}
 
@@ -144,6 +152,7 @@ export class WrappedPreviewPlayer {
 			if (
 				cue &&
 				outgoing.job?.song &&
+				outgoing.job.song.id !== cue.avoidSongId &&
 				outgoing.job.song.id === matchingSong &&
 				(!cue.fullTrack || outgoing.job.fullTrack) &&
 				outgoing.job.status !== "ended" &&
@@ -225,7 +234,7 @@ export class WrappedPreviewPlayer {
 		const tried = new Set<string>();
 		const trySong = async (song: Song) => {
 			signal.throwIfAborted();
-			if (tried.has(song.id)) return false;
+			if (song.id === job.cue.avoidSongId || tried.has(song.id)) return false;
 			tried.add(song.id);
 			const attempt = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
 			const reset = () => slot.deck.reset();
@@ -293,6 +302,7 @@ export class WrappedPreviewPlayer {
 					matched = true;
 					if (!(await trySong(song))) continue;
 					this.known.set(track.id, song);
+					job.trackId = track.id;
 					return song;
 				}
 				if (!matched) this.known.set(track.id, null);

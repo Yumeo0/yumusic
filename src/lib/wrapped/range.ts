@@ -27,6 +27,10 @@ export function addDays(date: Date, count: number): Date {
 	return new Date(date.getFullYear(), date.getMonth(), date.getDate() + count);
 }
 
+export function eligibleWrappedYear(now: Date): number {
+	return now.getFullYear() - (now.getMonth() < 11 ? 1 : 0);
+}
+
 export function wrappedRange(
 	preset: string,
 	from: string,

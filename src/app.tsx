@@ -26,6 +26,7 @@ import { Titlebar } from "./components/app/titlebar";
 import { Toaster } from "./components/app/toaster";
 import { UpdateNotifier } from "./components/app/updates";
 import { UserMenu } from "./components/app/user-menu";
+import { YearlyWrapped } from "./components/app/yearly-wrapped";
 import { DownloadQueueButton } from "./components/downloads/download-queue";
 import { RoomPlaybackBridge } from "./components/listen-together/playback-bridge";
 import { RoomActivity } from "./components/listen-together/room-activity";
@@ -126,6 +127,7 @@ function AppShell({
 			<DeviceActivity />
 			<DiscordPresenceSync />
 			<ListenBrainzSync />
+			<YearlyWrapped />
 			<MediaSessionSync />
 			<NativeBackNavigation />
 			<RoomPlaybackBridge />

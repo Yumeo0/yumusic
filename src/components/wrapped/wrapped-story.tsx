@@ -26,8 +26,10 @@ import { useSettings } from "@/lib/stores/settings";
 import { legacyWrappedCues } from "@/lib/wrapped/insights";
 import type { WrappedSnapshot } from "@/lib/wrapped/saved";
 import {
+	nextGenreCue,
 	type WrappedChapter,
 	type WrappedCue,
+	type WrappedGenreStop,
 	wrappedChapterDuration,
 	wrappedChapters,
 	wrappedSoundtrack,
@@ -95,6 +97,11 @@ function WrappedStory({
 	const [skippedPreview, setSkippedPreview] = useState(false);
 	const [rewound, setRewound] = useState(false);
 	const [replay, setReplay] = useState(0);
+	const [genreSelection, setGenreSelection] = useState<{
+		id: string;
+		cue: WrappedCue;
+	}>();
+	const genreRequest = useRef(0);
 	const { isPlaying: mainPlaying, pause: pauseMain } = usePlayerControls();
 	const room = useRoomRole();
 	const opened = useRef(false);
@@ -121,34 +128,42 @@ function WrappedStory({
 	const hasAlbumStack = chapters.some(
 		({ id, ranking }) => id === "albums" && ranking,
 	);
-	const hasMusic = soundtrack.some(Boolean);
+	const hasMusic = soundtrack.some(Boolean) || !!genreSelection;
 	const enabled = canPlay && (!room || !mainPlaying);
-	const cue = soundtrack[position];
-	const next = soundtrack
-		.slice(position + 1)
-		.find((item) => item && item !== cue);
-	const playingPreview =
-		running && (!skippedPreview || finale || rewound) && !mainPlaying;
+	const cue = genreSelection?.cue ?? soundtrack[position];
+	const next = genreSelection
+		? undefined
+		: soundtrack.slice(position + 1).find((item) => item && item !== cue);
+	const playingAudio =
+		running &&
+		(genreSelection || !skippedPreview || finale || rewound) &&
+		!mainPlaying;
 	const audio = useWrappedSound({
 		cue: enabled ? cue : undefined,
 		next: enabled ? next : undefined,
 		position,
-		playing: playingPreview,
+		playing: playingAudio,
 		background: mainPlaying,
 		replay,
 	});
-	const bufferingPreview =
-		playingPreview && (audio.status === "loading" || audio.status === "ready");
-	const isPreparingPreview = !skippedPreview && bufferingPreview;
+	const bufferingAudio =
+		playingAudio && (audio.status === "loading" || audio.status === "ready");
+	const isPreparingPreview =
+		!genreSelection && !skippedPreview && bufferingAudio;
+	const genreSongFinished =
+		genreSelection &&
+		audio.cueKey === cue?.key &&
+		(audio.status === "ended" || audio.status === "unavailable");
 	const playing =
 		canPlay &&
 		running &&
+		!genreSongFinished &&
 		(!finished ||
 			audio.status === "loading" ||
 			audio.status === "ready" ||
 			audio.status === "playing" ||
 			audio.status === "blocked");
-	const storyPlaying = playing && !dragging && !scrub;
+	const storyPlaying = playing && !genreSelection && !dragging && !scrub;
 
 	useEffect(() => {
 		if (opened.current) return;
@@ -167,6 +182,7 @@ function WrappedStory({
 				String(fraction),
 			);
 			if (index !== position) {
+				setGenreSelection(undefined);
 				setRewound(index < position);
 				if (chapterViewport.current) chapterViewport.current.scrollTop = 0;
 			}
@@ -228,12 +244,40 @@ function WrappedStory({
 			setRunning(false);
 			return;
 		}
-		if (finished) {
+		if (genreSongFinished) {
+			setReplay((value) => value + 1);
+		} else if (finished) {
 			setReplay((value) => value + 1);
 			seek(0);
-		} else if (!mainPlaying && !skippedPreview && audio.status === "ready")
+		} else if (
+			!mainPlaying &&
+			(genreSelection || !skippedPreview) &&
+			audio.status === "ready"
+		)
 			audio.play();
 		if (hasMusic && mainPlaying && !room) pauseMain();
+		setRunning(true);
+	}
+
+	function playGenre(stop: WrappedGenreStop) {
+		const request = ++genreRequest.current;
+		setGenreSelection((previous) => {
+			const previousTrackId =
+				(audio.cueKey === cue?.key ? audio.trackId : undefined) ??
+				(previous?.id === stop.id ? previous.cue.tracks[0]?.id : undefined);
+			return {
+				id: stop.id,
+				cue: nextGenreCue(stop, request, previousTrackId, audio.song?.id),
+			};
+		});
+		if (mainPlaying && !room) pauseMain();
+		setRunning(true);
+	}
+
+	function resumeStory() {
+		setGenreSelection(undefined);
+		previewWait.current = 0;
+		setSkippedPreview(false);
 		setRunning(true);
 	}
 
@@ -261,6 +305,11 @@ function WrappedStory({
 
 	function pointerDown(event: PointerEvent<HTMLDivElement>) {
 		if (!canPlay || event.pointerType === "mouse" || !event.isPrimary) return;
+		if (
+			event.target instanceof Element &&
+			event.target.closest(".wrapped-genre-map")
+		)
+			return;
 		const velocity = new GestureVelocity();
 		velocity.add(event.clientX);
 		swipe.current = {
@@ -314,12 +363,20 @@ function WrappedStory({
 		setDragging(false);
 	}
 
-	const PlaybackIcon = playing ? Pause : finished ? RotateCcw : Play;
-	const playbackLabel = playing
-		? "Pause story"
-		: finished
-			? "Replay story"
-			: "Play story";
+	const PlaybackIcon = playing
+		? Pause
+		: finished && !genreSelection
+			? RotateCcw
+			: Play;
+	const playbackLabel = genreSelection
+		? playing
+			? "Pause song"
+			: "Play song"
+		: playing
+			? "Pause story"
+			: finished
+				? "Replay story"
+				: "Play story";
 
 	return (
 		<section
@@ -414,20 +471,33 @@ function WrappedStory({
 													: "Soundtrack paused while YuMusic is playing"}
 											</span>
 										)}
-										{bufferingPreview && (
-											<span role="status">Loading song preview…</span>
+										{bufferingAudio && (
+											<span role="status">
+												{genreSelection
+													? "Loading song…"
+													: "Loading song preview…"}
+											</span>
 										)}
 										{audio.status === "playing" && audio.song && (
-											<span className="truncate" title={audio.song.title}>
-												{audio.song.title} · Song preview
+											<span
+												className="truncate"
+												role="status"
+												title={audio.song.title}
+											>
+												{audio.song.title}
+												{!genreSelection && " · Song preview"}
 											</span>
 										)}
 										{audio.status === "unavailable" && running && (
-											<span>Song preview unavailable</span>
+											<span role="status">
+												{genreSelection
+													? "Song unavailable"
+													: "Song preview unavailable"}
+											</span>
 										)}
 										{audio.status === "blocked" && running && (
 											<Button onClick={audio.play} size="xs" variant="outline">
-												Play preview
+												{genreSelection ? "Play song" : "Play preview"}
 											</Button>
 										)}
 									</>
@@ -451,7 +521,7 @@ function WrappedStory({
 				className="sr-only"
 			>{`Chapter ${position + 1} of ${chapters.length}. ${chapters[position].label}. ${chapters[position].headline}.`}</p>
 			<div
-				className="relative min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain pb-[var(--safe-area-bottom)]"
+				className="wrapped-story-viewport relative min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain pb-[var(--safe-area-bottom)]"
 				onLostPointerCapture={(event) => {
 					if (event.target === event.currentTarget) finishSwipe(event);
 				}}
@@ -465,7 +535,17 @@ function WrappedStory({
 					className="wrapped-story-drag flex min-h-full flex-col"
 					ref={stage}
 				>
-					<ChapterStage chapter={chapter} chapters={chapters} range={range} />
+					<ChapterStage
+						activeGenre={genreSelection?.id}
+						chapter={chapter}
+						chapters={chapters}
+						pauseStory={() => {
+							if (!genreSelection) setRunning(false);
+						}}
+						playGenre={playGenre}
+						range={range}
+						resumeStory={resumeStory}
+					/>
 				</div>
 			</div>
 			{/* Desktop media alternates between the active and preloaded preview. */}
@@ -511,7 +591,7 @@ export function WrappedExperience({
 			signal,
 		)
 			.then((cues) => {
-				if (!signal.aborted && (cues.genres?.length || cues.eras?.length))
+				if (!signal.aborted && (cues.genreTracks?.size || cues.eras?.length))
 					setLegacy(cues);
 			})
 			.catch(() => undefined);

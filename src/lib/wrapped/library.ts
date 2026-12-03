@@ -1,5 +1,10 @@
 import { notifySyncChange } from "../sync/events";
-import type { SavedWrapped, WrappedSnapshot, WrappedSummary } from "./saved";
+import {
+	hasYearlyWrapped,
+	type SavedWrapped,
+	type WrappedSnapshot,
+	type WrappedSummary,
+} from "./saved";
 
 const GUEST = "device";
 const SUMMARIES = "summaries";
@@ -90,22 +95,37 @@ async function writeReport(
 	owner: string | null,
 	report: SavedWrapped,
 	pending: boolean,
+	yearly?: { year: number; signal: AbortSignal },
 ) {
 	const scope = owner ?? GUEST;
-	await library("readwrite", async (summaries, reports) => {
+	const saved = await library("readwrite", async (summaries, reports) => {
+		if (yearly) {
+			const entries: Entry[] = await request(
+				summaries.index("scope").getAll(scope),
+			);
+			yearly.signal.throwIfAborted();
+			if (hasYearlyWrapped(entries, report.summary.username, yearly.year))
+				return false;
+		}
 		await Promise.all([
 			request(
 				summaries.put({ ...report.summary, scope, pending } satisfies Entry),
 			),
 			request(reports.put(report.snapshot, [scope, report.summary.id])),
 		]);
+		return true;
 	});
-	changed();
+	if (saved) changed();
+	return saved;
 }
 
-export async function saveWrapped(owner: string | null, report: SavedWrapped) {
-	await writeReport(owner, report, owner !== null);
-	notifySyncChange();
+export async function saveWrapped(
+	owner: string | null,
+	report: SavedWrapped,
+	yearly?: { year: number; signal: AbortSignal },
+) {
+	if (await writeReport(owner, report, owner !== null, yearly))
+		notifySyncChange();
 }
 
 export function cacheCloudWrapped(owner: string, report: SavedWrapped) {
@@ -122,17 +142,23 @@ export async function adoptDeviceWraps(owner: string, signal: AbortSignal) {
 		for (const entry of entries) {
 			const source = [GUEST, entry.id];
 			const target = [owner, entry.id];
-			const snapshot = await request(reports.get(source));
+			const existing = await request(summaries.getKey(target));
 			signal.throwIfAborted();
+			if (!existing) {
+				const snapshot = await request(reports.get(source));
+				signal.throwIfAborted();
+				await Promise.all([
+					request(
+						summaries.put({
+							...entry,
+							scope: owner,
+							pending: true,
+						} satisfies Entry),
+					),
+					request(reports.put(snapshot, target)),
+				]);
+			}
 			await Promise.all([
-				request(
-					summaries.put({
-						...entry,
-						scope: owner,
-						pending: true,
-					} satisfies Entry),
-				),
-				request(reports.put(snapshot, target)),
 				request(summaries.delete(source)),
 				request(reports.delete(source)),
 			]);

@@ -1,4 +1,4 @@
-import { Disc3 } from "lucide-react";
+import { Disc3, Play, SkipForward } from "lucide-react";
 import {
 	type CSSProperties,
 	useLayoutEffect,
@@ -6,10 +6,11 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { Button } from "@/components/ui/button";
 import type { Count } from "@/lib/wrapped/recap";
 import type { WrappedSnapshot } from "@/lib/wrapped/saved";
-import type { WrappedChapter } from "@/lib/wrapped/story";
-import { decimal, whole } from "./wrapped-chart";
+import type { WrappedChapter, WrappedGenreStop } from "@/lib/wrapped/story";
+import { percent, whole } from "./wrapped-chart";
 import { WrappedCover } from "./wrapped-cover";
 import { RangeLabel } from "./wrapped-report";
 import "./wrapped-chapter.css";
@@ -153,26 +154,80 @@ function Chart({ rows, type }: { rows: Count[]; type: WrappedChapter["id"] }) {
 			</ol>
 		);
 	}
+	return null;
+}
+
+function GenreRoute({
+	route: { stops, classified },
+	activeGenre,
+	playGenre,
+	pauseStory,
+	resumeStory,
+}: {
+	route: NonNullable<WrappedChapter["genreRoute"]>;
+	activeGenre?: string;
+	playGenre: (stop: WrappedGenreStop) => void;
+	pauseStory: () => void;
+	resumeStory: () => void;
+}) {
+	const playable = stops.some(({ tracks }) => tracks.length > 0);
+	const canSwitch = stops.some(({ tracks }) => tracks.length > 1);
 	return (
-		<ul
-			aria-label="Plays by genre"
-			className="wrapped-chart wrapped-genre-bands"
-		>
-			{rows.map(({ label, count }, index) => (
-				<li
-					key={label}
-					style={
-						{
-							"--level": `${(count / high) * 100}%`,
-							"--row": index,
-						} as CSSProperties
-					}
+		<div className="wrapped-chart wrapped-genre-route">
+			<div className="wrapped-genre-map">
+				<ol
+					aria-label="Top genres by share of genre-tagged plays"
+					className="wrapped-genre-stops"
 				>
-					<span className="min-w-0 wrap-break-word font-bold">{label}</span>
-					<span className="shrink-0 font-mono">{decimal.format(count)}</span>
-				</li>
-			))}
-		</ul>
+					{stops.map((stop) => {
+						const active = activeGenre === stop.id;
+						const share = percent(stop.count, classified);
+						const another = active && stop.tracks.length > 1;
+						const action = !stop.tracks.length
+							? "No matched songs"
+							: another
+								? "Play another song"
+								: "Play a song";
+						return (
+							<li key={stop.id}>
+								<button
+									aria-current={active || undefined}
+									aria-label={`${stop.label}, ${share}. ${action}`}
+									className="wrapped-genre-stop"
+									disabled={!stop.tracks.length}
+									onClick={() => playGenre(stop)}
+									onFocus={(event) => {
+										if (event.currentTarget.matches(":focus-visible"))
+											pauseStory();
+									}}
+									title={`${stop.label} · ${action}`}
+									type="button"
+								>
+									<span className="wrapped-genre-name">{stop.label}</span>
+									<span aria-hidden="true" className="wrapped-genre-node">
+										{active && (another ? <SkipForward /> : <Play />)}
+									</span>
+									<span className="wrapped-genre-share">{share}</span>
+								</button>
+							</li>
+						);
+					})}
+				</ol>
+			</div>
+			<div className="wrapped-genre-controls">
+				<p>
+					{playable
+						? "Choose a stop to play a song."
+						: "No songs could be matched to these stops."}
+					{canSwitch && " Choose it again to switch tracks."}
+				</p>
+				{activeGenre && (
+					<Button onClick={resumeStory} size="sm" variant="outline">
+						Resume story
+					</Button>
+				)}
+			</div>
+		</div>
 	);
 }
 
@@ -244,10 +299,18 @@ export function ChapterStage({
 	chapter,
 	chapters,
 	range,
+	activeGenre,
+	playGenre,
+	pauseStory,
+	resumeStory,
 }: {
 	chapter: WrappedChapter;
 	chapters: WrappedChapter[];
 	range: WrappedSnapshot["range"];
+	activeGenre?: string;
+	playGenre: (stop: WrappedGenreStop) => void;
+	pauseStory: () => void;
+	resumeStory: () => void;
 }) {
 	const covers = useMemo(
 		() => [
@@ -297,6 +360,15 @@ export function ChapterStage({
 						key={`${chapter.id}:chart`}
 						rows={chapter.chart}
 						type={chapter.id}
+					/>
+				)}
+				{chapter.genreRoute && (
+					<GenreRoute
+						activeGenre={activeGenre}
+						pauseStory={pauseStory}
+						playGenre={playGenre}
+						resumeStory={resumeStory}
+						route={chapter.genreRoute}
 					/>
 				)}
 				{chapter.meter !== undefined && (

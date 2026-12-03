@@ -1,6 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { strToU8, zipSync } from "fflate";
 import { type Innertube, YTNodes } from "youtubei.js/web";
+import * as trackSource from "../player/track-source";
 import * as youtubeSession from "../youtube/client-session";
 import { wrappedCoverSources } from "./artwork";
 import { loadWrappedHistory, type WrappedListen } from "./history";
@@ -10,15 +11,24 @@ import {
 	makeInsights,
 	WrappedMetadata,
 } from "./insights";
-import { wrappedRange } from "./range";
-import { makeRecap } from "./recap";
-import { newSavedWrapped, readWrappedSnapshot } from "./saved";
+import { type WrappedAudioState, WrappedPreviewPlayer } from "./preview-player";
+import { eligibleWrappedYear, wrappedRange } from "./range";
+import { makeRecap, type Track } from "./recap";
+import {
+	hasYearlyWrapped,
+	isWrappedId,
+	newSavedWrapped,
+	readWrappedSnapshot,
+	type WrappedSummary,
+	yearlyWrappedId,
+} from "./saved";
+import * as soundtrack from "./soundtrack";
 import {
 	matchWrappedSongs,
 	wrappedAlbumCandidates,
 	wrappedSongCandidates,
 } from "./soundtrack";
-import { wrappedChapters, wrappedSoundtrack } from "./story";
+import { nextGenreCue, wrappedChapters, wrappedSoundtrack } from "./story";
 
 const realFetch = globalThis.fetch;
 const user = "fixture-listener";
@@ -35,6 +45,44 @@ function stubFetch(respond: (url: URL, init?: RequestInit) => Response) {
 			respond(new URL(input instanceof Request ? input.url : input), init),
 		)) as typeof fetch;
 }
+
+test("the newest eligible Wrapped year changes at local midnight on December 1", () => {
+	expect(eligibleWrappedYear(new Date(2026, 10, 30, 23, 59, 59))).toBe(2025);
+	expect(eligibleWrappedYear(new Date(2026, 11, 1))).toBe(2026);
+	expect(eligibleWrappedYear(new Date(2027, 0, 1))).toBe(2026);
+});
+
+test("existing year-end Wraps count for the linked listener, including legacy reports", () => {
+	const report: WrappedSummary = {
+		id: recording(1),
+		username: user,
+		createdAt: "2027-01-03T11:00:00.000Z",
+		from: "2026-01-01",
+		through: "2026-12-01",
+		total: 20,
+	};
+	expect(hasYearlyWrapped([report], user, 2026)).toBe(true);
+	expect(
+		hasYearlyWrapped([{ ...report, through: "2026-12-31" }], user, 2026),
+	).toBe(true);
+	expect(
+		hasYearlyWrapped([{ ...report, through: "2026-11-30" }], user, 2026),
+	).toBe(false);
+	expect(
+		hasYearlyWrapped([{ ...report, through: "2027-01-01" }], user, 2026),
+	).toBe(false);
+	expect(hasYearlyWrapped([{ ...report, from: null }], user, 2026)).toBe(false);
+	expect(hasYearlyWrapped([report], "different-listener", 2026)).toBe(false);
+	expect(hasYearlyWrapped([report], user, 2025)).toBe(false);
+});
+
+test("automatic yearly Wraps share a UUID across devices for the same listener and year", async () => {
+	const id = await yearlyWrappedId(user, 2026);
+	expect(isWrappedId(id)).toBe(true);
+	expect(await yearlyWrappedId(user, 2026)).toBe(id);
+	expect(await yearlyWrappedId(user, 2025)).not.toBe(id);
+	expect(await yearlyWrappedId("different-listener", 2026)).not.toBe(id);
+});
 
 test("Wrapped requests larger archived covers with smaller fallbacks", () => {
 	const prefix = `https://coverartarchive.org/release/${recording(1)}/1234`;
@@ -357,6 +405,37 @@ test("genre aliases collapse by ID and rarity excludes recordings with unknown p
 	]);
 	expect(chapters[1]?.track?.label).toBe("Song 0");
 	expect(chapters[2]?.track?.label).toBe("Song 1");
+	const stops = chapters[2]?.genreRoute?.stops;
+	expect(stops?.map(({ label }) => label)).toEqual([
+		"electronic",
+		"trip hop",
+		"metal",
+	]);
+	expect(stops?.[2].tracks.map(({ label }) => label)).toEqual(["Song 0"]);
+	const [stop] = stops ?? [];
+	if (!stop) throw new Error("Missing genre stop");
+	expect(stop.tracks.map(({ label }) => label)).toEqual([
+		"Song 1",
+		"Song 2",
+		"Song 3",
+		"Song 4",
+		"Song 5",
+	]);
+	const first = nextGenreCue(stop, 1, undefined, undefined);
+	const next = nextGenreCue(stop, 2, first.tracks[0].id, "current-video");
+	expect(first.fullTrack).toBe(true);
+	expect(next.key).not.toBe(first.key);
+	expect(next.avoidSongId).toBe("current-video");
+	expect(next.tracks.map(({ label }) => label)).toEqual([
+		"Song 2",
+		"Song 3",
+		"Song 4",
+		"Song 5",
+		"Song 1",
+	]);
+	expect(
+		nextGenreCue(stop, 3, stop.tracks.at(-1)?.id, undefined).tracks[0].id,
+	).toBe(first.tracks[0].id);
 	expect(chapters[4]?.headline).toBe("The 1990s");
 	expect(chapters[4]?.track?.label).toBe("Song 1");
 	const cues = wrappedSoundtrack(chapters);
@@ -364,7 +443,14 @@ test("genre aliases collapse by ID and rarity excludes recordings with unknown p
 	expect(cues[0]?.seconds).toBeGreaterThan(23);
 	expect(cues[1]).not.toBe(cues[2]);
 	const legacy = {
-		genres: insights.genres && { ...insights.genres, trackIds: undefined },
+		genres: insights.genres && {
+			...insights.genres,
+			genres: insights.genres.genres.map((genre) => ({
+				...genre,
+				trackIds: undefined,
+			})),
+			trackIds: undefined,
+		},
 		eras: insights.eras && { ...insights.eras, trackIds: undefined },
 	};
 	expect(
@@ -376,11 +462,108 @@ test("genre aliases collapse by ID and rarity excludes recordings with unknown p
 		"fixture-token",
 		signal,
 	);
+	const restored = wrappedChapters(
+		user,
+		recap,
+		legacy,
+		["genres"],
+		recovered,
+	)[1];
+	expect(restored?.track?.label).toBe("Song 1");
 	expect(
-		wrappedChapters(user, recap, legacy, ["genres"], recovered)[1]?.track
-			?.label,
-	).toBe("Song 1");
+		restored?.genreRoute?.stops.map(({ tracks }) => tracks.length),
+	).toEqual([5, 5, 1]);
 }, 10_000);
+
+test("switching genre stops skips candidates that resolve to the current video", async () => {
+	const track = (id: string, videoId: string) =>
+		({
+			id,
+			videoId,
+			label: id,
+			credit: "Artist",
+			count: 1,
+			first: 0,
+			last: 0,
+		}) satisfies Track;
+	const first = track("First", "abcdefghijk");
+	const shared = track("Same video from another recording", "abcdefghijk");
+	const other = track("Other", "lmnopqrstuv");
+	const candidates = spyOn(
+		soundtrack,
+		"wrappedSongCandidates",
+	).mockImplementation(async function* (item) {
+		yield {
+			id: item.videoId ?? "",
+			title: item.label,
+			artist: item.credit,
+			duration: "",
+			thumbnail: "",
+		};
+	});
+	const loaded: string[] = [];
+	const source = spyOn(trackSource, "loadTrack").mockImplementation(
+		async (_deck, song) => {
+			loaded.push(song.id);
+			return { song };
+		},
+	);
+	const initial = Promise.withResolvers<WrappedAudioState>();
+	const switched = Promise.withResolvers<WrappedAudioState>();
+	const media = Object.assign(new EventTarget(), {
+		src: "",
+		volume: 1,
+		pause: () => undefined,
+		play: async () => undefined,
+	});
+	const player = new WrappedPreviewPlayer(
+		[media as unknown as HTMLVideoElement],
+		1,
+		(state) => {
+			if (state.status === "ready") initial.resolve(state);
+			if (state.status === "playing") switched.resolve(state);
+		},
+	);
+	try {
+		player.select({
+			cue: nextGenreCue(
+				{ id: "first", label: "First genre", count: 1, tracks: [first] },
+				1,
+				undefined,
+				undefined,
+			),
+			position: 0,
+			playing: false,
+			background: false,
+		});
+		const current = await initial.promise;
+		player.select({
+			cue: nextGenreCue(
+				{
+					id: "other",
+					label: "Other genre",
+					count: 2,
+					tracks: [shared, other],
+				},
+				2,
+				current.trackId,
+				current.song?.id,
+			),
+			position: 0,
+			playing: true,
+			background: false,
+		});
+		expect(await switched.promise).toMatchObject({
+			trackId: other.id,
+			song: { id: other.videoId },
+		});
+		expect(loaded).toEqual([first.videoId, other.videoId]);
+	} finally {
+		player.dispose();
+		source.mockRestore();
+		candidates.mockRestore();
+	}
+});
 
 test("Listening habits uses songs from the busiest hour and keeps their finale cue playing", () => {
 	const range = wrappedRange("2024", "", "");

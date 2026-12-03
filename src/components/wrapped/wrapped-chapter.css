@@ -583,41 +583,143 @@
 	opacity: 0.83;
 }
 
-.wrapped-genre-bands {
-	display: grid;
-	gap: 0.53rem;
+[data-chapter="genres"] .wrapped-stage-grid {
+	max-width: 67rem;
+	margin-inline: auto;
 }
 
-.wrapped-genre-bands li {
-	position: relative;
+[data-chapter="genres"] .wrapped-story-viewport {
+	touch-action: pan-x pan-y;
+}
+
+.wrapped-genre-route {
+	--genre-paper: color-mix(in oklab, var(--background) 32%, #fff8df);
+	--genre-line: #245847;
+	--genre-rail-y: 1.95rem;
+	border: 1px solid color-mix(in oklab, var(--genre-line) 28%, transparent);
+	border-radius: 0.8rem;
+	background: var(--genre-paper);
+}
+
+.wrapped-genre-map {
+	overflow-x: auto;
+	overscroll-behavior-inline: contain;
+	scrollbar-width: thin;
+}
+
+.wrapped-genre-stops {
 	display: flex;
-	isolation: isolate;
-	justify-content: space-between;
-	align-items: center;
-	gap: 0.7rem;
-	min-height: 2.7rem;
-	padding: 0.4rem clamp(0.65rem, 2vw, 1.05rem);
-	border-block-end: 1px solid
-		color-mix(in oklab, var(--story-mark) 37%, transparent);
-	font-size: clamp(0.85rem, 2.1vw, 1.26rem);
+	min-width: max-content;
+	padding-inline: 0.65rem clamp(3.2rem, 6vw, 6.3rem);
 }
 
-.wrapped-genre-bands li::before {
+.wrapped-genre-stops li {
+	position: relative;
+	flex: 1 0 3.6rem;
+	min-width: 3.6rem;
+}
+
+.wrapped-genre-stops li:not(:last-child)::before {
 	position: absolute;
-	z-index: -1;
-	inset: 0 auto 0 0;
-	width: var(--level);
-	background: linear-gradient(
-		90deg,
-		color-mix(in oklab, var(--story-mark) 29%, transparent),
-		color-mix(in oklab, var(--story-mark) 12%, transparent)
-	);
-	transform-origin: left;
+	inset-block-end: calc(var(--genre-rail-y) - 0.17rem);
+	inset-inline-start: 50%;
+	width: 100%;
+	height: 0.34rem;
+	background: var(--genre-line);
 	content: "";
 }
 
-.wrapped-genre-bands li:nth-child(even)::before {
-	background: color-mix(in oklab, var(--primary) 23%, transparent);
+.wrapped-genre-stop {
+	position: relative;
+	display: block;
+	width: 100%;
+	height: 11.6rem;
+	background: transparent;
+	cursor: pointer;
+	text-align: left;
+}
+
+.wrapped-genre-stop:disabled {
+	cursor: default;
+}
+
+.wrapped-genre-name {
+	position: absolute;
+	z-index: 1;
+	inset-block-end: 3.45rem;
+	inset-inline-start: 50%;
+	display: -webkit-box;
+	overflow: hidden;
+	width: 8.15rem;
+	font: 750 clamp(1.05rem, 2.5vw, 1.55rem) / 0.98 var(--story-display);
+	overflow-wrap: anywhere;
+	transform: rotate(-55deg);
+	transform-origin: left bottom;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+}
+
+.wrapped-genre-node {
+	position: absolute;
+	z-index: 1;
+	inset-block-end: var(--genre-rail-y);
+	inset-inline-start: 50%;
+	display: grid;
+	width: 1.36rem;
+	aspect-ratio: 1;
+	place-items: center;
+	border: 0.18rem solid var(--genre-line);
+	border-radius: 50%;
+	background: var(--genre-paper);
+	transform: translate(-50%, 50%);
+}
+
+.wrapped-genre-node svg {
+	width: 0.74rem;
+	height: 0.74rem;
+}
+
+.wrapped-genre-stop[aria-current="true"] .wrapped-genre-node {
+	width: 1.7rem;
+	background: var(--genre-line);
+	color: var(--genre-paper);
+}
+
+.wrapped-genre-stop:disabled .wrapped-genre-node {
+	border-color: color-mix(in oklab, var(--genre-line) 45%, var(--genre-paper));
+}
+
+.wrapped-genre-stop:not(:disabled):is(:hover, :focus-visible)
+	.wrapped-genre-node {
+	box-shadow: 0 0 0 0.25rem
+		color-mix(in oklab, var(--genre-line) 28%, transparent);
+}
+
+.wrapped-genre-stop:focus-visible .wrapped-genre-name {
+	outline: 2px solid currentColor;
+	outline-offset: 0.15rem;
+}
+
+.wrapped-genre-share {
+	position: absolute;
+	inset-block-end: 0.23rem;
+	inset-inline-start: 50%;
+	color: var(--genre-line);
+	font: 600 0.75rem var(--font-mono);
+	transform: translateX(-50%);
+}
+
+.wrapped-genre-controls {
+	display: flex;
+	min-height: 3.25rem;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	align-items: center;
+	gap: 0.45rem 1rem;
+	padding: 0.55rem clamp(0.75rem, 2.5vw, 1.35rem);
+	border-block-start: 1px solid
+		color-mix(in oklab, var(--genre-line) 24%, transparent);
+	font-size: 0.82rem;
 }
 
 .wrapped-era-stops {
@@ -698,8 +800,7 @@
 	:is(
 			[data-chapter="opening"],
 			[data-chapter="repeat"],
-			[data-chapter="rarity"],
-			[data-chapter="genres"]
+			[data-chapter="rarity"]
 		)
 		.wrapped-stage-grid {
 		grid-template-areas: "copy visual";
@@ -818,8 +919,7 @@
 	}
 
 	.wrapped-hour-level,
-	.wrapped-era-level,
-	.wrapped-genre-bands li::before {
+	.wrapped-era-level {
 		animation: wrapped-level-in 490ms cubic-bezier(0.2, 0.7, 0.25, 1) both;
 		animation-delay: calc(var(--row) * 23ms);
 	}
@@ -832,8 +932,7 @@
 			.wrapped-hour-level,
 			.wrapped-era-level,
 			.wrapped-albums-stage[data-active="true"] .wrapped-album-sleeve
-		),
-	.wrapped-story-shell[data-scrubbing] .wrapped-genre-bands li::before {
+		) {
 		animation: none;
 	}
 

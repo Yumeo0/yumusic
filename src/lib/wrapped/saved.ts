@@ -25,6 +25,46 @@ export type SavedWrapped = {
 	snapshot: WrappedSnapshot;
 };
 
+export function wrappedYear({ from, through }: WrappedSummary): number | null {
+	const year = from?.slice(0, 4);
+	return year &&
+		from === `${year}-01-01` &&
+		through >= `${year}-12-01` &&
+		through <= `${year}-12-31`
+		? Number(year)
+		: null;
+}
+
+export function hasYearlyWrapped(
+	entries: WrappedSummary[],
+	username: string,
+	year: number,
+): boolean {
+	return entries.some(
+		(entry) => entry.username === username && wrappedYear(entry) === year,
+	);
+}
+
+export async function yearlyWrappedId(username: string, year: number) {
+	// Devices use the same UUID so account sync can keep the first snapshot.
+	const name = new TextEncoder().encode(
+		JSON.stringify(["yumusic:wrapped", username, year]),
+	);
+	const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", name));
+	hash[6] = (hash[6] & 0x0f) | 0x80;
+	hash[8] = (hash[8] & 0x3f) | 0x80;
+	const hex = Array.from(hash.subarray(0, 16), (byte) =>
+		byte.toString(16).padStart(2, "0"),
+	).join("");
+	return [
+		hex.slice(0, 8),
+		hex.slice(8, 12),
+		hex.slice(12, 16),
+		hex.slice(16, 20),
+		hex.slice(20),
+	].join("-");
+}
+
 export function newSavedWrapped(
 	username: string,
 	range: WrappedRange,

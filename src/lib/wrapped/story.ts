@@ -1,4 +1,8 @@
-import { RARE_LISTENER_LIMIT, type WrappedInsights } from "./insights";
+import {
+	GENRE_STOP_LIMIT,
+	RARE_LISTENER_LIMIT,
+	type WrappedInsights,
+} from "./insights";
 import type { Count, RankedEntity, Track, WrappedRecap } from "./recap";
 import { WRAPPED_SECTIONS, type WrappedSection } from "./sections";
 
@@ -15,6 +19,8 @@ export type WrappedAlbum = Pick<
 	"id" | "label" | "credit" | "favorite"
 >;
 
+export type WrappedGenreStop = Count & { id: string; tracks: Track[] };
+
 export type WrappedChapter = {
 	id: WrappedSection | "opening" | "finale";
 	label: string;
@@ -28,6 +34,7 @@ export type WrappedChapter = {
 	metrics?: { label: string; value: string }[];
 	ranking?: (Count & { id: string; note?: string; cover?: string })[];
 	chart?: Count[];
+	genreRoute?: { stops: WrappedGenreStop[]; classified: number };
 	meter?: number;
 };
 
@@ -57,10 +64,27 @@ export type WrappedCue = {
 	album?: WrappedAlbum;
 	seconds: number;
 	fullTrack?: boolean;
+	avoidSongId?: string;
 };
 
 function trackKey(track: Track | undefined) {
 	return track?.videoId || track?.id;
+}
+
+export function nextGenreCue(
+	stop: WrappedGenreStop,
+	request: number,
+	previousTrackId: string | undefined,
+	currentSongId: string | undefined,
+): WrappedCue {
+	const start = stop.tracks.findIndex(({ id }) => id === previousTrackId) + 1;
+	return {
+		key: `genre:${stop.id}:${request}`,
+		tracks: [...stop.tracks.slice(start), ...stop.tracks.slice(0, start)],
+		seconds: 0,
+		fullTrack: true,
+		avoidSongId: stop.tracks.length > 1 ? currentSongId : undefined,
+	};
 }
 
 export function wrappedSoundtrack(chapters: WrappedChapter[]) {
@@ -132,18 +156,21 @@ export function wrappedChapters(
 	recap: WrappedRecap,
 	insights: WrappedInsights,
 	sections: WrappedSection[],
-	legacy: { genres?: string[]; eras?: string[] } = {},
+	legacy: { genreTracks?: Map<string, string[]>; eras?: string[] } = {},
 	timezone?: string,
 ): WrappedChapter[] {
 	const top = recap.songs[0];
 	const byId = new Map(recap.songs.map((track) => [track.id, track]));
-	const withCues = (chapter: WrappedChapter, ids: string[] | undefined) => {
-		const [track, ...alternateTracks] = Array.isArray(ids)
+	function tracksFor(ids: string[] | undefined) {
+		return Array.isArray(ids)
 			? ids.flatMap((id) => {
 					const song = byId.get(id);
 					return song ? [song] : [];
 				})
 			: [];
+	}
+	const withCues = (chapter: WrappedChapter, ids: string[] | undefined) => {
+		const [track, ...alternateTracks] = tracksFor(ids);
 		chapter.track = track;
 		chapter.alternateTracks = alternateTracks;
 	};
@@ -249,8 +276,27 @@ export function wrappedChapters(
 				}
 				base.headline = leader.label;
 				base.caption = `${percent.format(leader.count / details.classified)} of genre-tagged plays`;
-				base.chart = details.genres.slice(0, 5);
-				withCues(base, details.trackIds ?? legacy.genres);
+				const leaderTracks =
+					details.trackIds ?? legacy.genreTracks?.get(leader.id);
+				base.genreRoute = {
+					classified: details.classified,
+					stops: details.genres
+						.slice(0, GENRE_STOP_LIMIT)
+						.map(({ id, label, count, trackIds }) => {
+							const fallback = legacy.genreTracks?.get(id) ?? [];
+							const ids =
+								id === leader.id
+									? [...(leaderTracks ?? []), ...fallback]
+									: fallback;
+							const tracks = new Map<string, Track>();
+							for (const track of tracksFor(trackIds ?? ids)) {
+								const key = track.videoId || track.id;
+								if (!tracks.has(key)) tracks.set(key, track);
+							}
+							return { id, label, count, tracks: [...tracks.values()] };
+						}),
+				};
+				withCues(base, leaderTracks);
 				break;
 			}
 			case "rarity": {

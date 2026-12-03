@@ -20,6 +20,8 @@ export const RARE_LISTENER_LIMIT = 1_000;
 const BATCH_SIZE = 120;
 const URL_BATCH_SIZE = 40;
 const CUE_LIMIT = 3;
+export const GENRE_STOP_LIMIT = 5;
+const GENRE_TRACK_LIMIT = 12;
 
 interface Tag {
 	genre_mbid?: string;
@@ -36,6 +38,8 @@ interface Metadata {
 interface Genre extends Count {
 	id: string;
 }
+
+type RankedGenre = Genre & { trackIds?: string[] };
 
 interface AlbumDetails {
 	release_group?: { name?: string; caa_id?: number; caa_release_mbid?: string };
@@ -175,9 +179,13 @@ function representativeTracks(
 		const id = trackOf(listen)?.id;
 		if (id) counts.set(id, (counts.get(id) ?? 0) + score);
 	}
+	return rankTracks(counts, CUE_LIMIT);
+}
+
+function rankTracks(counts: Map<string, number>, limit: number) {
 	return [...counts]
 		.sort(([a, x], [b, y]) => y - x || a.localeCompare(b))
-		.slice(0, CUE_LIMIT)
+		.slice(0, limit)
 		.map(([id]) => id);
 }
 
@@ -209,17 +217,33 @@ function buildGenres(
 		addGenres(period.genres, genres);
 	}
 	const ranked = Array.from(counts.values()).sort(mostPlayed);
-	const leader = ranked[0]?.id;
+	const tracksByGenre = new Map(
+		ranked
+			.slice(0, GENRE_STOP_LIMIT)
+			.map(({ id }) => [id, new Map<string, number>()]),
+	);
+	for (const listen of listens) {
+		const genres = resolveGenres(listen);
+		if (!genres.length) continue;
+		const track = trackOf(listen);
+		if (!track) continue;
+		for (const { id } of genres) {
+			const tracks = tracksByGenre.get(id);
+			if (tracks)
+				tracks.set(track.id, (tracks.get(track.id) ?? 0) + 1 / genres.length);
+		}
+	}
+	const genres: RankedGenre[] = ranked.map((genre) => {
+		const tracks = tracksByGenre.get(genre.id);
+		return tracks
+			? { ...genre, trackIds: rankTracks(tracks, GENRE_TRACK_LIMIT) }
+			: genre;
+	});
 	return {
 		classified,
 		unavailable,
-		genres: ranked,
-		trackIds: leader
-			? representativeTracks(listens, trackOf, (listen) => {
-					const genres = resolveGenres(listen);
-					return genres.some(({ id }) => id === leader) ? 1 / genres.length : 0;
-				})
-			: [],
+		genres,
+		trackIds: genres[0]?.trackIds?.slice(0, CUE_LIMIT) ?? [],
 		periods: Array.from(periods)
 			.filter(([, period]) => period.classified >= 5)
 			.sort(([a], [b]) => a.localeCompare(b))
@@ -511,22 +535,24 @@ export type WrappedInsights = {
 	rarity?: GeneratedInsights["rarity"];
 };
 
-/** Older snapshots kept the aggregate genre and era, but not the contributing tracks. */
+/** Recover contributing tracks for older snapshots from their archived songs. */
 export async function legacyWrappedCues(
 	songs: Track[],
 	insights: WrappedInsights,
 	token: string,
 	signal: AbortSignal,
 ) {
-	const genre =
-		insights.genres?.trackIds === undefined
-			? insights.genres?.genres[0]?.id
-			: undefined;
+	const genres = new Set(
+		insights.genres?.genres
+			.slice(0, GENRE_STOP_LIMIT)
+			.filter(({ trackIds }) => trackIds === undefined)
+			.map(({ id }) => id),
+	);
 	const era =
 		insights.eras?.trackIds === undefined
 			? Number.parseInt(insights.eras?.decades[0]?.label ?? "", 10)
 			: Number.NaN;
-	if (!genre && !Number.isFinite(era)) return {};
+	if (!genres.size && !Number.isFinite(era)) return {};
 	const recorded = songs
 		.filter(({ recording }) => mbid(recording))
 		.slice(0, BATCH_SIZE);
@@ -537,11 +563,26 @@ export async function legacyWrappedCues(
 		signal,
 		{
 			recording_mbids: recorded.map(({ recording }) => recording),
-			inc: genre ? "tag release" : "release",
+			inc: genres.size ? "tag release" : "release",
 		},
 		false,
 	);
 	const data = (await response.json()) as Record<string, Metadata>;
+	const genreTracks = new Map<string, string[]>();
+	if (genres.size) {
+		for (const { id, recording } of recorded) {
+			const tag = recording ? data[recording]?.tag : undefined;
+			const tags = [tag?.recording, tag?.release_group, tag?.artist]
+				.map((rows) => uniqueGenres(rows))
+				.find((rows) => rows.length);
+			for (const genre of tags ?? []) {
+				if (!genres.has(genre.id)) continue;
+				const tracks = genreTracks.get(genre.id) ?? [];
+				if (tracks.length < GENRE_TRACK_LIMIT) tracks.push(id);
+				genreTracks.set(genre.id, tracks);
+			}
+		}
+	}
 	const matching = (test: (row: Metadata) => boolean) =>
 		recorded
 			.flatMap(({ id, recording }) => {
@@ -550,17 +591,7 @@ export async function legacyWrappedCues(
 			})
 			.slice(0, CUE_LIMIT);
 	return {
-		genres: genre
-			? matching(({ tag }) => {
-					const tags = [tag?.recording, tag?.release_group, tag?.artist].map(
-						(rows) => uniqueGenres(rows),
-					);
-					return (
-						tags.find((rows) => rows.length)?.some(({ id }) => id === genre) ??
-						false
-					);
-				})
-			: undefined,
+		genreTracks,
 		eras: Number.isFinite(era)
 			? matching((row) => {
 					const year = releaseYear(row);
