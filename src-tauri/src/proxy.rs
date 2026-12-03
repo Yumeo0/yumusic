@@ -151,11 +151,13 @@ fn apply_cors(response: &mut Response<Vec<u8>>, origin: &str) {
 		"access-control-allow-headers",
 		HeaderValue::from_static(ALLOWED_HEADERS),
 	);
-	// The resumable upload session id lives in a response header; expose it
-	// (and its legacy spelling) so the WebView can read it.
+	// Expose upload session IDs and ListenBrainz rate limits to the WebView.
 	headers.insert(
 		"access-control-expose-headers",
-		HeaderValue::from_static("X-Goog-Upload-Id, X-Guploader-Uploadid"),
+		HeaderValue::from_static(concat!(
+			"X-Goog-Upload-Id, X-Guploader-Uploadid, ",
+			"X-RateLimit-Remaining, X-RateLimit-Reset-In, Retry-After"
+		)),
 	);
 	headers.insert(
 		"access-control-allow-methods",
@@ -343,6 +345,9 @@ async fn read_upstream(
 		"content-range",
 		"x-goog-upload-id",
 		"x-guploader-uploadid",
+		"x-ratelimit-remaining",
+		"x-ratelimit-reset-in",
+		"retry-after",
 		"cache-control",
 		"etag",
 		"last-modified",

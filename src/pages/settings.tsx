@@ -13,9 +13,11 @@ import {
 	Trash2,
 } from "lucide-react";
 import { type CSSProperties, type DragEvent, useEffect, useState } from "react";
+import { useLocation } from "react-router-dom";
 import { UpdatesSection } from "@/components/app/updates";
 import { StorageManagerDialog } from "@/components/settings/storage-manager-dialog";
 import { SyncSection } from "@/components/settings/sync-section";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
 	DOWNLOAD_QUALITY_LABELS,
@@ -28,8 +30,8 @@ import {
 	type LyricsProviderId,
 	lyricsProvider,
 } from "@/lib/lyrics/lyrics-providers";
-import { validateListenbrainzToken } from "@/lib/services/listenbrainz";
 import { updaterSupported } from "@/lib/services/updater";
+import { useListenBrainzAccount } from "@/lib/services/use-listenbrainz-account";
 import { showHomeSection } from "@/lib/stores/home-sections";
 import {
 	CROSSFADE_MAX_SECONDS,
@@ -66,6 +68,9 @@ export default function SettingsPage({
 	userProfile,
 }: SettingsPageProps) {
 	const [settings, update] = useSettings();
+	const { search } = useLocation();
+	const { account: listenBrainzAccount, retry: retryListenBrainz } =
+		useListenBrainzAccount(settings.listenbrainzToken.trim());
 	const downloads = useDownloads();
 	const [cleared, setCleared] = useState(false);
 	const [storageOpen, setStorageOpen] = useState(false);
@@ -75,10 +80,6 @@ export default function SettingsPage({
 	);
 	/** Provider order previewed live while dragging; committed on drop. */
 	const [dragOrder, setDragOrder] = useState<LyricsProviderId[] | null>(null);
-	const [tokenState, setTokenState] = useState<{
-		valid: boolean;
-		user?: string;
-	} | null>(null);
 
 	const reorderProviders = (next: LyricsProviderId[]) =>
 		update({ lyricsProviderOrder: next });
@@ -135,20 +136,11 @@ export default function SettingsPage({
 		setDragOrder(null);
 	};
 
-	// Verify the ListenBrainz token whenever it changes (debounced).
 	useEffect(() => {
-		const token = settings.listenbrainzToken.trim();
-		if (!settings.listenbrainz || token.length < 8) {
-			setTokenState(null);
-			return;
+		if (new URLSearchParams(search).get("section") === "listenbrainz") {
+			document.getElementById("listenbrainz-settings")?.scrollIntoView();
 		}
-		const timer = window.setTimeout(() => {
-			validateListenbrainzToken(token)
-				.then(setTokenState)
-				.catch(() => setTokenState({ valid: false }));
-		}, 600);
-		return () => window.clearTimeout(timer);
-	}, [settings.listenbrainzToken, settings.listenbrainz]);
+	}, [search]);
 
 	const clearCaches = () => {
 		for (const key of Object.keys(localStorage)) {
@@ -648,7 +640,7 @@ export default function SettingsPage({
 			</section>
 
 			{/* ListenBrainz */}
-			<section className="mt-10">
+			<section className="mt-10 scroll-mt-8" id="listenbrainz-settings">
 				<h2 className="mb-3 text-sm font-semibold text-foreground">
 					ListenBrainz
 				</h2>
@@ -681,70 +673,75 @@ export default function SettingsPage({
 							/>
 						</button>
 					</div>
-					{settings.listenbrainz && (
-						<div className="p-4">
-							<label className="text-sm font-medium" htmlFor="lb-token">
-								User token
-							</label>
-							<p className="mt-0.5 text-xs text-muted-foreground">
-								Copy the token from your{" "}
-								<a
-									className="text-primary underline underline-offset-2 hover:brightness-110"
-									href={LISTENBRAINZ_TOKEN_URL}
-									onClick={(event) => {
-										event.preventDefault();
-										void openUrl(LISTENBRAINZ_TOKEN_URL);
-									}}
-								>
-									ListenBrainz settings
-								</a>{" "}
-								(it's listed under "User token").
-							</p>
-							<div className="relative mt-2 max-w-sm">
-								<Input
-									autoComplete="off"
-									className="pr-10 font-mono"
-									id="lb-token"
-									onChange={(event) => {
-										setTokenState(null);
-										update({ listenbrainzToken: event.target.value.trim() });
-									}}
-									placeholder="Paste your ListenBrainz token"
-									type={showToken ? "text" : "password"}
-									value={settings.listenbrainzToken}
-								/>
-								<button
-									aria-label={showToken ? "Hide token" : "Show token"}
-									className="absolute top-1/2 right-1.5 grid size-7 -translate-y-1/2 place-items-center rounded-full text-muted-foreground transition-colors duration-150 hover:bg-foreground/8 hover:text-foreground"
-									onClick={() => setShowToken((value) => !value)}
-									title={showToken ? "Hide token" : "Show token"}
-									type="button"
-								>
-									{showToken ? (
-										<EyeOff className="size-4" />
-									) : (
-										<Eye className="size-4" />
-									)}
-								</button>
-							</div>
-							<p
-								className={cn(
-									"mt-1.5 text-xs",
-									tokenState?.valid
-										? "text-primary"
-										: tokenState
-											? "text-destructive"
-											: "text-muted-foreground/70",
-								)}
+					<div className="p-4">
+						<label className="text-sm font-medium" htmlFor="lb-token">
+							User token
+						</label>
+						<p className="mt-0.5 text-xs text-muted-foreground">
+							Copy the token from your{" "}
+							<a
+								className="text-primary underline underline-offset-2 hover:brightness-110"
+								href={LISTENBRAINZ_TOKEN_URL}
+								onClick={(event) => {
+									event.preventDefault();
+									void openUrl(LISTENBRAINZ_TOKEN_URL);
+								}}
 							>
-								{tokenState === null
-									? "Token not verified yet."
-									: tokenState.valid
-										? `Connected as ${tokenState.user ?? "unknown user"}.`
-										: "Token invalid — check that you copied it correctly."}
-							</p>
+								ListenBrainz settings
+							</a>{" "}
+							(it's listed under "User token").
+						</p>
+						<div className="relative mt-2 max-w-sm">
+							<Input
+								autoComplete="off"
+								className="pr-10 font-mono"
+								id="lb-token"
+								onChange={(event) =>
+									update({ listenbrainzToken: event.target.value.trim() })
+								}
+								placeholder="Paste your ListenBrainz token"
+								type={showToken ? "text" : "password"}
+								value={settings.listenbrainzToken}
+							/>
+							<button
+								aria-label={showToken ? "Hide token" : "Show token"}
+								className="absolute top-1/2 right-1.5 grid size-7 -translate-y-1/2 place-items-center rounded-full text-muted-foreground transition-colors duration-150 hover:bg-foreground/8 hover:text-foreground"
+								onClick={() => setShowToken((value) => !value)}
+								title={showToken ? "Hide token" : "Show token"}
+								type="button"
+							>
+								{showToken ? (
+									<EyeOff className="size-4" />
+								) : (
+									<Eye className="size-4" />
+								)}
+							</button>
 						</div>
-					)}
+						<p
+							className={cn(
+								"mt-1.5 text-xs",
+								listenBrainzAccount.status === "connected"
+									? "text-primary"
+									: listenBrainzAccount.status === "invalid"
+										? "text-destructive"
+										: "text-muted-foreground/70",
+							)}
+							role="status"
+						>
+							{listenBrainzAccount.status === "connected" &&
+								`Connected as ${listenBrainzAccount.username}.`}
+							{listenBrainzAccount.status === "checking" && "Verifying token…"}
+							{listenBrainzAccount.status === "invalid" &&
+								"ListenBrainz rejected this token. Check that you copied it correctly."}
+							{listenBrainzAccount.status === "unavailable" &&
+								"Could not reach ListenBrainz."}
+						</p>
+						{listenBrainzAccount.status === "unavailable" && (
+							<Button onClick={retryListenBrainz} size="xs" variant="outline">
+								Retry
+							</Button>
+						)}
+					</div>
 				</div>
 			</section>
 

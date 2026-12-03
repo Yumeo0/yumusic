@@ -95,6 +95,39 @@ export type Database = {
 				};
 				Relationships: [];
 			};
+			wrapped_reports: {
+				Row: {
+					created_at: string;
+					end_day: string;
+					id: string;
+					listen_count: number;
+					report: Json;
+					start_day: string | null;
+					user_id: string;
+					username: string;
+				};
+				Insert: {
+					created_at: string;
+					end_day: string;
+					id: string;
+					listen_count: number;
+					report: Json;
+					start_day?: string | null;
+					user_id: string;
+					username: string;
+				};
+				Update: {
+					created_at?: string;
+					end_day?: string;
+					id?: string;
+					listen_count?: number;
+					report?: Json;
+					start_day?: string | null;
+					user_id?: string;
+					username?: string;
+				};
+				Relationships: [];
+			};
 		};
 		Views: {
 			[_ in never]: never;

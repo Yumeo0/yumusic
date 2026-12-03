@@ -15,20 +15,26 @@ export function Titlebar() {
 	const [maximized, setMaximized] = useState(false);
 
 	useEffect(() => {
-		if (!appWindow) return;
+		if (!appWindow || IS_MOBILE) return;
+		let mounted = true;
 		let unlisten: (() => void) | undefined;
+		const update = () =>
+			appWindow
+				.isMaximized()
+				.then((value) => {
+					if (mounted) setMaximized(value);
+				})
+				.catch(() => undefined);
 		appWindow
-			.onResized(async () => {
-				setMaximized(await appWindow.isMaximized());
-			})
+			.onResized(update)
 			.then((dispose) => {
-				unlisten = dispose;
-			});
-		appWindow
-			.isMaximized()
-			.then(setMaximized)
+				if (mounted) unlisten = dispose;
+				else dispose();
+			})
 			.catch(() => undefined);
+		void update();
 		return () => {
+			mounted = false;
 			unlisten?.();
 		};
 	}, []);

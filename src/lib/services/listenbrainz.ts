@@ -7,9 +7,15 @@
  * credit doesn't carry ("沙花叉クロヱ").
  */
 
+import packageJson from "../../../package.json";
 import { LruCache } from "../utils/lru-cache";
+import { isVideoId } from "../youtube/youtube.utils";
+import {
+	LISTENBRAINZ_API,
+	ListenBrainzError,
+	listenBrainzRequest,
+} from "./listenbrainz-api";
 
-const LB_API = "https://api.listenbrainz.org/1";
 const MB_API = "https://musicbrainz.org/ws/2";
 const MBID_CACHE_KEY = "yumusic:mbids";
 const ARTIST_CACHE_KEY = "yumusic:mb-artists";
@@ -26,6 +32,7 @@ export interface ListenPayload {
 	trackName: string;
 	artistName: string;
 	album?: string;
+	videoId?: string;
 	mbids?: RecordingMbids | null;
 	/** Unix seconds — omitted for "playing now" listens. */
 	listenedAt?: number;
@@ -416,13 +423,18 @@ export async function submitListen(payload: ListenPayload): Promise<void> {
 					? { release_mbid: payload.mbids.release }
 					: {}),
 				submission_client: "YuMusic",
-				submission_client_version: "0.1.0",
+				submission_client_version: packageJson.version,
 				music_service: "youtube.com",
+				...(isVideoId(payload.videoId)
+					? {
+							origin_url: `https://music.youtube.com/watch?v=${payload.videoId}`,
+						}
+					: {}),
 			},
 		},
 		...(payload.listenedAt ? { listened_at: payload.listenedAt } : {}),
 	};
-	const res = await fetch(`${LB_API}/submit-listens`, {
+	const res = await fetch(`${LISTENBRAINZ_API}/submit-listens`, {
 		method: "POST",
 		headers: {
 			"Content-Type": "application/json",
@@ -438,11 +450,21 @@ export async function submitListen(payload: ListenPayload): Promise<void> {
 
 export async function validateListenbrainzToken(
 	token: string,
+	signal = new AbortController().signal,
 ): Promise<{ valid: boolean; user?: string }> {
-	const res = await fetch(`${LB_API}/validate-token`, {
-		headers: { Authorization: `Token ${token}` },
-	});
-	if (!res.ok) return { valid: false };
-	const data = (await res.json()) as { valid?: boolean; user_name?: string };
-	return { valid: Boolean(data.valid), user: data.user_name };
+	try {
+		const res = await listenBrainzRequest("/validate-token", token, signal);
+		const data = (await res.json()) as { valid?: boolean; user_name?: string };
+		const user =
+			typeof data.user_name === "string" ? data.user_name : undefined;
+		return { valid: data.valid === true && Boolean(user), user };
+	} catch (error) {
+		if (
+			error instanceof ListenBrainzError &&
+			[400, 401, 403].includes(error.status)
+		) {
+			return { valid: false };
+		}
+		throw error;
+	}
 }

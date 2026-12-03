@@ -21,6 +21,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.source.ClippingMediaSource
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import dev.yumeo.yumusic.MainActivity
@@ -50,6 +51,7 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
     var progress: Double = 0.0,
   )
   private lateinit var decks: Array<Deck>
+  private val wrappedPreviews = mutableMapOf<Int, Deck>()
   private var crossfade: Crossfade? = null
   private var session: MediaSession? = null
   private var active = 0
@@ -58,41 +60,17 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
   private val main = Handler(Looper.getMainLooper())
   private val fadeTick = Runnable { advanceCrossfade() }
   private val clock = object : Runnable {
-    override fun run() { decks.forEachIndexed { i, deck -> if (deck.id.isNotEmpty()) publish(i) }; main.postDelayed(this, 250) }
+    override fun run() {
+      decks.forEachIndexed { i, deck -> if (deck.id.isNotEmpty()) publish(i) }
+      wrappedPreviews.keys.forEach(::publish)
+      main.postDelayed(this, 250)
+    }
   }
 
   override fun onCreate() {
     super.onCreate()
     audioSession = (getSystemService(AUDIO_SERVICE) as AudioManager).generateAudioSessionId()
-    decks = Array(2) { index ->
-      val player = createPlayer(this).apply {
-        setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), index == 0)
-        setAudioSessionId(audioSession)
-        setHandleAudioBecomingNoisy(true)
-        setWakeMode(C.WAKE_MODE_LOCAL)
-        addAnalyticsListener(object : AnalyticsListener {
-          override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
-            val fade = crossfade ?: return
-            if (fade.to != index || eventTime.timeline.isEmpty) return
-            val item = eventTime.timeline.getWindow(eventTime.windowIndex, Timeline.Window()).mediaItem
-            if (item.mediaId == decks[index].id) fade.incomingAudioStarted = true
-          }
-        })
-        addListener(object : Player.Listener {
-          override fun onEvents(player: Player, events: Player.Events) {
-            // Keep frequent gain changes out of JS playback-clock updates.
-            if (events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED,
-                Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_IS_PLAYING_CHANGED,
-                Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_TIMELINE_CHANGED,
-                Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED)) publish(index)
-          }
-          override fun onPlayerError(error: PlaybackException) {
-            AudioBridge.emit(JSONObject().put("type", "error").put("deck", index).put("id", decks[index].id).put("message", error.message ?: "Native playback failed"))
-          }
-        })
-      }
-      Deck(player)
-    }
+    decks = Array(2, ::buildDeck)
     val activity = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     session = MediaSession.Builder(this, SystemPlayer(decks[0].player))
       .setSessionActivity(activity)
@@ -112,13 +90,49 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
 
   override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
 
+  // Preview decks are created on demand and stay outside the system media session.
+  private fun deckAt(index: Int): Deck? = decks.getOrNull(index) ?: wrappedPreviews[index]
+
+  private fun buildDeck(index: Int): Deck {
+    val player = createPlayer(this).apply {
+      setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), index != 1)
+      setAudioSessionId(audioSession)
+      setHandleAudioBecomingNoisy(true)
+      setWakeMode(C.WAKE_MODE_LOCAL)
+      addAnalyticsListener(object : AnalyticsListener {
+        override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
+          val fade = crossfade ?: return
+          if (fade.to != index || eventTime.timeline.isEmpty) return
+          val item = eventTime.timeline.getWindow(eventTime.windowIndex, Timeline.Window()).mediaItem
+            if (item.mediaId == deckAt(index)?.id) fade.incomingAudioStarted = true
+        }
+      })
+      addListener(object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) {
+          if (events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED,
+              Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_IS_PLAYING_CHANGED,
+              Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_TIMELINE_CHANGED,
+              Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED)) publish(index)
+        }
+        override fun onPlayerError(error: PlaybackException) {
+          val id = deckAt(index)?.id ?: return
+          AudioBridge.emit(JSONObject().put("type", "error").put("deck", index).put("id", id).put("message", error.message ?: "Native playback failed"))
+        }
+      })
+    }
+    return Deck(player)
+  }
+
   fun command(value: JSONObject) {
     val index = value.optInt("deck", 0)
-    if (index !in decks.indices) return
-    val deck = decks[index]
     val op = value.getString("op")
-    if (op == "crossfade") return startCrossfade(index, value)
-    if (op != "load" && op != "stop" && value.optString("id") != deck.id) return
+    val preview = index in 2..3
+    val deck = deckAt(index) ?: if (preview && op == "load") wrappedPreviews.getOrPut(index) { buildDeck(index) } else return
+    if (op == "crossfade") {
+      startCrossfade(index, value)
+      return
+    }
+    if (op != "load" && (preview || op != "stop") && value.optString("id") != deck.id) return
     when (op) {
       "load" -> {
         clearCrossfade(index)
@@ -137,14 +151,20 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
             AudioBridge.emit(JSONObject().put("type", "stream").put("deck", index).put("id", id).put("epoch", epoch).put("position", time / 1000.0))
           }
           deck.source = source
-          deck.player.setMediaSource(source.create(item))
+          val media = source.create(item)
+          val previewEnd = if (preview) value.optDouble("previewEnd", 0.0) else 0.0
+          deck.player.setMediaSource(
+            if (previewEnd > 0) ClippingMediaSource.Builder(media).setEndPositionUs((previewEnd * 1_000_000).toLong()).build()
+            else media
+          )
         }
-        if (index == active || decks[active].id.isEmpty() || value.optBoolean("autoPlay")) activate(index)
+        if (!preview && (index == active || decks[active].id.isEmpty() || value.optBoolean("autoPlay"))) activate(index)
         deck.player.prepare()
         deck.player.playWhenReady = value.optBoolean("autoPlay")
       }
       "play" -> {
-        activate(index)
+        if (!preview) activate(index)
+        else deck.player.setAudioAttributes(deck.player.audioAttributes, true)
         deck.player.play()
       }
       "pause" -> {
@@ -157,7 +177,8 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
       }
       "volume" -> {
         deck.volume = value.getDouble("value").toFloat().coerceIn(0f, 1f)
-        if (crossfade == null) deck.player.volume = deck.volume
+        val fade = crossfade
+        if (fade == null || (index != fade.from && index != fade.to)) deck.player.volume = deck.volume
       }
       "rate" -> deck.player.playbackParameters = PlaybackParameters(value.getDouble("value").toFloat().coerceIn(0.5f, 2f))
       "end" -> deck.source?.queue?.finish(value.getInt("epoch"), value.optString("error").ifEmpty { null })
@@ -170,7 +191,10 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
         deck.id = ""
         deck.player.stop()
         deck.player.clearMediaItems()
-        if (index == active) {
+        if (preview) {
+          wrappedPreviews.remove(index)
+          deck.player.release()
+        } else if (index == active) {
           val other = 1 - index
           if (decks[other].id.isNotEmpty()) activate(other)
         }
@@ -183,12 +207,14 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
     val id = value.optString("id")
     val nextIndex = value.optInt("nextDeck", -1)
     val nextId = value.optString("nextId")
-    val next = decks.getOrNull(nextIndex)
-    val outgoing = decks[index].player
+    val preview = index in 2..3
+    val from = deckAt(index) ?: return
+    val next = deckAt(nextIndex)
+    val outgoing = from.player
     val durationMs = (value.optDouble("seconds", -1.0) * 1000).toLong()
     // A zero-duration handover is only allowed at a natural track boundary.
-    if (crossfade != null || index != active || nextIndex == index ||
-      id.isEmpty() || decks[index].id != id || nextId.isEmpty() || next?.id != nextId ||
+    if (crossfade != null || (!preview && index != active) || preview != (nextIndex in 2..3) || nextIndex == index ||
+      id.isEmpty() || from.id != id || nextId.isEmpty() || next?.id != nextId ||
       !outgoing.playWhenReady || durationMs < 0 ||
       (durationMs == 0L && outgoing.playbackState != Player.STATE_ENDED)) {
       crossfadeResult(index, id, nextId, false)
@@ -197,6 +223,7 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
     crossfade = Crossfade(index, nextIndex, durationMs)
     // The outgoing deck owns audio focus until the handover. Start the second
     // deck muted and leave the outgoing gain alone until both can render audio.
+    if (preview) next.player.setAudioAttributes(next.player.audioAttributes, false)
     next.player.volume = 0f
     next.player.play()
     main.post(fadeTick)
@@ -204,9 +231,10 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
 
   private fun advanceCrossfade() {
     val fade = crossfade ?: return
-    val from = decks[fade.from]
+    val from = deckAt(fade.from) ?: return
+    val to = deckAt(fade.to) ?: return
     val outgoing = from.player
-    val incoming = decks[fade.to].player
+    val incoming = to.player
     val ended = outgoing.playbackState == Player.STATE_ENDED
     if ((!ended && !outgoing.playWhenReady) ||
       outgoing.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE ||
@@ -228,10 +256,11 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
       else fade.progress = ((position - start).toDouble() / fade.durationMs).coerceIn(fade.progress, 1.0)
       val angle = fade.progress * PI / 2
       outgoing.volume = if (fade.progress == 1.0) 0f else from.volume * cos(angle).toFloat()
-      incoming.volume = from.volume * sin(angle).toFloat()
+      val incomingVolume = if (fade.from in 2..3) to.volume else from.volume
+      incoming.volume = incomingVolume * sin(angle).toFloat()
       if (fade.progress == 1.0) {
         // Keep the final gains until the queue promotes the incoming deck and stops this one.
-        crossfadeResult(fade.from, from.id, decks[fade.to].id, true)
+        crossfadeResult(fade.from, from.id, to.id, true)
         return
       }
     }
@@ -243,11 +272,16 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
     if (index != fade.from && index != fade.to) return
     crossfade = null
     main.removeCallbacks(fadeTick)
-    val from = decks[fade.from]
-    val to = decks[fade.to]
+    val from = deckAt(fade.from) ?: return
+    val to = deckAt(fade.to) ?: return
     val completed = fade.progress == 1.0
     if (handoff && index == fade.from && completed) {
-      to.volume = from.volume
+      if (fade.from in 2..3) {
+        from.player.setAudioAttributes(from.player.audioAttributes, false)
+        to.player.setAudioAttributes(to.player.audioAttributes, true)
+      } else {
+        to.volume = from.volume
+      }
       to.player.volume = to.volume
       return
     }
@@ -274,8 +308,7 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
   }
 
   fun append(index: Int, id: String, epoch: Int, bytes: ByteArray): Boolean {
-    if (index !in decks.indices) return true
-    val deck = decks[index]
+    val deck = deckAt(index) ?: return true
     return if (deck.id == id) deck.source?.queue?.append(epoch, bytes) ?: true else true
   }
 
@@ -302,11 +335,8 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
 
   private fun publish(index: Int) {
     if (!::decks.isInitialized) return
-    AudioBridge.playback(decks.any {
-      it.id.isNotEmpty() && it.player.playWhenReady &&
-        (it.player.playbackState == Player.STATE_READY || it.player.playbackState == Player.STATE_BUFFERING)
-    })
-    val deck = decks[index]
+    AudioBridge.playback(decks.any(::playingOrBuffering) || wrappedPreviews.values.any(::playingOrBuffering))
+    val deck = deckAt(index) ?: return
     if (deck.id.isEmpty()) return
     val player = deck.player
     AudioBridge.emit(JSONObject().put("type", "state").put("deck", index).put("id", deck.id)
@@ -317,6 +347,9 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
       .put("ready", player.playbackState == Player.STATE_READY && player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE)
       .put("ended", player.playbackState == Player.STATE_ENDED))
   }
+
+  private fun playingOrBuffering(deck: Deck): Boolean = deck.id.isNotEmpty() && deck.player.playWhenReady &&
+    (deck.player.playbackState == Player.STATE_READY || deck.player.playbackState == Player.STATE_BUFFERING)
 
   private fun control(action: String, position: Double? = null) {
     AudioBridge.emit(JSONObject().put("type", "control").put("action", action).put("position", position))
@@ -364,6 +397,7 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
     // The SABR producer and queue live in the activity. Explicitly removing the
     // task stops its service too; ordinary backgrounding/locking keeps playback.
     decks.forEach { it.player.pause() }
+    wrappedPreviews.values.forEach { it.player.pause() }
     stopSelf()
   }
 
@@ -373,6 +407,8 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
     main.removeCallbacksAndMessages(null)
     effects(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION)
     decks.forEach { it.source?.queue?.restart(); it.player.release() }
+    wrappedPreviews.values.forEach { it.source?.queue?.restart(); it.player.release() }
+    wrappedPreviews.clear()
     session?.release()
     session = null
     super.onDestroy()

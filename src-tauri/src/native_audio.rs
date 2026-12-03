@@ -30,7 +30,8 @@ pub async fn native_audio_append(
 	{
 		use base64::Engine;
 		use tauri_runtime_wry::wry::prelude::jni::objects::JValue;
-		if !(0..=1).contains(&deck) || id.len() > 100 || data.len() > 90_000 {
+		// Decks 0 and 1 belong to the player. Decks 2 and 3 buffer Wrapped previews.
+		if !(0..=3).contains(&deck) || id.len() > 100 || data.len() > 90_000 {
 			return Err("Invalid audio batch".into());
 		}
 		let bytes = base64::engine::general_purpose::STANDARD

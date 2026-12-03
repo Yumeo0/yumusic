@@ -42,6 +42,7 @@ export function ListenBrainzSync() {
 						trackName: title.trackName,
 						artistName,
 						album: currentTrackMeta?.album?.name,
+						videoId: currentSong.id,
 						mbids,
 						listenedAt: event === "scrobbled" ? startedAt : undefined,
 					}),

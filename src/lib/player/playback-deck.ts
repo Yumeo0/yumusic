@@ -3,6 +3,8 @@ import type { RefObject } from "react";
 import { type AudioStreamSession, mountBufferedAudio } from "./media-buffer";
 import { NativeAudioElement } from "./native-audio";
 
+const PREVIEW_START_BUFFER_SECONDS = 3;
+
 export type PlaybackMedia = HTMLVideoElement | NativeAudioElement;
 
 export type DeckSource =
@@ -17,6 +19,8 @@ export type DeckSource =
 
 interface MountOptions {
 	autoPlay: boolean;
+	preview?: boolean;
+	previewEnd?: number;
 	volume: () => number;
 	onPlaybackError?: (error: unknown) => void;
 }
@@ -104,6 +108,8 @@ export class PlaybackDeck {
 							signal,
 							duration: source.duration,
 							autoPlay: options.autoPlay,
+							preview: options.preview,
+							previewEnd: options.previewEnd,
 						};
 						return native
 							? media.mountStream(createSession, stream)
@@ -111,7 +117,14 @@ export class PlaybackDeck {
 					})
 					.catch(fail);
 			}
-			await waitForPlayable(media, readiness);
+			await waitForPlayable(
+				media,
+				readiness,
+				source.kind === "stream" &&
+					(options.preview || options.previewEnd !== undefined)
+					? PREVIEW_START_BUFFER_SECONDS
+					: 0,
+			);
 			if (options.autoPlay && !native) {
 				media.volume = options.volume();
 				await this.play();
@@ -133,10 +146,17 @@ function mediaError(media: PlaybackMedia): Error {
 	);
 }
 
-function waitForPlayable(media: PlaybackMedia, signal: AbortSignal) {
+function waitForPlayable(
+	media: PlaybackMedia,
+	signal: AbortSignal,
+	minimumBuffer: number,
+) {
 	return new Promise<void>((resolve, reject) => {
 		const events = ["loadeddata", "canplay"];
+		const poll =
+			minimumBuffer > 0 ? setInterval(() => check(), 100) : undefined;
 		const finish = (error?: unknown) => {
+			clearInterval(poll);
 			for (const event of events) media.removeEventListener(event, check);
 			signal.removeEventListener("abort", check);
 			if (error) reject(error);
@@ -145,7 +165,13 @@ function waitForPlayable(media: PlaybackMedia, signal: AbortSignal) {
 		const check = () => {
 			if (signal.aborted) finish(signal.reason);
 			else if (media.error) finish(mediaError(media));
-			else if (media.readyState >= 2) finish();
+			else if (media.readyState >= 2) {
+				if (!minimumBuffer) return finish();
+				const ranges = media.buffered;
+				const target = Math.min(minimumBuffer, media.duration || Infinity);
+				if (ranges.length && ranges.end(0) - ranges.start(0) >= target - 0.1)
+					finish();
+			}
 		};
 		for (const event of events) media.addEventListener(event, check);
 		signal.addEventListener("abort", check);

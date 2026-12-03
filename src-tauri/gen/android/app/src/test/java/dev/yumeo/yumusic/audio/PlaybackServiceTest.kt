@@ -25,6 +25,41 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class PlaybackServiceTest {
+  @Test fun wrappedPreviewsPreloadIndependentlyAndKeepTheMainMediaSession() {
+    val players = mutableListOf<ExoPlayer>()
+    val controller = ServiceController.of(PlaybackService { context ->
+      ExoPlayer.Builder(context).build().also { players.add(it) }
+    }, null).create()
+    val service = controller.get()
+    try {
+      val session = service.sessions.single()
+      val main = session.player
+      assertEquals(2, players.size)
+      service.command(JSONObject().put("op", "load").put("deck", 2).put("id", "preview")
+        .put("mime", "audio/mp4").put("duration", 20))
+      assertEquals(3, players.size)
+      service.command(JSONObject().put("op", "play").put("deck", 2).put("id", "preview"))
+      assertTrue(players[2].playWhenReady)
+      service.command(JSONObject().put("op", "load").put("deck", 3).put("id", "upcoming")
+        .put("mime", "audio/mp4").put("duration", 20).put("previewEnd", 12))
+      assertEquals(4, players.size)
+      assertTrue(players[2].playWhenReady)
+      assertFalse(players[3].playWhenReady)
+      assertSame(main, session.player)
+      service.command(JSONObject().put("op", "stop").put("deck", 2).put("id", "preview"))
+      service.command(JSONObject().put("op", "play").put("deck", 3).put("id", "upcoming"))
+      assertEquals(4, players.size)
+      assertTrue(players[3].playWhenReady)
+      service.command(JSONObject().put("op", "load").put("deck", 2).put("id", "another-preview")
+        .put("mime", "audio/mp4").put("duration", 20))
+      assertEquals(5, players.size)
+      service.command(JSONObject().put("op", "stop").put("deck", 2).put("id", "preview"))
+      service.command(JSONObject().put("op", "play").put("deck", 2).put("id", "another-preview"))
+      assertTrue(players[4].playWhenReady)
+      assertSame(main, session.player)
+    } finally { controller.destroy() }
+  }
+
   @Test fun crossfadeWaitsForPlaybackAndKeepsTheOutgoingSessionThroughTheRamp() {
     val players = mutableListOf<ExoPlayer>()
     val renderers = RenderersFactory { _, _, _, _, _ -> arrayOf(FakeRenderer(C.TRACK_TYPE_AUDIO)) }
@@ -102,6 +137,25 @@ class PlaybackServiceTest {
       service.command(JSONObject().put("op", "stop").put("deck", 1).put("id", "incoming"))
       assertEquals("natural", session.player.currentMediaItem!!.mediaId)
       assertTrue(session.player.isPlaying)
+
+      service.command(JSONObject().put("op", "pause").put("deck", 0).put("id", "natural"))
+      val mainPlayer = session.player
+      service.command(JSONObject().put("op", "load").put("deck", 2).put("id", "story-a")
+        .put("path", file.absolutePath).put("duration", 20).put("volume", 0.8).put("autoPlay", true))
+      service.command(JSONObject().put("op", "load").put("deck", 3).put("id", "story-b")
+        .put("path", file.absolutePath).put("duration", 20).put("volume", 0.8))
+      awaitPlayback { players[2].isPlaying && players[3].playbackState == Player.STATE_READY }
+      service.command(JSONObject().put("op", "crossfade").put("deck", 2).put("id", "story-a")
+        .put("nextDeck", 3).put("nextId", "story-b").put("seconds", 1.0))
+      awaitPlayback { players[3].isPlaying }
+      players[3].analyticsCollector.onAudioPositionAdvancing(System.currentTimeMillis())
+      awaitPlayback { players[2].volume in 0.2f..0.6f }
+      assertEquals(0.64f, players[2].volume * players[2].volume + players[3].volume * players[3].volume, 0.0001f)
+      awaitPlayback { players[2].volume == 0f }
+      service.command(JSONObject().put("op", "stop").put("deck", 2).put("id", "story-a"))
+      assertTrue(players[3].isPlaying)
+      assertEquals(0.8f, players[3].volume, 0f)
+      assertSame(mainPlayer, session.player)
     } finally { controller.destroy() }
   }
 

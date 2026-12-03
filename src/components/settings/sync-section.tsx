@@ -42,9 +42,9 @@ export function SyncSection() {
 				<div className="flex items-center justify-between gap-6">
 					<div className="flex min-w-0 flex-1 flex-col gap-2">
 						<p className="text-xs leading-relaxed text-muted-foreground">
-							Keep your preferences, pinned playlists, Listen together profile,
-							permissions and trusted people in sync using your YouTube Google
-							account.
+							Keep your saved Wraps, preferences, pinned playlists, Listen
+							together profile, permissions and trusted people in sync using
+							your YouTube Google account.
 						</p>
 						{email && (
 							<button

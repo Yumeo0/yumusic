@@ -107,6 +107,44 @@ test("a native decoder failure before readiness clears playback intent", async (
 	f.media.dispose();
 });
 
+test("a native preview stops its producer once the excerpt is buffered", async () => {
+	const preview = fixture(3);
+	const controller = new AbortController();
+	let cancelled = false;
+	const mounted = preview.media.mountStream(
+		() => ({
+			mime: "audio/mp4",
+			audio: new ReadableStream<Uint8Array>({
+				start: (stream) => stream.enqueue(new Uint8Array([1, 2, 3])),
+				cancel: () => {
+					cancelled = true;
+				},
+			}),
+			dispose: () => undefined,
+		}),
+		{ signal: controller.signal, duration: 120, previewEnd: 12 },
+	);
+	try {
+		await flush();
+		preview.emit({ type: "stream", epoch: 1, position: 0 });
+		await flush();
+		expect(preview.batches).toHaveLength(1);
+		preview.emit({ type: "state", paused: true, buffered: 12, ready: true });
+		await flush();
+		expect(cancelled).toBe(true);
+		expect(preview.commands.at(-1)).toMatchObject({
+			op: "end",
+			deck: 3,
+			epoch: 1,
+		});
+		expect(preview.media.paused).toBe(true);
+	} finally {
+		controller.abort();
+		await mounted;
+		preview.media.dispose();
+	}
+});
+
 test("native seeks replace the SABR producer and late track events cannot alter the new clock", async () => {
 	const f = fixture();
 	const sessions: {

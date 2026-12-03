@@ -25,13 +25,20 @@ export async function loadTrack(
 	song: Song,
 	options: {
 		intent: "play" | "prepare" | "preload";
+		preview?: { seconds?: number; background: boolean };
 		signal: AbortSignal;
 		volume: () => number;
 		onPlaybackError: (error: unknown) => void;
 	},
 ): Promise<LoadedTrack> {
-	const { signal, intent, volume, onPlaybackError } = options;
-	const mount = { volume, onPlaybackError, autoPlay: intent === "play" };
+	const { signal, intent, preview, volume, onPlaybackError } = options;
+	const mount = {
+		volume,
+		onPlaybackError,
+		autoPlay: intent === "play",
+		preview: !!preview,
+		previewEnd: preview?.seconds,
+	};
 	await hydrateDownloads();
 	signal.throwIfAborted();
 	const entry = getDownloadEntry(song.id);
@@ -65,7 +72,7 @@ export async function loadTrack(
 		throw new Error(`Invalid video id "${song.id}" for "${song.title}"`);
 	const [stream, { createSabrAudioSource }] = await Promise.all([
 		intent === "prepare"
-			? getSongStream(song.id, signal)
+			? getSongStream(song.id, signal, preview?.background)
 			: getPlaybackStream(song.id, signal),
 		import("@/lib/youtube/sabr-source"),
 	]);
@@ -94,7 +101,9 @@ export async function loadTrack(
 		kind: "stream",
 		duration: info.duration ?? 0,
 		open: (signal) =>
-			createSabrAudioSource(videoId, videoInfo, innertube, signal),
+			createSabrAudioSource(videoId, videoInfo, innertube, signal, {
+				background: preview?.background,
+			}),
 	};
 	await deck.mount(source, mount);
 	signal.throwIfAborted();

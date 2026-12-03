@@ -1,4 +1,5 @@
 import {
+	Disc3,
 	HouseIcon,
 	LibraryIcon,
 	LogInIcon,
@@ -57,6 +58,8 @@ import HomePage from "./pages/home";
 const loadArtist = () => import("./pages/artist");
 const loadPlaylists = () => import("./pages/playlists");
 const loadSettings = () => import("./pages/settings");
+const loadWrapped = () => import("./pages/wrapped");
+const WRAPPED_PATH = "/settings/wrapped";
 const ArtistPage = lazy(loadArtist);
 const ArtistCategoryPage = lazy(() =>
 	loadArtist().then(({ ArtistCategoryPage }) => ({
@@ -69,6 +72,7 @@ const PlaylistDetails = lazy(() =>
 	loadPlaylists().then(({ PlaylistDetails }) => ({ default: PlaylistDetails })),
 );
 const SettingsPage = lazy(loadSettings);
+const WrappedPage = lazy(loadWrapped);
 
 function Layout() {
 	const account = useYouTubeSession();
@@ -252,6 +256,7 @@ function AppShell({
 											}
 											path="/settings"
 										/>
+										<Route element={<WrappedPage />} path={WRAPPED_PATH} />
 									</Routes>
 								</div>
 							</Suspense>
@@ -329,11 +334,19 @@ const destinations = [
 			mobile ? path.startsWith("/playlists") : path === "/playlists",
 	},
 	{
+		path: WRAPPED_PATH,
+		label: "Wrapped",
+		icon: Disc3,
+		load: loadWrapped,
+		matches: (path: string) => path.startsWith(WRAPPED_PATH),
+	},
+	{
 		path: "/settings",
 		label: "Settings",
 		icon: SettingsIcon,
 		load: loadSettings,
-		matches: (path: string) => path.startsWith("/settings"),
+		matches: (path: string) =>
+			path.startsWith("/settings") && !path.startsWith(WRAPPED_PATH),
 	},
 ];
 

@@ -1,5 +1,6 @@
 /** Keep roughly a minute of compressed audio, including a short rewind window. */
 const AUDIO_BUFFER_AHEAD = 45;
+export const PREVIEW_BUFFER_AHEAD = 16;
 const AUDIO_BUFFER_BEHIND = 30;
 
 export function containsTime(ranges: TimeRanges, time: number): boolean {
@@ -100,7 +101,12 @@ export interface AudioStreamSession {
 export async function mountBufferedAudio(
 	media: HTMLMediaElement,
 	createSession: (startTimeMs: number) => AudioStreamSession,
-	options: { signal: AbortSignal; duration: number },
+	options: {
+		signal: AbortSignal;
+		duration: number;
+		preview?: boolean;
+		previewEnd?: number;
+	},
 ): Promise<void> {
 	const source = new MediaSource();
 	const objectUrl = URL.createObjectURL(source);
@@ -129,7 +135,15 @@ export async function mountBufferedAudio(
 		media.src = objectUrl;
 		await waitForEvent(source, "sourceopen", options.signal);
 		const buffer = source.addSourceBuffer(session.mime);
-		if (options.duration > 0) source.duration = options.duration;
+		const { previewEnd } = options;
+		const bufferAhead =
+			options.preview || previewEnd !== undefined
+				? PREVIEW_BUFFER_AHEAD
+				: AUDIO_BUFFER_AHEAD;
+		if (previewEnd !== undefined) {
+			buffer.appendWindowEnd = previewEnd;
+			source.duration = previewEnd;
+		} else if (options.duration > 0) source.duration = options.duration;
 		media.addEventListener("seeking", seek);
 		while (!options.signal.aborted) {
 			const signal = controller.signal;
@@ -138,8 +152,7 @@ export async function mountBufferedAudio(
 				reader = session.audio.getReader();
 				while (!signal.aborted) {
 					while (
-						bufferedAhead(media.buffered, media.currentTime) >
-						AUDIO_BUFFER_AHEAD
+						bufferedAhead(media.buffered, media.currentTime) > bufferAhead
 					) {
 						await waitForEvent(media, "timeupdate", signal, 500);
 					}
@@ -152,6 +165,15 @@ export async function mountBufferedAudio(
 						signal,
 					);
 					if (buffer.buffered.length > 0) loadingAt = null;
+					// A complete audio frame can end just short of the append window.
+					if (
+						previewEnd !== undefined &&
+						buffer.buffered.length &&
+						buffer.buffered.end(buffer.buffered.length - 1) >= previewEnd - 0.1
+					) {
+						await reader.cancel().catch(() => undefined);
+						break;
+					}
 					const before = media.currentTime - AUDIO_BUFFER_BEHIND;
 					if (
 						before > 0 &&

@@ -13,6 +13,7 @@ import {
 import { authorizeWithGoogle, finishBrowserSignIn } from "./oauth";
 import { createJournal, type Journal, type Snapshot } from "./records";
 import { syncRepository } from "./repository";
+import { syncWrappedLibrary } from "./wrapped-repository";
 import {
 	getYouTubeSyncAccount,
 	matchesYouTubeAccount,
@@ -21,6 +22,7 @@ import {
 } from "./youtube-account";
 
 interface SyncState {
+	accountId: string | null;
 	email: string | null;
 	status: "signed-out" | "syncing" | "synced" | "error";
 	error: string | null;
@@ -30,6 +32,7 @@ interface SyncState {
 	youtubeEmail: string | null;
 }
 let state: SyncState = {
+	accountId: null,
 	email: null,
 	status: "signed-out",
 	error: null,
@@ -59,6 +62,8 @@ const GUEST_RESTORE_KEY = "yumusic:sync:guest-restore";
 const journalKey = (owner: string) => `yumusic:sync:journal:${owner}`;
 let owner: string | null = null;
 let engine: SyncEngine | null = null;
+let syncing: SyncEngine | null = null;
+let accountRun: AbortController | null = null;
 let applying = false;
 let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -76,6 +81,8 @@ function archiveAccount() {
 	const previousOwner = owner;
 	engine = null;
 	owner = null;
+	accountRun?.abort();
+	accountRun = null;
 	if (timer) clearTimeout(timer);
 	timer = null;
 	if (!previous) return;
@@ -99,6 +106,7 @@ function changeAccount(session: Session | null) {
 	try {
 		archiveAccount();
 	} finally {
+		update({ accountId: null });
 		window.dispatchEvent(new Event(SYNC_ACCOUNT_CHANGED));
 	}
 	// Restore local preferences when leaving an account. A different account
@@ -148,6 +156,7 @@ function changeAccount(session: Session | null) {
 	localStorage.setItem(journalKey(nextOwner), JSON.stringify(journal));
 	localStorage.setItem(OWNER_KEY, nextOwner);
 	owner = nextOwner;
+	accountRun = new AbortController();
 	engine = new SyncEngine(journal, syncRepository(nextOwner), {
 		read: readLocalData,
 		supports: supportsSyncKey,
@@ -156,6 +165,7 @@ function changeAccount(session: Session | null) {
 			localStorage.setItem(journalKey(nextOwner), JSON.stringify(value)),
 	});
 	update({
+		accountId: nextOwner,
 		email: session.user.email ?? "Google account",
 		status: "syncing",
 		error: null,
@@ -166,13 +176,21 @@ function changeAccount(session: Session | null) {
 
 export async function syncNow(options: { background?: boolean } = {}) {
 	const current = engine;
-	if (!current || current.isRunning) return;
+	const accountId = owner;
+	const signal = accountRun?.signal;
+	if (!current || !accountId || !signal || syncing === current) return;
+	syncing = current;
 	if (!options.background || current.pendingCount > 0)
 		update({ status: "syncing", error: null });
 	try {
-		await current.sync();
+		const [settings, reports] = await Promise.allSettled([
+			current.sync(),
+			syncWrappedLibrary(accountId, signal),
+		]);
 		if (engine !== current) return;
-		const pending = current.pendingCount;
+		if (settings.status === "rejected") throw settings.reason;
+		if (reports.status === "rejected") throw reports.reason;
+		const pending = current.pendingCount + reports.value;
 		update({ status: "synced", error: null, lastSynced: Date.now(), pending });
 		if (pending) scheduleSync(500);
 	} catch (error) {
@@ -185,6 +203,8 @@ export async function syncNow(options: { background?: boolean } = {}) {
 					: "Could not sync. Your changes are saved on this device.",
 			pending: current.pendingCount,
 		});
+	} finally {
+		if (syncing === current) syncing = null;
 	}
 }
 function scheduleSync(delay = 750) {
@@ -235,6 +255,7 @@ export function startCloudSync() {
 			if (expected.status === "checking" || expected.status === "unavailable") {
 				archiveAccount();
 				update({
+					accountId: null,
 					email: null,
 					status: "signed-out",
 					error:
@@ -306,6 +327,8 @@ export function startCloudSync() {
 		engine?.stop();
 		engine = null;
 		owner = null;
+		accountRun?.abort();
+		accountRun = null;
 		if (timer) clearTimeout(timer);
 		clearInterval(interval);
 		window.removeEventListener(SYNC_DATA_CHANGED, onChange);

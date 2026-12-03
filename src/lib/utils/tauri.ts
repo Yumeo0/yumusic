@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { platform } from "@tauri-apps/plugin-os";
 import packageJson from "../../../package.json";
+import { bytesToBase64 } from "./base64";
 import { hiResThumb } from "./utils";
 
 // The shim exists only in the app window; tests and plain-browser tooling
@@ -39,21 +40,26 @@ export const USER_AGENT = `YuMusic v${packageJson.version} (https://git.yumeo.de
  * Routes a request through the app's Tauri proxy. The proxy forwards the given
  * headers upstream from Rust — the only way to send headers the WebView
  * forbids from scripts, notably `User-Agent`. The request method and abort
- * signal pass through too, so bodyless POSTs work (request bodies are not
- * supported). Outside Tauri the request goes out directly (browser dev, where
+ * signal pass through too. String request bodies can also be proxied, including
+ * on Android. Outside Tauri the request goes out directly (browser dev, where
  * such headers cannot be set at all).
  */
 export function proxiedFetch(
 	url: string,
 	headers: Record<string, string> = {},
-	init: Pick<RequestInit, "method" | "signal"> = {},
+	init: Pick<RequestInit, "method" | "signal"> & { body?: string } = {},
 ): Promise<Response> {
 	const target = new URL(url);
 	if (!isTauri()) return fetch(url, { ...init, headers });
-	return fetch(buildProxyUrl(target), {
-		...init,
-		headers: { "X-Proxy-Headers": JSON.stringify(headers) },
-	});
+	const proxyHeaders: Record<string, string> = {
+		"X-Proxy-Headers": JSON.stringify(headers),
+	};
+	if (NEEDS_BODY_HEADER && init.body) {
+		proxyHeaders["X-Proxy-Body"] = bytesToBase64(
+			new TextEncoder().encode(init.body),
+		);
+	}
+	return fetch(buildProxyUrl(target), { ...init, headers: proxyHeaders });
 }
 
 /**

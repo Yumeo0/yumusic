@@ -193,6 +193,12 @@ describe("noise, credit and decoration tails", () => {
 		]) {
 			expect(main(title, "Zenless Zone Zero")).toBe("Shark's Gotta Bite");
 		}
+		expect(
+			main(
+				'Wuthering Waves EP3.3 — Denia - "Decensus Ad Nihilum"',
+				"Wuthering Waves",
+			),
+		).toBe("Decensus Ad Nihilum");
 	});
 
 	test("a pipe artist suffix does not consume an earlier song segment", () => {

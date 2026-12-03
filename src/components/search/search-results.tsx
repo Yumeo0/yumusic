@@ -21,11 +21,11 @@ import { proxiedImageUrl } from "@/lib/utils/tauri";
 import { formatArtistName } from "@/lib/utils/title";
 import { biggestThumb, cn, hiResThumb } from "@/lib/utils/utils";
 import { channelSearchEntries } from "@/lib/youtube/channel-data";
-import { songFromMusicRow } from "@/lib/youtube/music-row";
+import { songFromMusicCard, songFromMusicRow } from "@/lib/youtube/music-row";
 import { getTrackDurations } from "@/lib/youtube/search";
 import { getArtistMixSongs } from "@/lib/youtube/track-recommendations";
 import { getYoutubeClient } from "../../lib/youtube/client-session";
-import { isVideoId, videoIdOf } from "../../lib/youtube/youtube.utils";
+import { videoIdOf } from "../../lib/youtube/youtube.utils";
 
 interface SearchResultsPageProps {
 	query: string;
@@ -131,56 +131,17 @@ function withSongVersions(
 }
 
 /**
- * A playable top-result card (video or song) as a Song. The card's subtitle
- * carries the credits ("Video • Artist • 1.4M views • 3:14").
- */
-function cardSong(
-	section: YTNodes.MusicCardShelf,
-	videoId: string,
-	thumbnail: string,
-): Song {
-	const runs = section.subtitle?.runs ?? [];
-	const artists: Array<{ name: string; id?: string }> = [];
-	let duration: string | undefined;
-	for (const run of runs) {
-		const text = (run as { text?: string }).text?.trim() ?? "";
-		if (!text) continue;
-		if (/^\d+(?::[0-5]\d)+$/.test(text)) duration = text;
-		const browseId = (run as { endpoint?: { payload?: { browseId?: string } } })
-			.endpoint?.payload?.browseId;
-		if (!browseId?.startsWith("UC")) continue;
-		if (artists.some((artist) => artist.name === text)) continue;
-		artists.push({ name: text, id: browseId });
-	}
-	return {
-		id: videoId,
-		title: section.title?.toString().trim() || "Unknown Title",
-		artist: artists.map((artist) => artist.name).join(", "),
-		artistId: artists.find((artist) => artist.id)?.id,
-		artists: artists.length > 0 ? artists : undefined,
-		thumbnail,
-		duration,
-	};
-}
-
-/**
  * The entry a top-result card stands for. The card's tap target is the result
  * itself (an artist/album/playlist page or a video) — artists in particular
  * often appear nowhere else in the mixed list.
  */
 function cardEntry(section: YTNodes.MusicCardShelf): SearchEntry | null {
+	const song = songFromMusicCard(section);
+	if (song) return { kind: "playable", song, top: true };
 	const payload = section.on_tap?.payload;
 	const name = section.title?.toString().trim() ?? "";
 	const subtitle = section.subtitle?.toString().trim() ?? "";
 	const thumbnail = hiResThumb(biggestThumb(section.thumbnail?.contents)?.url);
-	const videoId = payload?.videoId as string | undefined;
-	if (isVideoId(videoId)) {
-		return {
-			kind: "playable",
-			song: cardSong(section, videoId, thumbnail),
-			top: true,
-		};
-	}
 	const browseId = payload?.browseId as string | undefined;
 	if (!browseId) return null;
 	const cardPageType =

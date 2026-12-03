@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import packageJson from "../../../package.json";
 import { findRecording, submitListen } from "./listenbrainz";
 
 const store = new Map<string, string>();
@@ -392,6 +393,7 @@ describe("submitListen", () => {
 			trackName: "Victory Over Truth",
 			artistName: "Fox Stevenson",
 			album: "Songs",
+			videoId: "KULEu9Z52sg",
 			listenedAt: 1_700_000_000,
 		});
 		const body = request() as {
@@ -405,6 +407,10 @@ describe("submitListen", () => {
 				track_name: "Victory Over Truth",
 				artist_name: "Fox Stevenson",
 				release_name: "Songs",
+				additional_info: {
+					origin_url: "https://music.youtube.com/watch?v=KULEu9Z52sg",
+					submission_client_version: packageJson.version,
+				},
 			},
 		});
 	});
@@ -422,5 +428,10 @@ describe("submitListen", () => {
 		};
 		expect(body.listen_type).toBe("playing_now");
 		expect(body.payload[0]).not.toHaveProperty("listened_at");
+		expect(body.payload[0]).toMatchObject({
+			track_metadata: {
+				additional_info: { submission_client_version: packageJson.version },
+			},
+		});
 	});
 });

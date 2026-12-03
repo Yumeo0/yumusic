@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AudioStreamSession } from "./media-buffer";
+import { type AudioStreamSession, PREVIEW_BUFFER_AHEAD } from "./media-buffer";
 
 export const NATIVE_AUDIO_EVENT = "yumusic-native-audio";
 export interface NativeAudioEvent {
@@ -271,6 +271,8 @@ export class NativeAudioElement extends EventTarget {
 			duration: number;
 			onReady?: () => void;
 			autoPlay?: boolean;
+			preview?: boolean;
+			previewEnd?: number;
 		},
 	) {
 		options.signal.throwIfAborted();
@@ -290,7 +292,7 @@ export class NativeAudioElement extends EventTarget {
 			if (first && first !== source) first.dispose();
 			first = null;
 			const id = this.id;
-			void this.pump(source, id, epoch, controller.signal).catch(
+			void this.pump(source, id, epoch, controller.signal, options).catch(
 				(error: unknown) => {
 					if (!controller.signal.aborted)
 						rejectFailure(
@@ -305,7 +307,7 @@ export class NativeAudioElement extends EventTarget {
 		});
 		options.signal.addEventListener("abort", stopped, { once: true });
 		const started = this.begin(
-			{ mime, autoPlay: !!options.autoPlay },
+			{ mime, autoPlay: !!options.autoPlay, previewEnd: options.previewEnd },
 			options.duration,
 			options.onReady ?? null,
 		);
@@ -328,15 +330,30 @@ export class NativeAudioElement extends EventTarget {
 		id: string,
 		epoch: number,
 		signal: AbortSignal,
+		{ preview, previewEnd }: { preview?: boolean; previewEnd?: number },
 	) {
 		const reader = source.audio.getReader();
 		const stop = () => {
 			void reader.cancel().catch(() => undefined);
 			source.dispose();
 		};
+		const previewBuffered = () =>
+			previewEnd !== undefined && this.ahead >= previewEnd;
+		const checkPreview = () => {
+			if (previewBuffered()) void reader.cancel().catch(() => undefined);
+		};
 		signal.addEventListener("abort", stop, { once: true });
+		if (previewEnd !== undefined)
+			this.addEventListener("timeupdate", checkPreview, { signal });
 		try {
+			checkPreview();
 			while (!signal.aborted && this.id === id) {
+				while (
+					(preview || previewEnd !== undefined) &&
+					!previewBuffered() &&
+					this.ahead - this.currentTime > PREVIEW_BUFFER_AHEAD
+				)
+					await delay(signal);
 				const { value, done } = await reader.read();
 				if (done) {
 					if (!signal.aborted && this.id === id)
@@ -345,7 +362,7 @@ export class NativeAudioElement extends EventTarget {
 				}
 				for (
 					let offset = 0;
-					offset < value.length && !signal.aborted;
+					offset < value.length && !signal.aborted && !previewBuffered();
 					offset += 65536
 				) {
 					const bytes = value.subarray(offset, offset + 65536);
@@ -354,6 +371,7 @@ export class NativeAudioElement extends EventTarget {
 					const data = btoa(binary);
 					while (
 						!signal.aborted &&
+						!previewBuffered() &&
 						this.id === id &&
 						!(await this.bridge.append({ deck: this.deck, id, epoch, data }))
 					)
@@ -367,6 +385,7 @@ export class NativeAudioElement extends EventTarget {
 				);
 			throw error;
 		} finally {
+			this.removeEventListener("timeupdate", checkPreview);
 			signal.removeEventListener("abort", stop);
 			stop();
 			reader.releaseLock();

@@ -902,10 +902,11 @@ const TITLE_NOISE: NoiseRule[] = [
 			/^[^「『]{1,80}?\s+(?:M\/V|MV|(?:Official\s+)?Music\s+Video)\s*[-–—]\s*[「『]([^」』]+)[」』]/iu,
 		replacement: "$1",
 	},
-	// 'Ellen EP - "Shark\'s Gotta Bite" | Zenless Zone Zero': the quoted
-	// song replaces the character/video label; keep the tail for credit cleanup.
+	// Character EPs can have a numbered episode and a character name before
+	// the song. Keep any credits that follow the quoted title.
 	{
-		pattern: /^.{1,80}?\s+EP\s*[-–—]\s*["“]([^"”]+)["”]/iu,
+		pattern:
+			/^.{1,80}?\s+EP(?:\s*\d+(?:\.\d+)*(?:\s*[-–—]\s*[^"“”]{1,60}?)?)?\s*[-–—]\s*["“]([^"”]+)["”]/iu,
 		replacement: "$1",
 	},
 	// "藍月なくる×DECO*27×tepe「Hookah, whoo!」MV / ゲーム『Hookah Haze』

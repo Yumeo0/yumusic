@@ -1,4 +1,4 @@
-@import url("https://fonts.googleapis.com/css2?family=Spline+Sans+Mono:wght@400..600&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@800&family=Spline+Sans+Mono:wght@400..600&display=swap");
 @import "tailwindcss";
 @import "tw-animate-css";
 
@@ -69,6 +69,27 @@
 }
 
 @theme {
+	--color-wrapped-sleeve: color-mix(
+		in oklab,
+		var(--primary) 38%,
+		var(--primary-foreground)
+	);
+	--color-wrapped-ink: color-mix(
+		in oklab,
+		var(--primary) 14%,
+		var(--background)
+	);
+	--color-wrapped-vinyl: color-mix(
+		in oklab,
+		var(--primary) 32%,
+		var(--background)
+	);
+	--color-wrapped-label: color-mix(
+		in oklab,
+		var(--primary) 68%,
+		var(--primary-foreground)
+	);
+
 	--font-sans:
 		system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 	--font-mono: "Spline Sans Mono", ui-monospace, "Cascadia Mono", monospace;
@@ -169,6 +190,68 @@
 			background-position: -200% 0;
 		}
 	}
+}
+
+.wrapped-vinyl {
+	background: repeating-radial-gradient(
+		circle closest-side,
+		var(--color-wrapped-vinyl) 0 3px,
+		var(--color-wrapped-ink) 4px 5px
+	);
+}
+
+.wrapped-story-shell {
+	--story-display: "Barlow Condensed", var(--font-sans);
+	--story-paper: color-mix(
+		in oklab,
+		var(--primary) 16%,
+		var(--story-paper-base, #f6eedb)
+	);
+	--story-ink: #13192c;
+	--story-night: color-mix(
+		in oklab,
+		var(--primary) 15%,
+		var(--story-night-base, #171b32)
+	);
+	--story-bright: color-mix(
+		in oklab,
+		var(--primary) 22%,
+		var(--story-bright-base, #dce7ff)
+	);
+	--story-mark: color-mix(in oklab, var(--primary) 50%, var(--story-ink));
+	--background: var(--story-paper);
+	--foreground: var(--story-ink);
+	--border: color-mix(in oklab, var(--foreground) 22%, transparent);
+	--input: color-mix(in oklab, var(--foreground) 16%, transparent);
+	--muted: var(--input);
+	--muted-foreground: var(--foreground);
+	--ring: var(--foreground);
+	background: var(--background);
+	color: var(--foreground);
+}
+
+.wrapped-story-shell[data-tone="night"] {
+	--story-mark: color-mix(
+		in oklab,
+		var(--primary) 28%,
+		var(--story-accent, #ccebc1)
+	);
+	--background: var(--story-night);
+	--foreground: #f8f2f4;
+}
+
+.wrapped-story-shell[data-tone="bright"] {
+	--background: var(--story-bright);
+}
+
+.wrapped-story-header {
+	padding-top: calc(0.5rem + var(--safe-area-top));
+	padding-left: max(clamp(1.25rem, 4vw, 4rem), var(--safe-area-left));
+	padding-right: max(clamp(1.25rem, 4vw, 4rem), var(--safe-area-right));
+}
+
+.wrapped-story-drag {
+	transform: translateX(var(--story-drag, 0px));
 }
 
 @layer base {

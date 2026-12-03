@@ -36,6 +36,10 @@ import { audioPanelHandle } from "./audio-panel-handle";
 import { VolumeSlider } from "./volume-control";
 
 export function DeviceButton() {
+	return <DeviceTrigger handle={audioPanelHandle} />;
+}
+
+function DeviceTrigger({ handle }: { handle?: typeof audioPanelHandle }) {
 	const systemVolume = useSystemVolume();
 	const state = useDevices();
 	const available = state.devices.filter(
@@ -50,7 +54,7 @@ export function DeviceButton() {
 			closeDelay={300}
 			data-swipe-dismiss-ignore
 			delay={200}
-			handle={audioPanelHandle}
+			handle={handle}
 			onClick={(e) => e.stopPropagation()}
 			openOnHover
 			title={label}
@@ -315,43 +319,68 @@ export function DevicePanel() {
 }
 
 export function DeviceActivity() {
-	const systemVolume = useSystemVolume();
 	return (
 		<Popover.Root handle={audioPanelHandle}>
-			<Popover.Portal className="relative z-100">
-				<Popover.Positioner
-					align="end"
-					className="outline-none"
-					collisionPadding={12}
-					side="top"
-					sideOffset={10}
-				>
-					<Popover.Popup className="ui-popup max-h-[min(36rem,var(--available-height))] w-96 max-w-[calc(100vw-1.5rem)] origin-(--transform-origin) overflow-y-auto overscroll-contain rounded-2xl border border-border bg-popover p-4 text-popover-foreground shadow-2xl outline-none">
-						<div className="mb-5 flex items-center justify-between gap-3">
-							<Popover.Title className="flex items-center gap-2 text-base font-semibold">
-								<MonitorSpeaker aria-hidden className="size-5 text-primary" />{" "}
-								{systemVolume ? "Devices" : "Volume & devices"}
-							</Popover.Title>
-							<Popover.Close
-								aria-label={
-									systemVolume ? "Close devices" : "Close volume and devices"
-								}
-								className="rounded-full p-2 text-muted-foreground hover:bg-muted"
-							>
-								<X className="size-4" />
-							</Popover.Close>
-						</div>
-						{!systemVolume && <VolumeSlider />}
-						<div
-							className={cn(
-								!systemVolume && "mt-4 border-t border-border pt-4",
-							)}
-						>
-							<DevicePanel />
-						</div>
-					</Popover.Popup>
-				</Popover.Positioner>
-			</Popover.Portal>
+			<DevicePopup />
 		</Popover.Root>
+	);
+}
+
+/** Mount the shared menu inside a dialog so it participates in its focus trap. */
+export function DeviceMenu({
+	container,
+}: {
+	container: HTMLDivElement | null;
+}) {
+	return (
+		<Popover.Root>
+			<DeviceTrigger />
+			<DevicePopup container={container} side="bottom" />
+		</Popover.Root>
+	);
+}
+
+function DevicePopup({
+	container,
+	side = "top",
+}: {
+	container?: HTMLDivElement | null;
+	side?: "top" | "bottom";
+}) {
+	const systemVolume = useSystemVolume();
+	return (
+		<Popover.Portal className="relative z-100" container={container}>
+			<Popover.Positioner
+				align={side === "bottom" ? "start" : "end"}
+				className="outline-none"
+				collisionBoundary={container ?? undefined}
+				collisionPadding={12}
+				side={side}
+				sideOffset={10}
+			>
+				<Popover.Popup className="ui-popup max-h-[min(36rem,var(--available-height))] w-96 max-w-[calc(100vw-1.5rem)] origin-(--transform-origin) overflow-y-auto overscroll-contain rounded-2xl border border-border bg-popover p-4 text-popover-foreground shadow-2xl outline-none">
+					<div className="mb-5 flex items-center justify-between gap-3">
+						<Popover.Title className="flex items-center gap-2 text-base font-semibold">
+							<MonitorSpeaker aria-hidden className="size-5 text-primary" />{" "}
+							{systemVolume ? "Devices" : "Volume & devices"}
+						</Popover.Title>
+						<Popover.Close
+							aria-label={
+								systemVolume ? "Close devices" : "Close volume and devices"
+							}
+							className="rounded-full p-2 text-muted-foreground hover:bg-muted"
+						>
+							<X className="size-4" />
+						</Popover.Close>
+					</div>
+					{!systemVolume && <VolumeSlider />}
+					<div
+						className={cn(!systemVolume && "mt-4 border-t border-border pt-4")}
+					>
+						<DevicePanel />
+					</div>
+				</Popover.Popup>
+			</Popover.Positioner>
+		</Popover.Portal>
 	);
 }
