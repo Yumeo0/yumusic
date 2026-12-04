@@ -11,7 +11,77 @@ import { songFromMusicCard, songFromMusicRow } from "../youtube/music-row";
 import { loadPlaylistView } from "../youtube/playlist-data";
 import { artistListOf, isAlbumId, isVideoId } from "../youtube/youtube.utils";
 import type { Track } from "./recap";
-import type { WrappedAlbum } from "./story";
+import type { WrappedAlbum, WrappedCue } from "./story";
+
+export async function resolveWrappedCue<T extends { song: Song }>(
+	cue: WrappedCue,
+	known: Map<string, Song | null>,
+	signal: AbortSignal,
+	prepare: (song: Song) => Promise<T | undefined>,
+	saved?: { song: Song; trackId?: string },
+): Promise<(T & { trackId?: string }) | undefined> {
+	const { album, tracks } = cue;
+	const tried = new Set<string>();
+	const trySong = (song: Song) => {
+		signal.throwIfAborted();
+		if (song.id === cue.avoidSongId || tried.has(song.id)) return;
+		tried.add(song.id);
+		return prepare(song);
+	};
+	const tryAlbum = async () => {
+		if (!album) return;
+		try {
+			for await (const song of wrappedAlbumCandidates(album, tracks, signal)) {
+				const prepared = await trySong(song);
+				if (prepared) {
+					const matched = tracks.filter(
+						(track) => matchWrappedSongs(track, [song]).length,
+					);
+					return {
+						...prepared,
+						trackId: matched.length === 1 ? matched[0].id : undefined,
+					};
+				}
+			}
+		} catch {
+			signal.throwIfAborted();
+		}
+	};
+
+	if (saved) {
+		const prepared = await trySong(saved.song);
+		if (prepared) return { ...prepared, trackId: saved.trackId };
+	}
+	const favorite = tracks[0];
+	const catalogFirst =
+		album && (!favorite || (!favorite.videoId && !known.get(favorite.id)));
+	if (catalogFirst) {
+		const prepared = await tryAlbum();
+		if (prepared) return prepared;
+	}
+	for (const track of tracks) {
+		const preferred = known.get(track.id);
+		if (preferred === null) continue;
+		try {
+			let matched = false;
+			for await (const song of wrappedSongCandidates(
+				track,
+				signal,
+				preferred,
+			)) {
+				matched = true;
+				const prepared = await trySong(song);
+				if (!prepared) continue;
+				known.set(track.id, prepared.song);
+				return { ...prepared, trackId: track.id };
+			}
+			if (!matched) known.set(track.id, null);
+		} catch {
+			signal.throwIfAborted();
+		}
+	}
+	if (!catalogFirst) return tryAlbum();
+}
 
 const ALBUM_PREVIEW_LIMIT = 3;
 

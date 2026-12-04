@@ -18,7 +18,7 @@
 
 .wrapped-opening-disc-track {
 	position: absolute;
-	z-index: 1;
+	z-index: var(--opening-disc-layer, 3);
 	inset: var(--opening-disc-track-start, 0px) 0 auto;
 	height: var(--opening-disc-track-size, 100%);
 }
@@ -70,7 +70,10 @@
 	box-shadow:
 		0 1rem 2.6rem #08060aba,
 		inset 0 0 0 1px #e4d7f325;
-	clip-path: inset(-5rem -5rem var(--opening-disc-clip-bottom, -5rem) -5rem);
+	clip-path: inset(
+		-5rem var(--opening-disc-clip-right, -5rem)
+			var(--opening-disc-clip-bottom, -5rem) -5rem
+	);
 	opacity: var(--opening-disc-opacity, 1);
 	transform: translate3d(
 			var(--opening-disc-x, 50vw),
@@ -218,4 +221,27 @@
 	);
 	box-shadow: inset 0 0 0 2px #1a132435;
 	content: "";
+}
+
+[data-artwork-theme] .wrapped-opening-disc-label {
+	background:
+		repeating-radial-gradient(
+			circle closest-side,
+			transparent 0 8%,
+			#fff2 8.2% 8.6%,
+			transparent 9%
+		),
+		linear-gradient(145deg, var(--story-cover-color), var(--story-night) 76%);
+}
+
+[data-artwork-theme] .wrapped-opening-sleeve-front {
+	background: linear-gradient(
+		135deg,
+		var(--story-cover-color),
+		var(--story-night) 86%
+	);
+}
+
+[data-artwork-theme] :is(.wrapped-opening-date, .wrapped-opening-year) {
+	fill: var(--story-accent);
 }

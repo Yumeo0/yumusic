@@ -14,6 +14,75 @@ export type Database = {
 	};
 	public: {
 		Tables: {
+			music_catalog_artists: {
+				Row: {
+					id: string;
+					musicbrainz_id: string | null;
+					name: string;
+					youtube_id: string | null;
+				};
+				Insert: {
+					id?: string;
+					musicbrainz_id?: string | null;
+					name: string;
+					youtube_id?: string | null;
+				};
+				Update: {
+					musicbrainz_id?: string | null;
+					youtube_id?: string | null;
+				};
+				Relationships: [];
+			};
+			music_catalog_highlights: {
+				Row: {
+					analyzer: string;
+					duration_ms: number;
+					end_ms: number;
+					label: string;
+					start_ms: number;
+					youtube_id: string;
+				};
+				Insert: Database["public"]["Tables"]["music_catalog_highlights"]["Row"];
+				Update: never;
+				Relationships: [
+					{
+						foreignKeyName: "music_catalog_highlights_youtube_id_fkey";
+						columns: ["youtube_id"];
+						isOneToOne: false;
+						referencedRelation: "music_catalog_songs";
+						referencedColumns: ["youtube_id"];
+					},
+				];
+			};
+			music_catalog_songs: {
+				Row: {
+					artist_credit: string;
+					artist_id: string | null;
+					recording_mbid: string | null;
+					title: string;
+					youtube_id: string;
+				};
+				Insert: {
+					artist_credit: string;
+					artist_id?: string | null;
+					recording_mbid?: string | null;
+					title: string;
+					youtube_id: string;
+				};
+				Update: {
+					artist_id?: string | null;
+					recording_mbid?: string | null;
+				};
+				Relationships: [
+					{
+						foreignKeyName: "music_catalog_songs_artist_id_fkey";
+						columns: ["artist_id"];
+						isOneToOne: false;
+						referencedRelation: "music_catalog_artists";
+						referencedColumns: ["id"];
+					},
+				];
+			};
 			playback_devices: {
 				Row: {
 					connection_token: string;
@@ -98,6 +167,7 @@ export type Database = {
 			wrapped_reports: {
 				Row: {
 					created_at: string;
+					deleted: boolean;
 					end_day: string;
 					id: string;
 					listen_count: number;
@@ -108,6 +178,7 @@ export type Database = {
 				};
 				Insert: {
 					created_at: string;
+					deleted?: never;
 					end_day: string;
 					id: string;
 					listen_count: number;
@@ -118,6 +189,7 @@ export type Database = {
 				};
 				Update: {
 					created_at?: string;
+					deleted?: never;
 					end_day?: string;
 					id?: string;
 					listen_count?: number;
@@ -133,6 +205,10 @@ export type Database = {
 			[_ in never]: never;
 		};
 		Functions: {
+			delete_custom_wrapped: {
+				Args: { wrapped_id: string };
+				Returns: undefined;
+			};
 			publish_playback_device: {
 				Args: {
 					device_id: string;

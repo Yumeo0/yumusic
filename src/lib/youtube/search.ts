@@ -1,7 +1,7 @@
 import { getYoutubeClient } from "./client-session";
 
 /** Ids one bulk queue request takes; more than a search list holds anyway. */
-const MAX_QUEUE_IDS = 50;
+export const TRACK_DURATION_BATCH_SIZE = 50;
 
 /** Pulls `videoId → length label` pairs out of a bulk queue response. */
 function collectQueueLengths(node: unknown, out: Map<string, string>): void {
@@ -39,7 +39,7 @@ export async function getTrackDurations(
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify({
-			videoIds: videoIds.slice(0, MAX_QUEUE_IDS),
+			videoIds: videoIds.slice(0, TRACK_DURATION_BATCH_SIZE),
 			client: "YTMUSIC",
 			isAudioOnly: true,
 		}),

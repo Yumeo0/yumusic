@@ -15,6 +15,10 @@
 	--story-paper-base: #e2eaff;
 }
 
+[data-palette="albums"][data-artwork-theme] {
+	--story-paper: color-mix(in oklab, #faf5ee 66%, var(--story-cover-color));
+}
+
 [data-palette="genres"] {
 	--story-bright-base: #e5ecaf;
 }
@@ -92,16 +96,15 @@
 			color-mix(in oklab, var(--story-mark) 14%, transparent) 56.15%,
 			transparent 89%
 		),
-		radial-gradient(ellipse at 74% 69%, #ffffffbf, transparent 57%);
-}
-
-[data-chapter="habits"] .wrapped-chapter-backdrop::before {
-	background: repeating-linear-gradient(
-		0deg,
-		transparent 0 9.9vh,
-		color-mix(in oklab, var(--story-mark) 13%, transparent) 10vh
-	);
-	mask-image: linear-gradient(transparent 8%, black 78%);
+		radial-gradient(
+			ellipse at 74% 69%,
+			color-mix(
+				in oklab,
+				var(--story-cover-color, var(--story-mark)) 35%,
+				var(--story-paper)
+			),
+			transparent 62%
+		);
 }
 
 .wrapped-story-playback {
@@ -136,10 +139,24 @@
 	transform-origin: 80vw center;
 }
 
+[data-chapter="finale"] .wrapped-chapter-backdrop {
+	container-type: size;
+}
+
 [data-chapter="finale"] .wrapped-background-type {
-	inset-block: auto 0;
-	transform: rotate(-14deg);
-	transform-origin: 56vw center;
+	inset: 50% auto auto 50%;
+	width: calc(100cqw + 25cqh + 2rem);
+	height: calc(100cqh + 25cqw + 2rem);
+	align-content: start;
+	font-size: clamp(4rem, min(12vw, 15svh), 10rem);
+	line-height: 0.88;
+	opacity: 0.18;
+	transform: translate(-50%, -50%) rotate(-14deg);
+	transform-origin: center;
+}
+
+[data-chapter="finale"] .wrapped-type-track:not([data-outline]) {
+	opacity: 0.48;
 }
 
 .wrapped-type-track {
@@ -273,17 +290,68 @@
 	font-size: 2.15rem;
 }
 
-[data-chapter="habits"],
-[data-chapter="rarity"] {
-	--chapter-headline-size: clamp(3.9rem, min(17vw, 22svh), 11.7rem);
+.wrapped-story-ranking-row[data-artwork] {
+	grid-template-columns: minmax(1.05rem, auto) auto minmax(0, 1fr) auto;
+	align-items: center;
 }
 
-[data-chapter="rarity"]:not(:has(.wrapped-rarity-dial)) {
+.wrapped-story-ranking-row[data-artwork] > :last-child {
+	align-self: center;
+}
+
+.wrapped-rank-image {
+	display: grid;
+	overflow: hidden;
+	width: clamp(2.15rem, 4vw, 3.35rem);
+	aspect-ratio: 1;
+	place-items: center;
+	border: 1px solid color-mix(in oklab, currentColor 28%, transparent);
+	border-radius: 0.26rem;
+	background: color-mix(in oklab, var(--story-mark) 17%, var(--background));
+	color: var(--story-mark);
+}
+
+.wrapped-rank-image[data-portrait] {
+	border-radius: 50%;
+}
+
+.wrapped-rank-image[data-featured] {
+	width: clamp(5.1rem, min(15vw, 23svh), 11rem);
+	margin-block: 0.25rem;
+	box-shadow: 0 0 0 0.23rem
+		color-mix(in oklab, var(--story-mark) 16%, transparent);
+}
+
+.wrapped-rank-image img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+[data-chapter="albums"] {
+	--chapter-headline-size: clamp(2.45rem, 9.25vw, 4.85rem);
+}
+
+[data-chapter="rarity"] {
 	--chapter-headline-size: clamp(2.9rem, 9.5vw, 6.5rem);
 }
 
-[data-chapter="artists"],
-[data-chapter="finale"] {
+.wrapped-chapter-screen[data-rarity] {
+	--chapter-headline-size: clamp(2.7rem, min(11vw, 12svh), 7.5rem);
+}
+
+[data-rarity] .wrapped-stage-grid {
+	grid-template-areas: "visual" "copy";
+	grid-template-columns: minmax(0, 1fr);
+}
+
+[data-rarity] .wrapped-story-copy {
+	grid-area: copy;
+	justify-items: center;
+	text-align: center;
+}
+
+[data-chapter="artists"] {
 	--chapter-headline-size: clamp(2.9rem, min(10vw, 14svh), 9rem);
 }
 
@@ -322,19 +390,6 @@
 	text-wrap: balance;
 }
 
-[data-chapter="habits"] .wrapped-story-copy {
-	grid-template-columns: minmax(0, 1fr);
-}
-
-[data-chapter="finale"] .wrapped-stage-grid {
-	justify-items: center;
-	padding-block: min(7vh, 4rem);
-}
-
-[data-chapter="finale"] .wrapped-story-copy {
-	text-align: center;
-}
-
 .wrapped-cover-image {
 	position: absolute;
 	inset: 0;
@@ -349,8 +404,7 @@
 }
 
 .wrapped-record-stage,
-.wrapped-albums-stage,
-.wrapped-rarity-dial {
+.wrapped-albums-stage {
 	justify-self: center;
 }
 
@@ -426,13 +480,6 @@
 	opacity: 0.47;
 }
 
-[data-chapter="finale"] .wrapped-record-stage {
-	position: absolute;
-	inset: auto -4% -38% auto;
-	width: min(59%, 23rem, 48svh);
-	opacity: 0.29;
-}
-
 .wrapped-albums-stage {
 	position: relative;
 	width: min(100%, 35rem, 68svh);
@@ -449,12 +496,12 @@
 	position: absolute;
 	inset: 0;
 	transform: translate3d(
-			calc(var(--album-pointer-x, 0) * clamp(1.75rem, 4.8vw, 3rem)),
-			calc(var(--album-pointer-y, 0) * clamp(1.5rem, 4vh, 2.4rem)),
+			calc(var(--album-pointer-x, 0) * clamp(0.9rem, 2.45vw, 1.55rem)),
+			calc(var(--album-pointer-y, 0) * clamp(0.7rem, 2vh, 1.25rem)),
 			0
 		)
-		rotateX(calc(13deg - var(--album-pointer-y, 0) * 22deg))
-		rotateY(calc(-15deg + var(--album-pointer-x, 0) * 26deg));
+		rotateX(calc(13deg - var(--album-pointer-y, 0) * 11deg))
+		rotateY(calc(-15deg + var(--album-pointer-x, 0) * 13deg));
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -464,13 +511,17 @@
 }
 
 .wrapped-album-sleeve {
-	--sleeve-face: color-mix(in oklab, var(--story-paper) 80%, #8997ce);
-	--sleeve-rest: translate3d(-15%, 11%, 3.1rem) rotateZ(-11deg);
+	--sleeve-face: color-mix(
+		in oklab,
+		var(--story-paper) 68%,
+		var(--story-cover-color, #8997ce)
+	);
+	--sleeve-rest: translate3d(-25%, 14%, 3.1rem) rotateZ(-11deg);
 	position: absolute;
-	inset: 8% auto auto 22%;
+	inset: 10% auto auto 23%;
 	display: grid;
 	place-items: end start;
-	width: 52%;
+	width: 48%;
 	aspect-ratio: 1;
 	border: 1px solid #ffffff85;
 	border-radius: 2px;
@@ -485,13 +536,21 @@
 }
 
 .wrapped-album-sleeve[data-rank="2"] {
-	--sleeve-face: color-mix(in oklab, var(--story-paper) 66%, #78b6a8);
-	--sleeve-rest: translate3d(20%, -6%, -0.4rem) rotateZ(5deg);
+	--sleeve-face: color-mix(
+		in oklab,
+		var(--story-paper) 53%,
+		var(--story-cover-color, #78b6a8)
+	);
+	--sleeve-rest: translate3d(21%, -6%, -0.4rem) rotateZ(5deg);
 }
 
 .wrapped-album-sleeve[data-rank="3"] {
-	--sleeve-face: color-mix(in oklab, var(--story-paper) 61%, #d385a6);
-	--sleeve-rest: translate3d(44%, -15%, -3.55rem) rotateZ(18deg);
+	--sleeve-face: color-mix(
+		in oklab,
+		var(--story-paper) 43%,
+		var(--story-cover-color, #d385a6)
+	);
+	--sleeve-rest: translate3d(54%, -19%, -3.55rem) rotateZ(18deg);
 }
 
 .wrapped-album-sleeve::after {
@@ -518,289 +577,27 @@
 	visibility: hidden;
 }
 
-.wrapped-rarity-dial {
-	position: relative;
-	width: min(68%, 26rem, 48svh);
-	aspect-ratio: 1;
-	border: 1px dashed color-mix(in oklab, var(--story-mark) 55%, transparent);
-	border-radius: 50%;
-}
-
-.wrapped-rarity-dial::before,
-.wrapped-rarity-dial::after {
-	position: absolute;
-	inset: 7%;
-	border-radius: 50%;
-	content: "";
-}
-
-.wrapped-rarity-dial::before {
-	background: conic-gradient(
-		var(--story-mark) var(--level),
-		color-mix(in oklab, var(--story-mark) 18%, transparent) var(--level)
-	);
-	mask-image: radial-gradient(transparent 55%, black 55.4%);
-}
-
-.wrapped-rarity-dial::after {
-	inset: 31%;
-	border: 1px solid color-mix(in oklab, var(--story-mark) 45%, transparent);
-	background: repeating-radial-gradient(
-		transparent 0 8px,
-		color-mix(in oklab, var(--story-mark) 22%, transparent) 9px 10px
-	);
-}
-
-.wrapped-chart {
-	min-width: 0;
-	width: 100%;
-}
-
-.wrapped-hour-bars {
-	display: grid;
-	grid-template-columns: repeat(24, minmax(0, 1fr));
-	align-items: end;
-	gap: clamp(2px, 0.7vw, 10px);
-	height: clamp(6.6rem, 25svh, 15rem);
-	padding-block-end: 0.42rem;
-	border-block-end: 1px solid color-mix(in oklab, currentColor 45%, transparent);
-}
-
-.wrapped-hour-bars li {
-	display: flex;
-	align-items: end;
-	height: 100%;
-}
-
-.wrapped-hour-level {
-	width: 100%;
-	height: var(--level);
-	min-height: 2px;
-	border-radius: 2px 2px 0 0;
-	background: linear-gradient(
-		var(--story-mark),
-		color-mix(in oklab, var(--story-mark) 20%, transparent)
-	);
-	transform-origin: bottom;
-}
-
-.wrapped-hour-bars [data-peak="true"] .wrapped-hour-level {
-	background: var(--story-mark);
-	box-shadow: 0 0 1.4rem color-mix(in oklab, var(--story-mark) 48%, transparent);
-}
-
-.wrapped-hour-scale {
-	display: flex;
-	justify-content: space-between;
-	margin-block-start: 0.45rem;
-	font: 450 0.72rem var(--font-mono);
-	opacity: 0.83;
-}
-
-[data-chapter="genres"] .wrapped-stage-grid {
-	max-width: 67rem;
-	margin-inline: auto;
-}
-
-@media (min-width: 58rem) {
-	[data-chapter="genres"] .wrapped-stage-grid:has(.wrapped-genre-list) {
-		grid-template-areas: "copy visual";
-		grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
-	}
-}
-
-.wrapped-genre-list {
-	--genre-paper: color-mix(in oklab, var(--background) 32%, #fff8df);
-	--genre-accent: color-mix(in oklab, #245847 80%, var(--story-mark));
-	--genre-divider: color-mix(in oklab, var(--genre-accent) 24%, transparent);
-	min-width: 0;
-	border: 1px solid var(--genre-divider);
-	border-radius: 0.85rem;
-	background: var(--genre-paper);
-}
-
-.wrapped-genre-rows {
-	padding: 0.25rem;
-}
-
-.wrapped-genre-rows > :where(li + li) {
-	border-block-start: 1px solid var(--genre-divider);
-}
-
-.wrapped-genre-row {
-	display: grid;
-	grid-template-columns: minmax(0, 1fr) max-content 1.9rem;
-	align-items: center;
-	gap: clamp(0.42rem, 1.5vw, 0.9rem);
-	width: 100%;
-	min-height: 3.2rem;
-	padding: 0.42rem clamp(0.48rem, 1.45vw, 0.95rem);
-	border-radius: 0.55rem;
-	cursor: pointer;
-	text-align: start;
-}
-
-.wrapped-genre-row:disabled {
-	cursor: default;
-}
-
-.wrapped-genre-row:where(:not(:disabled):hover) {
-	background: color-mix(in oklab, var(--genre-accent) 8%, transparent);
-}
-
-.wrapped-genre-row[aria-current="true"] {
-	background: color-mix(in oklab, var(--genre-accent) 16%, transparent);
-}
-
-.wrapped-genre-row:focus-visible {
-	outline: 2px solid var(--genre-accent);
-	outline-offset: -2px;
-}
-
-.wrapped-genre-description,
-.wrapped-genre-stats {
-	display: grid;
-	min-width: 0;
-	gap: 0.12rem;
-	line-height: 1.13;
-}
-
-.wrapped-genre-name {
-	font: 750 clamp(1.05rem, 2.4vw, 1.45rem) / 1.06 var(--story-display);
-	overflow-wrap: anywhere;
-}
-
-.wrapped-genre-song {
-	overflow: hidden;
-	color: var(--genre-accent);
-	font-size: 0.75rem;
-	font-weight: 600;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.wrapped-genre-stats {
-	text-align: end;
-	font-variant-numeric: tabular-nums;
-}
-
-.wrapped-genre-share {
-	color: var(--genre-accent);
-	font-size: 0.875rem;
-	font-weight: 750;
-}
-
-.wrapped-genre-plays {
-	font-size: 0.7rem;
-	opacity: 0.76;
-}
-
-.wrapped-genre-action {
-	display: grid;
-	width: 1.9rem;
-	aspect-ratio: 1;
-	place-items: center;
-	border: 1px solid var(--genre-divider);
-	border-radius: 50%;
-	color: var(--genre-accent);
-}
-
-.wrapped-genre-action:empty {
-	visibility: hidden;
-}
-
-.wrapped-genre-action svg {
-	width: 0.83rem;
-	height: 0.83rem;
-}
-
-.wrapped-genre-row[aria-current="true"] .wrapped-genre-action {
-	background: var(--genre-accent);
-	color: var(--genre-paper);
-}
-
-.wrapped-genre-controls {
-	display: flex;
-	min-height: 2.95rem;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 0.3rem 0.85rem;
-	padding: 0.36rem clamp(0.75rem, 1.9vw, 1.2rem);
-	border-block-start: 1px solid var(--genre-divider);
-	font-size: 0.78rem;
-}
-
-.wrapped-genre-controls button {
-	margin-inline-start: auto;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-	.wrapped-genre-row {
-		transition: background-color 200ms ease-out;
+@media (max-width: 39rem) and (max-height: 45rem) {
+	:is([data-chapter="songs"], [data-chapter="albums"]) .wrapped-story-frame {
+		padding-block: 0.9rem;
 	}
 
-	.wrapped-genre-action {
-		transition:
-			background-color 200ms ease-out,
-			color 200ms ease-out;
+	:is([data-chapter="songs"], [data-chapter="albums"]) .wrapped-stage-grid {
+		gap: 0.7rem;
 	}
 
-	.wrapped-genre-song,
-	.wrapped-genre-row[aria-current="true"] .wrapped-genre-action svg {
-		animation: wrapped-genre-song-in 230ms cubic-bezier(0.2, 0.7, 0.25, 1) both;
+	[data-chapter="songs"] .wrapped-record-stage {
+		width: min(60%, 25svh);
 	}
 
-	@keyframes wrapped-genre-song-in {
-		from {
-			opacity: 0;
-			transform: translateY(0.24rem);
-		}
+	.wrapped-albums-stage {
+		width: min(100%, 34svh);
 	}
-}
 
-.wrapped-era-stops {
-	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(min(100%, 2.65rem), 1fr));
-	align-items: end;
-	gap: clamp(0.4rem, 2vw, 1.3rem);
-	padding: clamp(0.65rem, 2vw, 1.25rem);
-	border-block: 1px solid
-		color-mix(in oklab, var(--story-mark) 34%, transparent);
-}
-
-.wrapped-era-stops li {
-	position: relative;
-	display: grid;
-	grid-template-rows: auto minmax(0, 1fr) auto;
-	justify-items: center;
-	align-items: end;
-	gap: 0.4rem;
-	height: clamp(8rem, 27svh, 16rem);
-	min-width: 0;
-}
-
-.wrapped-era-count {
-	align-self: center;
-	font: 600 clamp(0.72rem, 1.5vw, 0.98rem) var(--font-mono);
-	overflow-wrap: anywhere;
-}
-
-.wrapped-era-level {
-	width: min(78%, 3.4rem);
-	height: var(--level);
-	min-height: 3px;
-	border-inline-start: 1px solid var(--story-mark);
-	background: repeating-linear-gradient(
-		0deg,
-		color-mix(in oklab, var(--story-mark) 25%, transparent) 0 2px,
-		transparent 2px 5px
-	);
-	transform-origin: bottom;
-}
-
-.wrapped-era-name {
-	font: 800 clamp(0.9rem, 2.4vw, 2rem) var(--story-display);
-	font-variant-numeric: tabular-nums;
+	:is([data-chapter="songs"], [data-chapter="albums"])
+		.wrapped-story-ranking-row {
+		padding-block: 0.3rem;
+	}
 }
 
 @media (min-width: 48rem) {
@@ -812,6 +609,11 @@
 	.wrapped-story-copy[data-long-title] .wrapped-story-headline {
 		font-size: clamp(2.7rem, min(6.7vw, 9.1svh), 6.7rem);
 	}
+	[data-chapter="albums"]
+		.wrapped-story-copy[data-long-title]
+		.wrapped-story-headline {
+		font-size: clamp(2.4rem, min(6vw, 8.5svh), 4.7rem);
+	}
 
 	.wrapped-story-copy {
 		grid-area: copy;
@@ -819,12 +621,7 @@
 	.wrapped-story-ranking {
 		grid-area: ranking;
 	}
-	:is(
-		.wrapped-chart,
-		.wrapped-record-stage,
-		.wrapped-albums-stage,
-		.wrapped-rarity-dial
-	) {
+	:is(.wrapped-record-stage, .wrapped-albums-stage) {
 		grid-area: visual;
 	}
 
@@ -836,6 +633,16 @@
 	:is([data-chapter="repeat"], [data-chapter="rarity"]) .wrapped-stage-grid {
 		grid-template-areas: "copy visual";
 		grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+	}
+
+	[data-rarity] .wrapped-stage-grid {
+		grid-template-areas: "copy visual";
+		grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+	}
+
+	[data-rarity] .wrapped-story-copy {
+		justify-items: start;
+		text-align: start;
 	}
 
 	[data-chapter="songs"] .wrapped-stage-grid {
@@ -861,24 +668,6 @@
 		grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
 	}
 
-	[data-chapter="habits"] .wrapped-stage-grid {
-		grid-template-areas: "copy" "visual";
-		row-gap: clamp(1rem, 4.6vh, 3.6rem);
-	}
-
-	[data-chapter="habits"] .wrapped-story-copy {
-		grid-template-columns: minmax(0, 1fr) minmax(0, 13rem);
-		align-items: end;
-	}
-
-	[data-chapter="habits"] .wrapped-story-copy > :not(dl) {
-		grid-column: 1;
-	}
-
-	[data-chapter="habits"] .wrapped-story-metrics {
-		grid-area: 2 / 2 / span 2;
-	}
-
 	[data-chapter="overview"] .wrapped-stage-grid {
 		grid-template-areas: "copy sleeve";
 		grid-template-columns: minmax(0, 1fr) minmax(0, 0.94fr);
@@ -894,14 +683,6 @@
 		width: min(100%, 30rem, 52svh);
 	}
 
-	[data-chapter="finale"] .wrapped-stage-grid {
-		grid-template-areas: "copy";
-	}
-
-	[data-chapter="eras"] .wrapped-stage-grid {
-		grid-template-areas: "copy" "visual";
-	}
-
 	.wrapped-record-stage {
 		width: min(87%, 31rem, 54svh);
 	}
@@ -909,16 +690,42 @@
 	[data-chapter="songs"] .wrapped-record-stage {
 		width: min(88%, 31rem, 54svh);
 	}
-
-	[data-chapter="finale"] .wrapped-record-stage {
-		inset: auto -3% -105% auto;
-		width: min(58%, 33rem, 60svh);
-	}
 }
 
 @media (prefers-reduced-motion: no-preference) {
+	.wrapped-album-sleeve {
+		animation: wrapped-sleeve-float 9s ease-in-out infinite alternate;
+	}
+
+	.wrapped-album-sleeve[data-rank="2"] {
+		animation-delay: -3s;
+		animation-duration: 11s;
+	}
+
+	.wrapped-album-sleeve[data-rank="3"] {
+		animation-delay: -6s;
+		animation-duration: 13s;
+	}
+
+	@keyframes wrapped-sleeve-float {
+		from {
+			transform: var(--sleeve-rest)
+				translate3d(clamp(-0.55rem, -1.2vw, -0.3rem), 0.35rem, -0.2rem)
+				rotateZ(-2deg);
+		}
+		to {
+			transform: var(--sleeve-rest)
+				translate3d(
+					clamp(0.34rem, 1.4vw, 0.68rem),
+					clamp(-1.05rem, -1.85vw, -0.72rem),
+					0.68rem
+				)
+				rotateZ(2deg);
+		}
+	}
+
 	.wrapped-type-track {
-		animation: wrapped-type-loop var(--type-duration, 20s) linear infinite;
+		animation: wrapped-type-loop var(--type-duration, 25s) linear infinite;
 	}
 
 	.wrapped-type-track[data-outline] {
@@ -927,7 +734,7 @@
 
 	.wrapped-chapter-screen:not([data-chapter="songs"]) .wrapped-record {
 		animation-name: wrapped-record-turn;
-		animation-duration: 20s;
+		animation-duration: 25s;
 		animation-timing-function: linear;
 		animation-iteration-count: infinite;
 	}

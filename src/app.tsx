@@ -74,6 +74,9 @@ const PlaylistDetails = lazy(() =>
 );
 const SettingsPage = lazy(loadSettings);
 const WrappedPage = lazy(loadWrapped);
+const WrappedPreviewPage = import.meta.env.DEV
+	? lazy(() => import("./pages/wrapped-preview"))
+	: null;
 
 function Layout() {
 	const account = useYouTubeSession();
@@ -259,6 +262,12 @@ function AppShell({
 											path="/settings"
 										/>
 										<Route element={<WrappedPage />} path={WRAPPED_PATH} />
+										{WrappedPreviewPage && (
+											<Route
+												element={<WrappedPreviewPage />}
+												path={`${WRAPPED_PATH}/preview`}
+											/>
+										)}
 									</Routes>
 								</div>
 							</Suspense>

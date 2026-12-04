@@ -1,12 +1,24 @@
 import { Disc3 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { useSettings } from "@/lib/stores/settings";
+import type { TitleMode } from "@/lib/utils/title";
 import { cn } from "@/lib/utils/utils";
+import {
+	wrappedArtistCredit,
+	wrappedArtistLabel,
+	wrappedListeningLabel,
+	wrappedRecapWithSoundtrackNames,
+	wrappedTrackLabel,
+} from "@/lib/wrapped/display";
+import type { SavedWrappedCue } from "@/lib/wrapped/highlights";
 import {
 	RARE_LISTENER_LIMIT,
 	type WrappedInsights,
 } from "@/lib/wrapped/insights";
 import type { WrappedRange } from "@/lib/wrapped/range";
+import { fillWrappedArtistProfiles } from "@/lib/wrapped/ranking-artwork";
+import { wrappedRarity } from "@/lib/wrapped/rarity";
 import type { RankedEntity, Track, WrappedRecap } from "@/lib/wrapped/recap";
 import { WRAPPED_SECTIONS, type WrappedSection } from "@/lib/wrapped/sections";
 import {
@@ -70,7 +82,18 @@ function Artwork({
 
 function Ranking<
 	T extends { id: string; label: string; count: number; cover?: string },
->({ rows, detail }: { rows: T[]; detail: (row: T) => ReactNode }) {
+>({
+	rows,
+	detail,
+	title = (row) => row.label,
+	statistic = (row) =>
+		`${whole.format(row.count)} ${row.count === 1 ? "play" : "plays"}`,
+}: {
+	rows: T[];
+	detail: (row: T) => ReactNode;
+	title?: (row: T) => string;
+	statistic?: (row: T) => string;
+}) {
 	const [limit, setLimit] = useState(10);
 	if (!rows.length)
 		return (
@@ -98,15 +121,12 @@ function Ranking<
 						)}
 						<div className="min-w-0 flex-1">
 							<p className="wrap-break-word text-sm font-semibold">
-								{row.label}
+								{title(row)}
 							</p>
 							<div className="text-xs text-muted-foreground">{detail(row)}</div>
 						</div>
-						<span className="shrink-0 text-right text-sm tabular-nums">
-							{whole.format(row.count)}{" "}
-							<span className="text-xs text-muted-foreground">
-								{row.count === 1 ? "play" : "plays"}
-							</span>
+						<span className="max-w-[40%] shrink-0 text-right text-sm tabular-nums">
+							{statistic(row)}
 						</span>
 					</li>
 				))}
@@ -158,37 +178,48 @@ function trackDates(track: Track, timeZone: string) {
 		: `First played ${first} · Last played ${last}`;
 }
 
-function creditDetails(row: RankedEntity) {
-	return `${row.credit ? `${row.credit} · ` : ""}${whole.format(row.tracks)} ${row.tracks === 1 ? "song" : "songs"}${row.favorite ? ` · Top track ${row.favorite}` : ""}`;
+function creditDetails(
+	row: RankedEntity,
+	tracks: Track[],
+	titleMode: TitleMode,
+) {
+	const favorite =
+		row.favoriteId && tracks.find(({ id }) => id === row.favoriteId);
+	const title = favorite && wrappedTrackLabel(favorite, titleMode);
+	const credit = row.credit && wrappedArtistCredit(row.credit, titleMode);
+	return `${credit ? `${credit} · ` : ""}${whole.format(row.tracks)} ${row.tracks === 1 ? "song" : "songs"}${title ? ` · Top track ${title}` : ""}`;
 }
 
 function Highlights({
 	section,
 	recap,
 	insights,
+	titleMode,
 }: {
 	section: WrappedSection;
 	recap: WrappedRecap;
 	insights: WrappedInsights;
+	titleMode: TitleMode;
 }): { title: string; subtitle: string; cover?: string } | undefined {
 	if (section === "songs" && recap.songs[0]) {
 		const song = recap.songs[0];
 		return {
-			title: song.label,
-			subtitle: `${song.credit ? `${song.credit} · ` : ""}${whole.format(song.count)} plays of your top song`,
+			title: wrappedTrackLabel(song, titleMode),
+			subtitle: `${song.credit ? `${wrappedArtistCredit(song.credit, titleMode)} · ` : ""}${whole.format(song.count)} plays of your top song`,
 			cover: song.cover,
 		};
 	}
 	if (section === "albums" && recap.albums[0])
 		return {
 			title: recap.albums[0].label,
-			subtitle: `${whole.format(recap.albums[0].count)} plays of your top album`,
+			subtitle: wrappedListeningLabel(recap.albums[0]),
 			cover: recap.albums[0].cover,
 		};
 	if (section === "artists" && recap.artists[0])
 		return {
-			title: recap.artists[0].label,
-			subtitle: `${whole.format(recap.artists[0].count)} plays of your top artist`,
+			title: wrappedArtistLabel(recap.artists[0], titleMode),
+			subtitle: wrappedListeningLabel(recap.artists[0]),
+			cover: recap.artists[0].cover,
 		};
 	if (section === "overview" && recap.total)
 		return {
@@ -200,11 +231,15 @@ function Highlights({
 			title: insights.genres.genres[0].label,
 			subtitle: "Your most listened genre",
 		};
-	if (section === "rarity" && insights.rarity?.share != null)
-		return {
-			title: percent(insights.rarity.rare, insights.rarity.covered),
-			subtitle: `Of eligible plays went to songs with fewer than ${whole.format(RARE_LISTENER_LIMIT)} listeners`,
-		};
+	if (section === "rarity" && insights.rarity) {
+		const { share, rare, covered } = insights.rarity;
+		const rating = wrappedRarity(share);
+		if (rating)
+			return {
+				title: rating.title,
+				subtitle: `${percent(rare, covered)} of eligible plays went to songs with fewer than ${whole.format(RARE_LISTENER_LIMIT)} listeners`,
+			};
+	}
 	if (section === "habits" && recap.streak)
 		return {
 			title: `${whole.format(recap.streak.length)} ${recap.streak.length === 1 ? "day" : "days"}`,
@@ -212,7 +247,7 @@ function Highlights({
 		};
 	if (section === "repeat" && recap.replay)
 		return {
-			title: recap.replay.track.label,
+			title: wrappedTrackLabel(recap.replay.track, titleMode),
 			subtitle: `Played ${whole.format(recap.replay.count)} times on ${formatDay(recap.replay.day)}`,
 			cover: recap.replay.track.cover,
 		};
@@ -288,11 +323,13 @@ function ReportSection({
 	recap,
 	insights,
 	timezone,
+	titleMode,
 }: {
 	section: WrappedSection;
 	recap: WrappedRecap;
 	insights: WrappedInsights;
 	timezone: string;
+	titleMode: TitleMode;
 }) {
 	const { total } = recap;
 	if (section === "overview")
@@ -318,19 +355,28 @@ function ReportSection({
 			<Ranking
 				detail={(row) => (
 					<>
-						{row.credit && `${row.credit} · `}
+						{row.credit && `${wrappedArtistCredit(row.credit, titleMode)} · `}
 						{percent(row.count, total)} of plays
 						<span className="block">{trackDates(row, timezone)}</span>
 					</>
 				)}
 				rows={recap.songs}
+				title={(track) => wrappedTrackLabel(track, titleMode)}
 			/>
 		);
 	if (section === "artists")
 		return (
 			<>
-				<Note>Each credited artist receives one play for a collaboration.</Note>
-				<Ranking detail={creditDetails} rows={recap.artists} />
+				<Note>
+					Each credited artist receives the full listening time for a
+					collaboration.
+				</Note>
+				<Ranking
+					detail={(row) => creditDetails(row, recap.songs, titleMode)}
+					rows={recap.artists}
+					statistic={wrappedListeningLabel}
+					title={(artist) => wrappedArtistLabel(artist, titleMode)}
+				/>
 			</>
 		);
 	if (section === "albums")
@@ -340,7 +386,11 @@ function ReportSection({
 					Album information covers {percent(recap.albumPlays, total)} of plays.
 					MusicBrainz groups known editions of the same album.
 				</Note>
-				<Ranking detail={creditDetails} rows={recap.albums} />
+				<Ranking
+					detail={(row) => creditDetails(row, recap.songs, titleMode)}
+					rows={recap.albums}
+					statistic={wrappedListeningLabel}
+				/>
 			</>
 		);
 	if (section === "habits") return <Habits recap={recap} />;
@@ -356,7 +406,7 @@ function ReportSection({
 						[
 							"Biggest single-day replay",
 							recap.replay
-								? `${recap.replay.track.label} (${whole.format(recap.replay.count)} plays on ${formatDay(recap.replay.day)})`
+								? `${wrappedTrackLabel(recap.replay.track, titleMode)} (${whole.format(recap.replay.count)} plays on ${formatDay(recap.replay.day)})`
 								: "No same-day repeats",
 						],
 					]}
@@ -372,9 +422,10 @@ function ReportSection({
 									<span className="block text-xs text-muted-foreground">
 										{formatPeriod(month)}
 									</span>
-									{track.label}
-									{track.credit && ` · ${track.credit}`} ({whole.format(count)}{" "}
-									plays)
+									{wrappedTrackLabel(track, titleMode)}
+									{track.credit &&
+										` · ${wrappedArtistCredit(track.credit, titleMode)}`}{" "}
+									({whole.format(count)} plays)
 								</li>
 							))}
 						</ul>
@@ -469,7 +520,8 @@ function ReportSection({
 						<Ranking
 							detail={(row) => (
 								<>
-									{row.credit && `${row.credit} · `}
+									{row.credit &&
+										`${wrappedArtistCredit(row.credit, titleMode)} · `}
 									{whole.format(row.listeners)} ListenBrainz{" "}
 									{row.listeners === 1 ? "listener" : "listeners"}
 								</>
@@ -478,6 +530,7 @@ function ReportSection({
 								...track,
 								listeners,
 							}))}
+							title={(track) => wrappedTrackLabel(track, titleMode)}
 						/>
 					</div>
 				)}
@@ -518,18 +571,42 @@ function ReportSection({
 }
 
 export function WrappedReport({
-	recap,
+	recap: savedRecap,
 	insights,
 	sections,
 	range,
+	soundtrack,
 	username,
 }: {
 	recap: WrappedRecap;
 	insights: WrappedInsights;
 	sections: WrappedSection[];
 	range: WrappedRange;
+	soundtrack: SavedWrappedCue[];
 	username: string;
 }) {
+	const [{ titleMode }] = useSettings();
+	const namedRecap = useMemo(
+		() => wrappedRecapWithSoundtrackNames(savedRecap, soundtrack),
+		[savedRecap, soundtrack],
+	);
+	const [prepared, setPrepared] = useState<{
+		source: WrappedRecap;
+		recap: WrappedRecap;
+	}>();
+	useEffect(() => {
+		if (!sections.includes("artists")) return;
+		const controller = new AbortController();
+		void fillWrappedArtistProfiles(namedRecap, controller.signal).then(
+			(recap) => {
+				if (!controller.signal.aborted)
+					setPrepared({ source: namedRecap, recap });
+			},
+			() => undefined,
+		);
+		return () => controller.abort();
+	}, [namedRecap, sections]);
+	const recap = prepared?.source === namedRecap ? prepared.recap : namedRecap;
 	const order: WrappedSection[] = [
 		"songs",
 		"artists",
@@ -543,7 +620,7 @@ export function WrappedReport({
 	];
 	const highlight = order
 		.filter((section) => sections.includes(section))
-		.map((section) => Highlights({ section, recap, insights }))
+		.map((section) => Highlights({ section, recap, insights, titleMode }))
 		.find(Boolean);
 	const selected = WRAPPED_SECTIONS.filter(({ id }) => sections.includes(id));
 	return (
@@ -620,6 +697,7 @@ export function WrappedReport({
 							recap={recap}
 							section={id}
 							timezone={range.timezone}
+							titleMode={titleMode}
 						/>
 					</section>
 				))

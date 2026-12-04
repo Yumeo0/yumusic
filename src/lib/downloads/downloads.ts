@@ -11,6 +11,7 @@ import {
 import { showToast } from "@/lib/stores/toast";
 import { bytesToBase64 } from "@/lib/utils/base64";
 import { applySongDescription } from "@/lib/utils/description";
+import { formatDuration } from "@/lib/utils/utils";
 import { getPlaybackStream } from "@/lib/youtube/playback-stream";
 import { loadPlaylistView } from "@/lib/youtube/playlist-data";
 import { rememberSongDescription } from "@/lib/youtube/song-description";
@@ -28,6 +29,7 @@ import { canonicalPlaylistId } from "../youtube/playlist-id";
 
 export interface DownloadEntry {
 	id: string;
+	videoId?: string | null;
 	title: string;
 	artist: string;
 	duration: string | null;
@@ -447,9 +449,12 @@ async function runDownload(
 			metadata: {
 				artist: enriched.artist,
 				description,
-				duration: enriched.duration ?? null,
+				duration: videoInfo.basic_info.duration
+					? formatDuration(videoInfo.basic_info.duration)
+					: (enriched.duration ?? null),
 				thumbnail: enriched.thumbnail || null,
 				title: enriched.title,
+				videoId: videoInfo.basic_info.id ?? result.videoId,
 			},
 			token,
 		});

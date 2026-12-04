@@ -9,6 +9,24 @@ export function channelProfileThumbnail(header: YTNodes.MusicVisualHeader) {
 	return hiResThumb(biggestThumb(header.foreground_thumbnail)?.url) || null;
 }
 
+export function musicArtistProfile(
+	header:
+		| YTNodes.MusicImmersiveHeader
+		| YTNodes.MusicVisualHeader
+		| YTNodes.MusicHeader
+		| undefined,
+) {
+	return {
+		name: header?.title?.text ?? undefined,
+		thumbnail:
+			header instanceof YTNodes.MusicImmersiveHeader
+				? biggestThumb(header.thumbnail?.contents)?.url
+				: header instanceof YTNodes.MusicVisualHeader
+					? (channelProfileThumbnail(header) ?? undefined)
+					: undefined,
+	};
+}
+
 /** Public profile mixes are cards, omitted from the SDK's artist.sections. */
 export function channelCardShelves(cards: Iterable<YTNodes.MusicCardShelf>) {
 	const shelves = [];
@@ -104,25 +122,39 @@ export function channelVideos(
 	return songs;
 }
 
-const artistAvatars = new LruCache<string, Promise<string | null>>(128);
+type ArtistChannelProfile = { name?: string; thumbnail?: string };
+const artistProfiles = new LruCache<
+	string,
+	Promise<ArtistChannelProfile | null>
+>(128);
 
 /** Loads the artist's channel avatar and shares the lookup across tracks. */
-export function getArtistAvatar(artistId: string): Promise<string | null> {
-	const cached = artistAvatars.get(artistId);
+export function getArtistChannelProfile(
+	artistId: string,
+): Promise<ArtistChannelProfile | null> {
+	const cached = artistProfiles.get(artistId);
 	if (cached) return cached;
 
 	const request = getYoutubeClient()
 		.then(async (client) => {
 			const channel = await client.getChannel(artistId);
-			const url = biggestThumb(channel.metadata.avatar)?.url;
-			return url?.startsWith("//") ? `https:${url}` : (url ?? null);
+			const { title, avatar, thumbnail } = channel.metadata;
+			const url = (biggestThumb(avatar) ?? biggestThumb(thumbnail))?.url;
+			return {
+				name: title || undefined,
+				thumbnail: url?.startsWith("//") ? `https:${url}` : url,
+			};
 		})
 		.catch(() => {
-			if (artistAvatars.get(artistId) === request) {
-				artistAvatars.delete(artistId);
+			if (artistProfiles.get(artistId) === request) {
+				artistProfiles.delete(artistId);
 			}
 			return null;
 		});
-	artistAvatars.set(artistId, request);
+	artistProfiles.set(artistId, request);
 	return request;
+}
+
+export async function getArtistAvatar(artistId: string) {
+	return (await getArtistChannelProfile(artistId))?.thumbnail ?? null;
 }

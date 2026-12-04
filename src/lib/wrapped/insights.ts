@@ -1,14 +1,22 @@
 import { listenBrainzRequest } from "../services/listenbrainz-api";
 import { LruCache } from "../utils/lru-cache";
+import { parseDuration } from "../utils/utils";
+import {
+	getTrackDurations,
+	TRACK_DURATION_BATCH_SIZE,
+} from "../youtube/search";
+import { isVideoId } from "../youtube/youtube.utils";
+import { wrappedTrackTitle } from "./display";
 import {
 	coverUrl,
 	mbid,
 	type WrappedListen,
 	type WrappedProgress,
 } from "./history";
-import { localDay } from "./range";
+import { localDay, type WrappedRange } from "./range";
 import {
 	type Count,
+	makeRecap,
 	mostPlayed,
 	type Track,
 	type WrappedRecap,
@@ -30,7 +38,7 @@ interface Tag {
 }
 
 interface Metadata {
-	recording?: { first_release_date?: string };
+	recording?: { first_release_date?: string; length?: number };
 	release?: { year?: number; release_group_mbid?: string };
 	tag?: { recording?: Tag[]; release_group?: Tag[]; artist?: Tag[] };
 }
@@ -39,7 +47,7 @@ interface Genre extends Count {
 	id: string;
 }
 
-type RankedGenre = Genre & { trackIds?: string[] };
+export type ReleaseYearCount = { year: number; count: number };
 
 interface AlbumDetails {
 	release_group?: { name?: string; caa_id?: number; caa_release_mbid?: string };
@@ -86,6 +94,107 @@ async function lookup<T>(
 		}
 	}
 	return { data, unavailable: false };
+}
+
+function lookupRecordings(
+	ids: Iterable<string>,
+	token: string,
+	cache: WrappedMetadata,
+	progress: WrappedProgress,
+	signal: AbortSignal,
+	needGenres = false,
+) {
+	return lookup(
+		ids,
+		needGenres ? cache.taggedRecordings : cache.recordings,
+		BATCH_SIZE,
+		async (batch) => {
+			const response = await listenBrainzRequest(
+				"/metadata/recording/",
+				token,
+				signal,
+				{ recording_mbids: batch, inc: needGenres ? "tag release" : "release" },
+			);
+			const data = (await response.json()) as Record<string, Metadata>;
+			if (needGenres)
+				for (const id of batch) cache.recordings.set(id, data[id] ?? null);
+			return data;
+		},
+		"Reading MusicBrainz metadata",
+		progress,
+		signal,
+	);
+}
+
+export async function fillListeningTime(
+	recap: WrappedRecap,
+	token: string,
+	cache: WrappedMetadata,
+	progress: WrappedProgress,
+	signal: AbortSignal,
+	history: {
+		listens: WrappedListen[];
+		range: WrappedRange;
+		sections: WrappedSection[];
+	},
+): Promise<WrappedRecap> {
+	const incomplete = recap.songs.filter(
+		({ count, timedListens }) => timedListens < count,
+	);
+	if (!incomplete.length) return recap;
+	const recordings = incomplete.flatMap(({ recording }) => {
+		const id = mbid(recording);
+		return id ? [id] : [];
+	});
+	const { data } = await lookupRecordings(
+		recordings,
+		token,
+		cache,
+		progress,
+		signal,
+	);
+	const lengthOf = (track: Track) => {
+		const id = mbid(track.recording);
+		const length = id && data.get(id)?.recording?.length;
+		return typeof length === "number" && Number.isFinite(length) && length > 0
+			? length / 1000
+			: 0;
+	};
+	const videoIds = [
+		...new Set(
+			incomplete.flatMap((track) =>
+				!lengthOf(track) && isVideoId(track.videoId) ? [track.videoId] : [],
+			),
+		),
+	];
+	const videoLengths = new Map<string, number>();
+	for (
+		let index = 0;
+		index < videoIds.length;
+		index += TRACK_DURATION_BATCH_SIZE
+	) {
+		const batch = videoIds.slice(index, index + TRACK_DURATION_BATCH_SIZE);
+		progress(
+			`Reading song lengths (${index + batch.length} of ${videoIds.length})…`,
+		);
+		try {
+			const lengths = await getTrackDurations(batch, signal);
+			for (const [id, length] of lengths)
+				videoLengths.set(id, parseDuration(length));
+		} catch {
+			signal.throwIfAborted();
+			break;
+		}
+	}
+	const durations = new Map<string, number>();
+	for (const track of incomplete) {
+		const length =
+			lengthOf(track) || (track.videoId && videoLengths.get(track.videoId));
+		if (length && length > 0) durations.set(track.id, length);
+	}
+	return durations.size
+		? makeRecap(history.listens, history.range, history.sections, durations)
+		: recap;
 }
 
 export async function fillAlbumTitles(
@@ -233,17 +342,18 @@ function buildGenres(
 				tracks.set(track.id, (tracks.get(track.id) ?? 0) + 1 / genres.length);
 		}
 	}
-	const genres: RankedGenre[] = ranked.map((genre) => {
+	const genres = ranked.map((genre) => {
 		const tracks = tracksByGenre.get(genre.id);
-		return tracks
-			? { ...genre, trackIds: rankTracks(tracks, GENRE_TRACK_LIMIT) }
-			: genre;
+		return {
+			...genre,
+			trackIds: tracks ? rankTracks(tracks, GENRE_TRACK_LIMIT) : [],
+		};
 	});
 	return {
 		classified,
 		unavailable,
 		genres,
-		trackIds: genres[0]?.trackIds?.slice(0, CUE_LIMIT) ?? [],
+		trackIds: genres[0]?.trackIds.slice(0, CUE_LIMIT) ?? [],
 		periods: Array.from(periods)
 			.filter(([, period]) => period.classified >= 5)
 			.sort(([a], [b]) => a.localeCompare(b))
@@ -265,15 +375,25 @@ function buildEras(
 	let oldest: { year: number; title: string } | undefined;
 	let newest: typeof oldest;
 	const decades = new Map<number, number>();
+	const years = new Map<number, number>();
 	for (const listen of listens) {
 		const year = releaseYear(
 			listen.recording ? metadata.get(listen.recording) : undefined,
 		);
 		if (!year) continue;
 		classified++;
+		years.set(year, (years.get(year) ?? 0) + 1);
 		const decade = Math.floor(year / 10) * 10;
 		decades.set(decade, (decades.get(decade) ?? 0) + 1);
-		const title = listen.title || listen.album || "Unknown recording";
+		const title =
+			(listen.title &&
+				wrappedTrackTitle({
+					label: listen.title,
+					credit: listen.credit,
+					titleFromYouTube: listen.titleFromYouTube ?? false,
+				})) ||
+			listen.album ||
+			"Unknown recording";
 		if (!oldest || year < oldest.year) oldest = { year, title };
 		if (!newest || year > newest.year) newest = { year, title };
 	}
@@ -287,6 +407,9 @@ function buildEras(
 		unavailable,
 		oldest,
 		newest,
+		years: Array.from(years, ([year, count]) => ({ year, count })).sort(
+			(a, b) => a.year - b.year,
+		),
 		decades: ranked,
 		trackIds: representativeTracks(listens, trackOf, ({ recording }) => {
 			const year = recording ? releaseYear(metadata.get(recording)) : undefined;
@@ -348,30 +471,7 @@ export async function makeInsights(
 	);
 	const recordings =
 		needGenres || needEras
-			? await lookup(
-					ids,
-					needGenres ? cache.taggedRecordings : cache.recordings,
-					BATCH_SIZE,
-					async (batch) => {
-						const response = await listenBrainzRequest(
-							"/metadata/recording/",
-							token,
-							signal,
-							{
-								recording_mbids: batch,
-								inc: needGenres ? "tag release" : "release",
-							},
-						);
-						const data = (await response.json()) as Record<string, Metadata>;
-						if (needGenres)
-							for (const id of batch)
-								cache.recordings.set(id, data[id] ?? null);
-						return data;
-					},
-					"Reading MusicBrainz metadata",
-					progress,
-					signal,
-				)
+			? await lookupRecordings(ids, token, cache, progress, signal, needGenres)
 			: { data: new Map<string, Metadata>(), unavailable: false };
 	let genres: ReturnType<typeof buildGenres> | undefined;
 	if (needGenres) {
@@ -525,78 +625,4 @@ export async function makeInsights(
 	return { genres, eras, rarity };
 }
 
-type GeneratedInsights = Awaited<ReturnType<typeof makeInsights>>;
-type SavedInsight<T extends { trackIds: string[] }> = Omit<T, "trackIds"> & {
-	trackIds?: string[];
-};
-export type WrappedInsights = {
-	genres?: SavedInsight<NonNullable<GeneratedInsights["genres"]>>;
-	eras?: SavedInsight<NonNullable<GeneratedInsights["eras"]>>;
-	rarity?: GeneratedInsights["rarity"];
-};
-
-/** Recover contributing tracks for older snapshots from their archived songs. */
-export async function legacyWrappedCues(
-	songs: Track[],
-	insights: WrappedInsights,
-	token: string,
-	signal: AbortSignal,
-) {
-	const genres = new Set(
-		insights.genres?.genres
-			.slice(0, GENRE_STOP_LIMIT)
-			.filter(({ trackIds }) => trackIds === undefined)
-			.map(({ id }) => id),
-	);
-	const era =
-		insights.eras?.trackIds === undefined
-			? Number.parseInt(insights.eras?.decades[0]?.label ?? "", 10)
-			: Number.NaN;
-	if (!genres.size && !Number.isFinite(era)) return {};
-	const recorded = songs
-		.filter(({ recording }) => mbid(recording))
-		.slice(0, BATCH_SIZE);
-	if (!recorded.length) return {};
-	const response = await listenBrainzRequest(
-		"/metadata/recording/",
-		token,
-		signal,
-		{
-			recording_mbids: recorded.map(({ recording }) => recording),
-			inc: genres.size ? "tag release" : "release",
-		},
-		false,
-	);
-	const data = (await response.json()) as Record<string, Metadata>;
-	const genreTracks = new Map<string, string[]>();
-	if (genres.size) {
-		for (const { id, recording } of recorded) {
-			const tag = recording ? data[recording]?.tag : undefined;
-			const tags = [tag?.recording, tag?.release_group, tag?.artist]
-				.map((rows) => uniqueGenres(rows))
-				.find((rows) => rows.length);
-			for (const genre of tags ?? []) {
-				if (!genres.has(genre.id)) continue;
-				const tracks = genreTracks.get(genre.id) ?? [];
-				if (tracks.length < GENRE_TRACK_LIMIT) tracks.push(id);
-				genreTracks.set(genre.id, tracks);
-			}
-		}
-	}
-	const matching = (test: (row: Metadata) => boolean) =>
-		recorded
-			.flatMap(({ id, recording }) => {
-				const row = recording ? data[recording] : undefined;
-				return row && test(row) ? [id] : [];
-			})
-			.slice(0, CUE_LIMIT);
-	return {
-		genreTracks,
-		eras: Number.isFinite(era)
-			? matching((row) => {
-					const year = releaseYear(row);
-					return year !== undefined && year >= era && year < era + 10;
-				})
-			: undefined,
-	};
-}
+export type WrappedInsights = Partial<Awaited<ReturnType<typeof makeInsights>>>;

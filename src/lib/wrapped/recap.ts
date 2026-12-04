@@ -3,16 +3,20 @@ import { addDays, localDay, parseLocalDay, type WrappedRange } from "./range";
 import type { WrappedSection } from "./sections";
 
 export type Count = { label: string; count: number };
+const HABITS_PREVIEW_LIMIT = 3;
 
 export interface Track {
 	id: string;
 	label: string;
 	credit: string;
 	trackName?: string;
+	alternateTitle?: string;
+	titleFromYouTube: boolean;
 	cover?: string;
 	recording?: string;
 	videoId?: string;
 	count: number;
+	timedListens: number;
 	first: number;
 	last: number;
 }
@@ -20,9 +24,11 @@ export interface Track {
 interface RankedCredit {
 	id: string;
 	label?: string;
+	alternateName?: string;
 	count: number;
 	credit?: string;
 	cover?: string;
+	listeningSeconds?: number;
 	trackCounts: Map<string, number>;
 }
 
@@ -68,10 +74,17 @@ export function mostPlayed<T extends Count>(a: T, b: T) {
 	return b.count - a.count || a.label.localeCompare(b.label);
 }
 
+export function mostListeningTime(a: RankedEntity, b: RankedEntity) {
+	return (
+		(b.listeningSeconds ?? -1) - (a.listeningSeconds ?? -1) || mostPlayed(a, b)
+	);
+}
+
 function recordPlay(
 	ranking: Map<string, RankedCredit>,
 	entry: Omit<RankedCredit, "count" | "trackCounts">,
 	trackId: string | undefined,
+	seconds: number | undefined,
 ) {
 	let row = ranking.get(entry.id);
 	if (!row) {
@@ -79,8 +92,11 @@ function recordPlay(
 		ranking.set(entry.id, row);
 	}
 	row.count++;
+	if (seconds !== undefined)
+		row.listeningSeconds = (row.listeningSeconds ?? 0) + seconds;
 	row.cover ??= entry.cover;
 	row.label ??= entry.label;
+	row.alternateName ??= entry.alternateName;
 	if (trackId) bump(row.trackCounts, trackId);
 }
 
@@ -175,8 +191,16 @@ export function makeRecap(
 	listens: WrappedListen[],
 	range: WrappedRange,
 	sections: WrappedSection[],
+	fallbackDurations?: ReadonlyMap<string, number>,
 ) {
 	const trackOf = wrappedTrackIds(listens);
+	const knownDurations = new Map<string, number>();
+	for (const listen of listens) {
+		const duration = listen.durationSeconds;
+		if (!duration || !Number.isFinite(duration) || duration <= 0) continue;
+		const id = trackOf(listen)?.id;
+		if (id && !knownDurations.has(id)) knownDurations.set(id, duration);
+	}
 	const artistAliases = new Map<string, string | null>();
 	const releaseGroups = new Map<string, string | null>();
 	const albumAliases = new Map<string, string | null>();
@@ -210,6 +234,8 @@ export function makeRecap(
 	const needHabits = sections.includes("habits");
 	const needRepeat = sections.includes("repeat");
 	let albumPlays = 0;
+	let listeningSeconds = 0;
+	let timedListens = 0;
 	for (const listen of listens) {
 		const date = new Date(listen.at * 1_000);
 		const day = localDay(date);
@@ -219,6 +245,20 @@ export function makeRecap(
 
 		const identity = trackOf(listen);
 		const trackId = identity?.id;
+		const duration =
+			listen.durationSeconds ??
+			(trackId
+				? (knownDurations.get(trackId) ?? fallbackDurations?.get(trackId))
+				: undefined);
+		const seconds = listen.playedSeconds ?? duration;
+		const measured =
+			seconds !== undefined && Number.isFinite(seconds) && seconds >= 0
+				? seconds
+				: undefined;
+		if (measured !== undefined) {
+			listeningSeconds += measured;
+			timedListens++;
+		}
 		if (trackId) {
 			let track = tracks.get(trackId);
 			if (!track) {
@@ -227,18 +267,27 @@ export function makeRecap(
 					label: listen.title,
 					credit: listen.credit,
 					trackName: listen.trackName || undefined,
+					titleFromYouTube: listen.titleFromYouTube ?? false,
 					recording: identity.recording,
 					count: 0,
+					timedListens: 0,
 					first: listen.at,
 					last: listen.at,
 				};
 				tracks.set(trackId, track);
 			}
-			if (listen.recording) track.label = listen.title;
+			if (
+				listen.recording &&
+				(track.titleFromYouTube || !listen.titleFromYouTube)
+			) {
+				track.label = listen.title;
+				track.titleFromYouTube = listen.titleFromYouTube ?? false;
+			}
 			track.trackName ??= listen.trackName || undefined;
 			track.cover ??= listen.cover;
 			track.videoId ??= listen.videoId;
 			track.count++;
+			if (measured !== undefined) track.timedListens++;
 			track.first = Math.min(track.first, listen.at);
 			track.last = Math.max(track.last, listen.at);
 			if (needHabits) bump(hourTracks[date.getHours()], trackId);
@@ -263,7 +312,12 @@ export function makeRecap(
 			const id = artist.mbid ?? artistAliases.get(alias) ?? `name:${alias}`;
 			if (credited.has(id)) continue;
 			credited.add(id);
-			recordPlay(artists, { id, label: artist.name }, trackId);
+			recordPlay(
+				artists,
+				{ id, label: artist.name, alternateName: artist.alternateName },
+				trackId,
+				measured,
+			);
 		}
 
 		if (listen.album || listen.group || listen.release) {
@@ -281,6 +335,7 @@ export function makeRecap(
 				albums,
 				{ id, label: listen.album, credit: listen.credit, cover: listen.cover },
 				trackId,
+				measured,
 			);
 			albumPlays++;
 		}
@@ -296,7 +351,7 @@ export function makeRecap(
 				favorite: favorite && tracks.get(favorite.key)?.label,
 				favoriteId: favorite?.key,
 			};
-		}).sort(mostPlayed);
+		}).sort(mostListeningTime);
 	}
 	const songs = Array.from(tracks.values()).sort(mostPlayed);
 	const activeDates = Array.from(days.keys()).sort();
@@ -321,8 +376,23 @@ export function makeRecap(
 			replay = { day, track, count: best.count };
 		}
 	}
+	const peakHourTracks = hourTracks[hours.indexOf(Math.max(...hours))];
+	const peakHourTrackIds = Array.from(peakHourTracks)
+		.sort(([a, aCount], [b, bCount]) => bCount - aCount || (a < b ? -1 : 1))
+		.slice(0, HABITS_PREVIEW_LIMIT)
+		.map(([id]) => id);
+	const habitsTrackIds = needHabits
+		? [
+				...new Set([
+					...peakHourTrackIds,
+					...songs.slice(0, HABITS_PREVIEW_LIMIT).map(({ id }) => id),
+				]),
+			].slice(0, HABITS_PREVIEW_LIMIT)
+		: [];
 	return {
 		total: listens.length,
+		listeningSeconds,
+		timedListens,
 		songs,
 		artists: rank(artists),
 		albums: rank(albums),
@@ -333,8 +403,7 @@ export function makeRecap(
 		activity: activity(days, range, activeDates[0]),
 		weekdays,
 		hours,
-		peakHourFavoriteId: peak(hourTracks[hours.indexOf(Math.max(...hours))])
-			?.key,
+		habitsTrackIds,
 		monthlyFavorites,
 		replay,
 		topTenPlays: songs

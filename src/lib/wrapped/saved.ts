@@ -1,3 +1,4 @@
+import { isSavedWrappedCue, type SavedWrappedCue } from "./highlights";
 import type { WrappedInsights } from "./insights";
 import type { WrappedRange } from "./range";
 import type { WrappedRecap } from "./recap";
@@ -9,6 +10,7 @@ export type WrappedSnapshot = {
 	sections: WrappedSection[];
 	recap: WrappedRecap;
 	insights: WrappedInsights;
+	soundtrack: SavedWrappedCue[];
 };
 
 export type WrappedSummary = {
@@ -38,16 +40,6 @@ export function wrappedYear({
 		: null;
 }
 
-export function hasYearlyWrapped(
-	entries: WrappedSummary[],
-	username: string,
-	year: number,
-): boolean {
-	return entries.some(
-		(entry) => entry.username === username && wrappedYear(entry) === year,
-	);
-}
-
 export async function yearlyWrappedId(username: string, year: number) {
 	// Devices use the same UUID so account sync can keep the first snapshot.
 	const name = new TextEncoder().encode(
@@ -68,12 +60,24 @@ export async function yearlyWrappedId(username: string, year: number) {
 	].join("-");
 }
 
+export async function isAutomaticWrapped(
+	summary: Pick<WrappedSummary, "id" | "username" | "from" | "through">,
+): Promise<boolean> {
+	if (summary.id[14] !== "8") return false;
+	const year = wrappedYear(summary);
+	return (
+		year !== null &&
+		summary.id.toLowerCase() === (await yearlyWrappedId(summary.username, year))
+	);
+}
+
 export function newSavedWrapped(
 	username: string,
 	range: WrappedRange,
 	sections: WrappedSection[],
 	recap: WrappedRecap,
 	insights: WrappedInsights,
+	soundtrack: SavedWrappedCue[] = [],
 ): SavedWrapped {
 	return {
 		summary: {
@@ -84,7 +88,14 @@ export function newSavedWrapped(
 			through: range.through,
 			total: recap.total,
 		},
-		snapshot: { version: 1, range, sections, recap, insights },
+		snapshot: {
+			version: 1,
+			range,
+			sections,
+			recap,
+			insights,
+			soundtrack,
+		},
 	};
 }
 
@@ -92,15 +103,21 @@ export function isWrappedId(id: string) {
 	return /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(id);
 }
 
+export function isCustomWrappedId(id: string) {
+	return id[14] === "4" && isWrappedId(id);
+}
+
 const object = (value: unknown): value is Record<string, unknown> =>
 	value !== null && typeof value === "object" && !Array.isArray(value);
 const finite = (value: unknown): value is number =>
 	typeof value === "number" && Number.isFinite(value);
+const trackIds = (value: unknown): boolean =>
+	Array.isArray(value) && value.every((id) => typeof id === "string");
 const day = (value: unknown): value is string =>
 	typeof value === "string" &&
 	/^\d{4}-\d{2}-\d{2}$/.test(value) &&
 	Number.isFinite(Date.parse(value));
-const rows = (value: unknown): boolean =>
+const rows = (value: unknown): value is Record<string, unknown>[] =>
 	Array.isArray(value) &&
 	value.every(
 		(row) => object(row) && typeof row.label === "string" && finite(row.count),
@@ -108,7 +125,7 @@ const rows = (value: unknown): boolean =>
 
 export function readWrappedSnapshot(value: unknown): WrappedSnapshot {
 	if (object(value) && value.version === 1) {
-		const { range, sections, recap, insights } = value;
+		const { range, sections, recap, insights, soundtrack } = value;
 		if (
 			object(range) &&
 			(range.from === null || day(range.from)) &&
@@ -123,10 +140,17 @@ export function readWrappedSnapshot(value: unknown): WrappedSnapshot {
 			) &&
 			object(recap) &&
 			finite(recap.total) &&
+			finite(recap.listeningSeconds) &&
+			finite(recap.timedListens) &&
 			finite(recap.activeDays) &&
 			finite(recap.albumPlays) &&
 			finite(recap.topTenPlays) &&
 			rows(recap.songs) &&
+			recap.songs.every(
+				(song) =>
+					finite(song.timedListens) &&
+					typeof song.titleFromYouTube === "boolean",
+			) &&
 			rows(recap.artists) &&
 			rows(recap.albums) &&
 			object(recap.activity) &&
@@ -136,16 +160,27 @@ export function readWrappedSnapshot(value: unknown): WrappedSnapshot {
 			recap.weekdays.every(finite) &&
 			Array.isArray(recap.hours) &&
 			recap.hours.every(finite) &&
+			trackIds(recap.habitsTrackIds) &&
 			Array.isArray(recap.monthlyFavorites) &&
+			Array.isArray(soundtrack) &&
+			soundtrack.every(isSavedWrappedCue) &&
 			object(insights) &&
 			(insights.genres === undefined ||
 				(object(insights.genres) &&
 					rows(insights.genres.genres) &&
+					insights.genres.genres.every((genre) => trackIds(genre.trackIds)) &&
+					trackIds(insights.genres.trackIds) &&
 					Array.isArray(insights.genres.periods))) &&
 			(insights.rarity === undefined ||
 				(object(insights.rarity) && Array.isArray(insights.rarity.gems))) &&
 			(insights.eras === undefined ||
-				(object(insights.eras) && rows(insights.eras.decades)))
+				(object(insights.eras) &&
+					rows(insights.eras.decades) &&
+					trackIds(insights.eras.trackIds) &&
+					Array.isArray(insights.eras.years) &&
+					insights.eras.years.every(
+						(item) => object(item) && finite(item.year) && finite(item.count),
+					)))
 		) {
 			try {
 				new Intl.DateTimeFormat(undefined, { timeZone: range.timezone });

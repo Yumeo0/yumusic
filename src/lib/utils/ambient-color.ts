@@ -1,4 +1,5 @@
 export const DEFAULT_AMBIENT_COLOR = "rgb(255, 19, 74)";
+export type ArtworkColor = readonly [number, number, number];
 
 interface ColorGroup {
 	weight: number;
@@ -32,12 +33,18 @@ function boostColor(r: number, g: number, b: number): string {
 	return `rgb(${nr}, ${ng}, ${nb})`;
 }
 
-/**
- * Group RGBA pixels into hue families, weighted by coverage, saturation and
- * opacity. Nearby shades reinforce each other; a tiny vivid detail cannot
- * win just by having the image's highest individual saturation.
- */
-export function dominantAccentColor(pixels: ArrayLike<number>): string {
+function colorHue(r: number, g: number, b: number, max: number, delta: number) {
+	const hue =
+		max === r
+			? (g - b) / delta
+			: max === g
+				? (b - r) / delta + 2
+				: (r - g) / delta + 4;
+	return ((hue + 6) % 6) * 60;
+}
+
+/** Group nearby hues, weighted by coverage, saturation and opacity. */
+function sampleArtwork(pixels: ArrayLike<number>) {
 	const groups: ColorGroup[] = Array.from({ length: 24 }, () => ({
 		weight: 0,
 		r: 0,
@@ -45,6 +52,7 @@ export function dominantAccentColor(pixels: ArrayLike<number>): string {
 		b: 0,
 	}));
 	const neutral: ColorGroup = { weight: 0, r: 0, g: 0, b: 0 };
+	let visible = false;
 	for (let i = 0; i + 3 < pixels.length; i += 4) {
 		const r = pixels[i];
 		const g = pixels[i + 1];
@@ -53,7 +61,9 @@ export function dominantAccentColor(pixels: ArrayLike<number>): string {
 		const max = Math.max(r, g, b);
 		const delta = max - Math.min(r, g, b);
 		// Ignore transparent pixels and near-black backgrounds/baked-in bars.
-		if (alpha === 0 || max < 32) continue;
+		if (alpha === 0) continue;
+		visible = true;
+		if (max < 32) continue;
 		const brightness = max / 255;
 		const neutralWeight = alpha * brightness;
 		neutral.weight += neutralWeight;
@@ -62,15 +72,7 @@ export function dominantAccentColor(pixels: ArrayLike<number>): string {
 		neutral.b += b * neutralWeight;
 		const saturation = delta / max;
 		if (saturation < 0.18) continue;
-		const hue =
-			(((max === r
-				? (g - b) / delta
-				: max === g
-					? (b - r) / delta + 2
-					: (r - g) / delta + 4) +
-				6) %
-				6) *
-			60;
+		const hue = colorHue(r, g, b, max, delta);
 		const index = Math.round(hue / 15) % groups.length;
 		const weight = alpha * saturation * (0.5 + brightness * 0.5);
 		const group = groups[index];
@@ -81,9 +83,7 @@ export function dominantAccentColor(pixels: ArrayLike<number>): string {
 	}
 
 	// Smooth neighboring families around the hue wheel, including the red seam.
-	let selected: ColorGroup = neutral;
-	let bestScore = 0;
-	for (let i = 0; i < groups.length; i++) {
+	const ranked = groups.map((_, i) => {
 		const combined: ColorGroup = { weight: 0, r: 0, g: 0, b: 0 };
 		for (const offset of [-1, 0, 1]) {
 			const group = groups[(i + offset + groups.length) % groups.length];
@@ -93,16 +93,55 @@ export function dominantAccentColor(pixels: ArrayLike<number>): string {
 			combined.g += group.g * factor;
 			combined.b += group.b * factor;
 		}
-		if (combined.weight > bestScore) {
-			bestScore = combined.weight;
-			selected = combined;
-		}
-	}
-	return selected.weight > 0
-		? boostColor(
-				selected.r / selected.weight,
-				selected.g / selected.weight,
-				selected.b / selected.weight,
-			)
+		return combined;
+	});
+	return { ranked, neutral, visible };
+}
+
+function averageColor({ r, g, b, weight }: ColorGroup): ArtworkColor {
+	return [r / weight, g / weight, b / weight];
+}
+
+export function dominantAccentColor(pixels: ArrayLike<number>): string {
+	const { ranked, neutral } = sampleArtwork(pixels);
+	const best = ranked.reduce((a, b) => (b.weight > a.weight ? b : a));
+	const selected = best.weight ? best : neutral;
+	return selected.weight
+		? boostColor(...averageColor(selected))
 		: DEFAULT_AMBIENT_COLOR;
+}
+
+export function distinctArtworkColors(colors: readonly ArtworkColor[]) {
+	const distinct: ArtworkColor[] = [];
+	const hues: (number | null)[] = [];
+	for (const color of colors) {
+		const max = Math.max(...color);
+		const delta = max - Math.min(...color);
+		const hue =
+			delta < max * 0.18 || !delta ? null : colorHue(...color, max, delta);
+		if (
+			hues.some((other) => {
+				if (other === null || hue === null) return other === hue;
+				const distance = Math.abs(other - hue);
+				return Math.min(distance, 360 - distance) < 45;
+			})
+		)
+			continue;
+		distinct.push(color);
+		hues.push(hue);
+	}
+	return distinct;
+}
+
+export function artworkAccentColors(pixels: ArrayLike<number>): ArtworkColor[] {
+	const { ranked, neutral, visible } = sampleArtwork(pixels);
+	ranked.sort((a, b) => b.weight - a.weight);
+	const score = ranked[0].weight;
+	if (score) {
+		return distinctArtworkColors(
+			ranked.filter(({ weight }) => weight >= score * 0.14).map(averageColor),
+		);
+	}
+	if (neutral.weight) return [averageColor(neutral)];
+	return visible ? [[0, 0, 0]] : [];
 }

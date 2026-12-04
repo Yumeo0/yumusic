@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import packageJson from "../../../package.json";
+import * as catalog from "../music/catalog";
 import { findRecording, submitListen } from "./listenbrainz";
 
 const store = new Map<string, string>();
@@ -52,6 +53,50 @@ afterEach(() => {
 });
 
 describe("findRecording artist resolution", () => {
+	test("scrobbling prefers the catalog IDs for the exact playing video", async () => {
+		const recording = "1415eedb-4249-44f4-8651-7f38cb46577f";
+		const artist = "c902f8a9-d4a7-4e31-b764-34b8edc108e4";
+		const lookup = spyOn(catalog, "getCatalogTrack").mockResolvedValue({
+			recording,
+			artist: { name: "Catalog artist", musicbrainzId: artist },
+		});
+		const previouslyMatched = "ceac13ed-3a5d-4c79-a138-2401b8c17b41";
+		store.set(
+			"yumusic:mbids",
+			JSON.stringify({
+				"catalog artist::catalog song::": { recording: previouslyMatched },
+			}),
+		);
+		stubMusicBrainz(() => {
+			throw new Error("An exact catalog hit should skip MusicBrainz search");
+		});
+		try {
+			expect(
+				await findRecording(
+					"Catalog song",
+					"Catalog artist",
+					180,
+					[],
+					"abcdefghijk",
+				),
+			).toEqual({ recording, artists: [artist] });
+			expect(lookup).toHaveBeenCalledWith("abcdefghijk");
+			lookup.mockResolvedValue(null);
+			expect(
+				await findRecording(
+					"Catalog song",
+					"Catalog artist",
+					180,
+					[],
+					"lmnopqrstuv",
+				),
+			).toEqual({ recording: previouslyMatched });
+			expect(requests).toEqual([]);
+		} finally {
+			lookup.mockRestore();
+		}
+	});
+
 	test("resolves an aliased artist before searching the recording", async () => {
 		stubMusicBrainz((url) => {
 			if (url.pathname.endsWith("/artist")) {

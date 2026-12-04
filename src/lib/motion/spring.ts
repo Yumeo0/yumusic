@@ -78,6 +78,7 @@ export function createSpring(
 	let target = initial;
 	let frame = 0;
 	let time = 0;
+	let response = 0.35;
 	let damping = 1;
 	let rest: (() => void) | undefined;
 	const stop = () => {
@@ -98,7 +99,7 @@ export function createSpring(
 			state,
 			target,
 			Math.max(0, (now - time) / 1000),
-			0.35,
+			response,
 			damping,
 		);
 		time = now;
@@ -130,11 +131,13 @@ export function createSpring(
 			destination: number,
 			options: {
 				velocity?: number;
+				response?: number;
 				momentum?: boolean;
 				onRest?: () => void;
 			} = {},
 		) {
 			target = destination;
+			response = options.response ?? 0.35;
 			if (options.velocity !== undefined) state.velocity = options.velocity;
 			damping =
 				options.momentum && Math.abs(state.velocity) > precision * 8 ? 0.8 : 1;

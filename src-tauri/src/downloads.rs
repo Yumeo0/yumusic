@@ -15,6 +15,8 @@ use tauri::{AppHandle, Manager, State};
 #[serde(rename_all = "camelCase")]
 pub struct DownloadEntry {
 	pub id: String,
+	#[serde(default)]
+	pub video_id: Option<String>,
 	pub title: String,
 	pub artist: String,
 	pub duration: Option<String>,
@@ -34,6 +36,8 @@ pub struct DownloadEntry {
 #[serde(rename_all = "camelCase")]
 pub struct DownloadMetadata {
 	title: String,
+	#[serde(default)]
+	video_id: Option<String>,
 	artist: String,
 	duration: Option<String>,
 	thumbnail: Option<String>,
@@ -308,6 +312,7 @@ fn commit_download(
 		.len();
 	let entry = DownloadEntry {
 		id: pending.id.clone(),
+		video_id: metadata.video_id,
 		title: metadata.title,
 		artist: metadata.artist,
 		duration: metadata.duration,
@@ -486,6 +491,7 @@ mod tests {
 
 	fn entry(id: &str) -> DownloadEntry {
 		DownloadEntry {
+			video_id: None,
 			id: id.to_owned(),
 			title: "Song".to_owned(),
 			artist: "Artist".to_owned(),
@@ -558,6 +564,7 @@ mod tests {
 			temp,
 		};
 		let metadata = DownloadMetadata {
+			video_id: Some("CaTiiF16iEs".into()),
 			title: "Updated title".into(),
 			artist: "Artist".into(),
 			duration: None,

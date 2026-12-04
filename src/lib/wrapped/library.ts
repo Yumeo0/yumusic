@@ -1,17 +1,17 @@
 import { notifySyncChange } from "../sync/events";
-import {
-	hasYearlyWrapped,
-	type SavedWrapped,
-	type WrappedSnapshot,
-	type WrappedSummary,
-} from "./saved";
+import type { SavedWrapped, WrappedSnapshot, WrappedSummary } from "./saved";
 
 const GUEST = "device";
 const SUMMARIES = "summaries";
 const REPORTS = "reports";
 export const WRAPPED_LIBRARY_CHANGED = "yumusic:wrapped-library-changed";
 
-type Entry = WrappedSummary & { scope: string; pending: boolean };
+type Entry = WrappedSummary & {
+	scope: string;
+	pending: boolean;
+	deleted?: false;
+};
+type StoredEntry = Entry | { scope: string; id: string; deleted: true };
 
 function changed() {
 	window.dispatchEvent(new Event(WRAPPED_LIBRARY_CHANGED));
@@ -64,13 +64,15 @@ async function library<T>(
 
 export function listSavedWraps(owner: string | null): Promise<Entry[]> {
 	return library("readonly", async (summaries) => {
-		const entries: Entry[] = await request(
+		const entries: StoredEntry[] = await request(
 			summaries.index("scope").getAll(owner ?? GUEST),
 		);
-		return entries.sort(
-			(a, b) =>
-				b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id),
-		);
+		return entries
+			.filter((entry): entry is Entry => !entry.deleted)
+			.sort(
+				(a, b) =>
+					b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id),
+			);
 	});
 }
 
@@ -81,13 +83,15 @@ export function readSavedWrapped(
 	return library("readonly", async (summaries, reports) => {
 		const key = [owner ?? GUEST, id];
 		const [summary, snapshot]: [
-			Entry | undefined,
+			StoredEntry | undefined,
 			WrappedSnapshot | undefined,
 		] = await Promise.all([
 			request(summaries.get(key)),
 			request(reports.get(key)),
 		]);
-		return summary && snapshot ? { summary, snapshot } : null;
+		return summary && !summary.deleted && snapshot
+			? { summary, snapshot }
+			: null;
 	});
 }
 
@@ -95,23 +99,30 @@ async function writeReport(
 	owner: string | null,
 	report: SavedWrapped,
 	pending: boolean,
-	yearly?: { year: number; signal: AbortSignal },
+	yearlySignal?: AbortSignal,
 ) {
 	const scope = owner ?? GUEST;
 	const saved = await library("readwrite", async (summaries, reports) => {
-		if (yearly) {
-			const entries: Entry[] = await request(
-				summaries.index("scope").getAll(scope),
-			);
-			yearly.signal.throwIfAborted();
-			if (hasYearlyWrapped(entries, report.summary.username, yearly.year))
-				return false;
-		}
+		const key = [scope, report.summary.id];
+		const existing: StoredEntry | undefined = await request(summaries.get(key));
+		yearlySignal?.throwIfAborted();
+		if (existing?.deleted || (yearlySignal && existing)) return false;
+		if (
+			!pending &&
+			existing &&
+			!existing.pending &&
+			existing.createdAt > report.summary.createdAt
+		)
+			return false;
 		await Promise.all([
 			request(
-				summaries.put({ ...report.summary, scope, pending } satisfies Entry),
+				summaries.put({
+					...report.summary,
+					scope,
+					pending,
+				} satisfies Entry),
 			),
-			request(reports.put(report.snapshot, [scope, report.summary.id])),
+			request(reports.put(report.snapshot, key)),
 		]);
 		return true;
 	});
@@ -122,14 +133,42 @@ async function writeReport(
 export async function saveWrapped(
 	owner: string | null,
 	report: SavedWrapped,
-	yearly?: { year: number; signal: AbortSignal },
+	yearlySignal?: AbortSignal,
 ) {
-	if (await writeReport(owner, report, owner !== null, yearly))
+	if (await writeReport(owner, report, owner !== null, yearlySignal))
 		notifySyncChange();
 }
 
 export function cacheCloudWrapped(owner: string, report: SavedWrapped) {
 	return writeReport(owner, report, false);
+}
+
+function removeReport(
+	summaries: IDBObjectStore,
+	reports: IDBObjectStore,
+	owner: string | null,
+	id: string,
+) {
+	const key = [owner ?? GUEST, id];
+	return Promise.all([
+		request(reports.delete(key)),
+		owner
+			? request(
+					summaries.put({
+						scope: owner,
+						id,
+						deleted: true,
+					} satisfies StoredEntry),
+				)
+			: request(summaries.delete(key)),
+	]);
+}
+
+export async function removeSavedWrapped(owner: string | null, id: string) {
+	await library("readwrite", (summaries, reports) =>
+		removeReport(summaries, reports, owner, id),
+	);
+	changed();
 }
 
 /** Move device-only reports once, so subsequent accounts never inherit them. */
@@ -170,8 +209,10 @@ export async function adoptDeviceWraps(owner: string, signal: AbortSignal) {
 
 export async function markWrappedUploaded(owner: string, id: string) {
 	await library("readwrite", async (summaries) => {
-		const entry: Entry | undefined = await request(summaries.get([owner, id]));
-		if (entry?.pending)
+		const entry: StoredEntry | undefined = await request(
+			summaries.get([owner, id]),
+		);
+		if (entry && !entry.deleted && entry.pending)
 			await request(summaries.put({ ...entry, pending: false }));
 	});
 	changed();
@@ -180,25 +221,33 @@ export async function markWrappedUploaded(owner: string, id: string) {
 export async function cacheWrappedSummaries(
 	owner: string,
 	remote: WrappedSummary[],
+	deletedIds: string[] = [],
 ) {
-	const added = await library("readwrite", async (summaries) => {
-		const entries: Entry[] = await request(
+	const count = await library("readwrite", async (summaries, reports) => {
+		const entries: StoredEntry[] = await request(
 			summaries.index("scope").getAll(owner),
 		);
-		const existing = new Set(entries.map(({ id }) => id));
-		const missing = remote.filter(({ id }) => !existing.has(id));
-		await Promise.all(
-			missing.map((entry) =>
-				request(
-					summaries.put({
-						...entry,
-						scope: owner,
-						pending: false,
-					} satisfies Entry),
-				),
+		const existing = new Map(entries.map((entry) => [entry.id, entry]));
+		const updated = remote.filter((summary) => {
+			const cached = existing.get(summary.id);
+			return (
+				!cached ||
+				(!cached.deleted &&
+					!cached.pending &&
+					cached.createdAt < summary.createdAt)
+			);
+		});
+		const removed = deletedIds.filter((id) => !existing.get(id)?.deleted);
+		await Promise.all([
+			...updated.map((entry) =>
+				Promise.all([
+					request(summaries.put({ ...entry, scope: owner, pending: false })),
+					request(reports.delete([owner, entry.id])),
+				]),
 			),
-		);
-		return missing.length;
+			...removed.map((id) => removeReport(summaries, reports, owner, id)),
+		]);
+		return updated.length + removed.length;
 	});
-	if (added) changed();
+	if (count) changed();
 }

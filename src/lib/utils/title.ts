@@ -127,6 +127,14 @@ export function formatArtistName(name: string): string {
 	return out;
 }
 
+/** Use an explicitly supplied Latin artist name when it is available. */
+export function translatedArtistName(name: string): string {
+	const channel = name.trim().match(CHANNEL_NAME);
+	if (channel && isLatinName(channel[1]) && NON_LATIN.test(channel[2]))
+		return formatArtistName(channel[1]);
+	return formatArtistName(splitDualTitle(name)?.translation ?? name);
+}
+
 /** Case-insensitive comparison key for artist credits. */
 function artistKey(name: string): string {
 	return name.trim().toLowerCase();

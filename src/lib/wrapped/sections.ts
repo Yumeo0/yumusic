@@ -21,7 +21,7 @@ export const WRAPPED_SECTIONS = [
 	},
 	{
 		id: "genres",
-		title: "Top genres",
+		title: "Top Genre Radio",
 		description: "Your genre mix and how it changed",
 	},
 	{

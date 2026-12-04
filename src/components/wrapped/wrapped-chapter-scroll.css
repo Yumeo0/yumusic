@@ -13,12 +13,20 @@
 	padding-block-end: var(--safe-area-bottom);
 }
 
-[data-chapter="overview"] .wrapped-chapter-backdrop::after {
-	position: absolute;
-	inset-block-start: 0;
-	inset-inline: 0;
-	block-size: max(0px, var(--chapter-wipe, 0px));
+.wrapped-chapter-screen[data-chapter="opening"] {
+	z-index: 1;
+	overflow: visible;
+}
+
+[data-chapter="opening"] .wrapped-chapter-backdrop {
+	/* Keep the gradient's geometry fixed as the angled edge recedes. */
+	--opening-edge: calc(100% - var(--opening-wipe-depth, 0px));
+	inset-block-end: calc(-1 * var(--opening-wipe-depth, 0px));
 	background: var(--story-night);
-	clip-path: polygon(0 0, 100% 0, 100% 92%, 0 36%);
-	content: "";
+	clip-path: polygon(
+		0 0,
+		100% 0,
+		100% calc(var(--opening-edge) + var(--opening-wipe, 0px) * 0.92),
+		0 calc(var(--opening-edge) + var(--opening-wipe, 0px) * 0.36)
+	);
 }

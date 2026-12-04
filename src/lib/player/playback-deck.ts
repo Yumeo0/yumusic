@@ -8,10 +8,11 @@ const PREVIEW_START_BUFFER_SECONDS = 3;
 export type PlaybackMedia = HTMLVideoElement | NativeAudioElement;
 
 export type DeckSource =
-	| { kind: "file"; path: string; duration: number }
+	| { kind: "file"; path: string; duration: number; videoId?: string }
 	| {
 			kind: "stream";
 			duration: number;
+			videoId?: string;
 			open: (
 				signal: AbortSignal,
 			) => Promise<(offsetMs: number) => AudioStreamSession>;
@@ -20,6 +21,7 @@ export type DeckSource =
 interface MountOptions {
 	autoPlay: boolean;
 	preview?: boolean;
+	previewStart?: number;
 	previewEnd?: number;
 	volume: () => number;
 	onPlaybackError?: (error: unknown) => void;
@@ -125,6 +127,12 @@ export class PlaybackDeck {
 					? PREVIEW_START_BUFFER_SECONDS
 					: 0,
 			);
+			const start = options.previewStart;
+			if (start && start < (media.duration || Infinity)) {
+				if (native) await media.seek(start);
+				else media.currentTime = start;
+				await waitForPlayable(media, readiness, 0, start);
+			}
 			if (options.autoPlay && !native) {
 				media.volume = options.volume();
 				await this.play();
@@ -150,9 +158,13 @@ function waitForPlayable(
 	media: PlaybackMedia,
 	signal: AbortSignal,
 	minimumBuffer: number,
+	position?: number,
 ) {
 	return new Promise<void>((resolve, reject) => {
-		const events = ["loadeddata", "canplay"];
+		const events =
+			position === undefined
+				? ["loadeddata", "canplay"]
+				: ["loadeddata", "canplay", "seeked", "timeupdate"];
 		const poll =
 			minimumBuffer > 0 ? setInterval(() => check(), 100) : undefined;
 		const finish = (error?: unknown) => {
@@ -165,7 +177,11 @@ function waitForPlayable(
 		const check = () => {
 			if (signal.aborted) finish(signal.reason);
 			else if (media.error) finish(mediaError(media));
-			else if (media.readyState >= 2) {
+			else if (
+				media.readyState >= 2 &&
+				(position === undefined ||
+					(!media.seeking && Math.abs(media.currentTime - position) < 1))
+			) {
 				if (!minimumBuffer) return finish();
 				const ranges = media.buffered;
 				const target = Math.min(minimumBuffer, media.duration || Infinity);

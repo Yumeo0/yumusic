@@ -1,0 +1,488 @@
+[data-palette="rarity"][data-rarity="sunrise"] {
+	--story-night-base: #351e33;
+	--story-accent: #ffd0a1;
+	--rarity-sky-light: #ee8b7b;
+	--rarity-sky-height: 84%;
+}
+
+[data-palette="rarity"][data-rarity="conjunction"] {
+	--story-night-base: #102b38;
+	--story-accent: #a4edf0;
+	--rarity-sky-light: #68c4d6;
+}
+
+[data-palette="rarity"][data-rarity="meteors"] {
+	--story-night-base: #21183f;
+	--story-accent: #ddc4ff;
+	--rarity-sky-light: #ab82fb;
+}
+
+[data-palette="rarity"][data-rarity="eclipse"] {
+	--story-night-base: #171126;
+	--story-accent: #f9d5bd;
+	--rarity-sky-light: #bf91df;
+}
+
+.wrapped-rarity-sky {
+	position: absolute;
+	inset: 0;
+	color: var(--story-accent);
+}
+
+.wrapped-rarity-sky::before {
+	position: absolute;
+	inset: -9%;
+	background:
+		radial-gradient(
+			ellipse at 75% var(--rarity-sky-height, 68%),
+			color-mix(in oklab, var(--rarity-sky-light) 27%, transparent),
+			transparent 56%
+		),
+		radial-gradient(
+			ellipse at 12% 18%,
+			color-mix(in oklab, var(--rarity-sky-light) 15%, transparent),
+			transparent 51%
+		);
+	content: "";
+}
+
+.wrapped-rarity-sky-traces {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	opacity: 0.13;
+}
+
+.wrapped-rarity-sky-star {
+	position: absolute;
+	width: var(--sky-star-size);
+	aspect-ratio: 1;
+	border-radius: 50%;
+	background: currentColor;
+	opacity: var(--sky-star-opacity);
+}
+
+.wrapped-rarity-scene {
+	display: block;
+	grid-area: visual;
+	justify-self: center;
+	width: min(100%, 44rem, 72svh);
+	height: auto;
+	color: var(--story-accent);
+}
+
+.wrapped-rarity-event {
+	color: var(--story-accent);
+	font-size: clamp(1.03rem, 2.4vw, 1.32rem);
+	font-weight: 650;
+	line-height: 1.25;
+}
+
+.wrapped-rarity-meteor {
+	transform: scale(var(--meteor-scale));
+	transform-origin: 0 0;
+}
+
+.wrapped-rarity-meteor-burnout {
+	visibility: hidden;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	[data-chapter="rarity"] {
+		/* Preserve the current frame while another chapter is selected. */
+		--rarity-play-state: paused;
+	}
+
+	[data-chapter="rarity"]:not([inert]) {
+		--rarity-play-state: running;
+	}
+
+	.wrapped-rarity-scene {
+		--eclipse-delay: 150ms;
+		--eclipse-approach: 3.8s;
+		--eclipse-totality: calc(var(--eclipse-delay) + var(--eclipse-approach));
+	}
+
+	.wrapped-rarity-sky::before {
+		animation: wrapped-rarity-sky-drift 17s ease-in-out infinite
+			var(--rarity-play-state);
+	}
+
+	.wrapped-rarity-sky-star[data-glitter] {
+		animation: wrapped-rarity-sky-glitter 8.2s var(--sky-star-delay) ease-in-out
+			infinite var(--rarity-play-state);
+	}
+
+	.wrapped-rarity-sunrise {
+		animation: wrapped-sunrise 2.75s 120ms cubic-bezier(0.22, 0.65, 0.28, 1)
+			both var(--rarity-play-state);
+	}
+
+	.wrapped-rarity-sun-glow {
+		transform-box: fill-box;
+		transform-origin: center;
+		animation: wrapped-sun-glow 7.4s ease-in-out infinite
+			var(--rarity-play-state);
+	}
+
+	.wrapped-rarity-sun-halo {
+		transform-box: fill-box;
+		transform-origin: center;
+		animation: wrapped-sun-halo 5.8s ease-in-out infinite
+			var(--rarity-play-state);
+	}
+
+	.wrapped-rarity-reflection {
+		transform-box: fill-box;
+		transform-origin: center top;
+		animation: wrapped-sunrise-ripple 7.5s ease-in-out infinite
+			var(--rarity-play-state);
+	}
+
+	.wrapped-rarity-reflection-glints > path {
+		transform-box: fill-box;
+		transform-origin: center;
+		animation: wrapped-reflection-glimmer 4.8s ease-in-out infinite
+			var(--rarity-play-state);
+	}
+
+	.wrapped-rarity-reflection-glints > :nth-child(2) {
+		animation-delay: -1.2s;
+	}
+
+	.wrapped-rarity-reflection-glints > :nth-child(3) {
+		animation-delay: -2.4s;
+	}
+
+	.wrapped-rarity-reflection-glints > :nth-child(4) {
+		animation-delay: -3.6s;
+	}
+
+	.wrapped-rarity-orbit-glint {
+		animation: wrapped-orbit-glint 9.2s linear infinite var(--rarity-play-state);
+	}
+
+	.wrapped-rarity-planet-bands {
+		animation: wrapped-planet-bands 9.6s ease-in-out infinite
+			var(--rarity-play-state);
+	}
+
+	:is(.wrapped-rarity-planet-near, .wrapped-rarity-planet-far) {
+		animation:
+			wrapped-planet-align 2.55s var(--planet-delay, 0ms)
+			cubic-bezier(0.25, 0.65, 0.23, 1) both var(--rarity-play-state),
+			wrapped-planet-drift var(--planet-cycle)
+			calc(2.55s + var(--planet-delay, 0ms)) ease-in-out infinite
+			var(--rarity-play-state);
+	}
+
+	.wrapped-rarity-planet-near {
+		--planet-start: translate(22px, 85px);
+		--planet-drift: translate(21px, -17px);
+		--planet-cycle: 8.4s;
+	}
+
+	.wrapped-rarity-planet-far {
+		--planet-start: translate(-31px, -67px);
+		--planet-delay: 180ms;
+		--planet-drift: translate(-19px, 16px);
+		--planet-cycle: 10.1s;
+	}
+
+	.wrapped-rarity-meteor {
+		--meteor-timing: 4.6s var(--meteor-delay) linear infinite
+			var(--rarity-play-state);
+		animation: wrapped-meteor var(--meteor-timing);
+		animation-timing-function: cubic-bezier(0.333, 0.227, 0.667, 0.455);
+	}
+
+	:is(
+		.wrapped-rarity-meteor-tail,
+		.wrapped-rarity-meteor-core,
+		.wrapped-rarity-meteor-flare,
+		.wrapped-rarity-meteor-spark
+	) {
+		transform-origin: 0 0;
+	}
+
+	.wrapped-rarity-meteor-tail {
+		animation: wrapped-meteor-tail var(--meteor-timing);
+	}
+
+	.wrapped-rarity-meteor-core {
+		animation: wrapped-meteor-core var(--meteor-timing);
+	}
+
+	.wrapped-rarity-meteor-burnout {
+		visibility: visible;
+	}
+
+	.wrapped-rarity-meteor-flare {
+		animation: wrapped-meteor-flare var(--meteor-timing);
+	}
+
+	.wrapped-rarity-meteor-spark {
+		animation: wrapped-meteor-spark var(--meteor-timing);
+	}
+
+	.wrapped-rarity-moon {
+		transform-box: view-box;
+		transform-origin: 354px 290px;
+		animation: wrapped-eclipse var(--eclipse-approach) var(--eclipse-delay)
+			cubic-bezier(0.55, 0.02, 0.32, 1) both var(--rarity-play-state);
+	}
+
+	:is(.wrapped-rarity-corona, .wrapped-rarity-eclipse-orbit) {
+		transform-box: view-box;
+		transform-origin: 280px 207px;
+	}
+
+	.wrapped-rarity-eclipse-orbit {
+		animation: wrapped-eclipse-orbit 9s ease-in-out infinite
+			var(--rarity-play-state);
+	}
+
+	.wrapped-rarity-stars > * {
+		animation: wrapped-rarity-star-glitter 7.8s ease-in-out infinite
+			var(--rarity-play-state);
+	}
+
+	.wrapped-rarity-stars > :nth-child(3n + 1) {
+		animation-delay: -2.6s;
+	}
+
+	.wrapped-rarity-stars > :nth-child(3n + 2) {
+		animation-delay: -5.2s;
+	}
+
+	.wrapped-rarity-stars > path {
+		--rarity-star-peak: 0.96;
+	}
+
+	.wrapped-rarity-corona {
+		animation:
+			wrapped-corona var(--eclipse-approach) var(--eclipse-delay) ease-in-out
+			both var(--rarity-play-state),
+			wrapped-corona-breathe 7.6s var(--eclipse-totality) ease-in-out infinite
+			var(--rarity-play-state);
+	}
+
+	.wrapped-rarity-eclipse-star {
+		transform-box: fill-box;
+		transform-origin: center;
+		animation: wrapped-eclipse-star 1.2s calc(var(--eclipse-totality) - 820ms)
+			ease-out both var(--rarity-play-state);
+	}
+
+	@keyframes wrapped-rarity-sky-drift {
+		50% {
+			opacity: 0.7;
+			transform: translate(-3%, 2%) scale(1.055);
+		}
+	}
+
+	@keyframes wrapped-rarity-sky-glitter {
+		42% {
+			opacity: calc(var(--sky-star-opacity) + 0.28);
+			transform: scale(1.3);
+		}
+	}
+
+	@keyframes wrapped-sunrise {
+		from {
+			transform: translateY(122px);
+		}
+	}
+
+	@keyframes wrapped-sun-glow {
+		50% {
+			opacity: 0.73;
+			transform: scale(1.12, 1.15);
+		}
+	}
+
+	@keyframes wrapped-sun-halo {
+		50% {
+			opacity: 0.47;
+			transform: scale(1.14);
+		}
+	}
+
+	@keyframes wrapped-sunrise-ripple {
+		50% {
+			opacity: 0.72;
+			transform: scale(0.93, 1.07);
+		}
+	}
+
+	@keyframes wrapped-reflection-glimmer {
+		0%,
+		100% {
+			opacity: 0.58;
+			transform: scaleX(0.8);
+		}
+		48% {
+			opacity: 1;
+			transform: scaleX(1.22);
+		}
+	}
+
+	@keyframes wrapped-orbit-glint {
+		to {
+			stroke-dashoffset: -100px;
+		}
+	}
+
+	@keyframes wrapped-planet-bands {
+		50% {
+			transform: translate(-22px, 5px);
+		}
+	}
+
+	@keyframes wrapped-planet-align {
+		from {
+			transform: var(--planet-start);
+		}
+	}
+
+	@keyframes wrapped-planet-drift {
+		50% {
+			transform: var(--planet-drift);
+		}
+	}
+
+	@keyframes wrapped-meteor {
+		/* A distant pivot keeps the arc shallow and the tail aligned in flight. */
+		from {
+			transform: translate(-23px, 1414px) rotate(8deg) translateY(-1428px)
+				scale(var(--meteor-scale));
+		}
+		to {
+			transform: translate(-23px, 1414px) rotate(-8deg) translateY(-1428px)
+				scale(var(--meteor-scale));
+		}
+	}
+
+	@keyframes wrapped-meteor-tail {
+		0%,
+		7% {
+			transform: scaleX(0);
+		}
+		20% {
+			transform: scaleX(0.43);
+		}
+		40% {
+			transform: scaleX(0.75);
+		}
+		57% {
+			transform: scaleX(1.16);
+		}
+		72%,
+		to {
+			transform: scale(1.19, 0);
+		}
+	}
+
+	@keyframes wrapped-meteor-core {
+		0% {
+			transform: scale(0);
+			animation-timing-function: ease-in-out;
+		}
+		18% {
+			transform: scale(1);
+		}
+		52% {
+			transform: scale(1);
+			animation-timing-function: ease-in;
+		}
+		67%,
+		to {
+			transform: scale(0);
+		}
+	}
+
+	@keyframes wrapped-meteor-flare {
+		0%,
+		54% {
+			transform: scale(0);
+		}
+		61% {
+			transform: scale(1);
+		}
+		70% {
+			transform: scale(0.46);
+		}
+		78%,
+		to {
+			transform: scale(0);
+		}
+	}
+
+	@keyframes wrapped-meteor-spark {
+		0%,
+		57% {
+			transform: scale(0);
+		}
+		62% {
+			transform: translateX(7px) scale(1);
+			animation-timing-function: cubic-bezier(0.15, 0.55, 0.42, 1);
+		}
+		79%,
+		to {
+			transform: translateX(var(--meteor-spark-flight)) scale(0);
+		}
+	}
+
+	@keyframes wrapped-eclipse {
+		from {
+			transform: rotate(102deg);
+		}
+	}
+
+	@keyframes wrapped-corona {
+		0%,
+		58% {
+			opacity: 0.34;
+		}
+		to {
+			opacity: 1;
+		}
+	}
+
+	@keyframes wrapped-corona-breathe {
+		0%,
+		100% {
+			transform: scale(1) rotate(0deg);
+		}
+		45% {
+			transform: scale(1.09, 1.045) rotate(7deg);
+		}
+		75% {
+			transform: scale(1.045, 1.075) rotate(-4deg);
+		}
+	}
+
+	@keyframes wrapped-eclipse-orbit {
+		50% {
+			transform: rotate(12deg);
+		}
+	}
+
+	@keyframes wrapped-rarity-star-glitter {
+		48% {
+			opacity: var(--rarity-star-peak, 0.75);
+		}
+	}
+
+	@keyframes wrapped-eclipse-star {
+		from {
+			opacity: 0;
+			transform: scale(0.35);
+		}
+		68% {
+			opacity: 1;
+			transform: scale(1.13);
+		}
+	}
+}

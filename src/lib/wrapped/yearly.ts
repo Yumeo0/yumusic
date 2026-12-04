@@ -1,11 +1,11 @@
 import { findCloudYearlyWrapped } from "../sync/wrapped-repository";
 import { generateWrapped } from "./generate";
-import { loadWrappedHistory } from "./history";
+import { loadWrappedHistory, type WrappedProgress } from "./history";
 import { WrappedMetadata } from "./insights";
 import { listSavedWraps, saveWrapped } from "./library";
 import { eligibleWrappedYear, wrappedRange } from "./range";
-import { hasYearlyWrapped, yearlyWrappedId } from "./saved";
-import { DEFAULT_WRAPPED_SECTIONS } from "./sections";
+import { yearlyWrappedId } from "./saved";
+import { WRAPPED_SECTIONS } from "./sections";
 
 export async function ensureYearlyWrapped(
 	owner: string | null,
@@ -13,17 +13,19 @@ export async function ensureYearlyWrapped(
 	token: string,
 	now: Date,
 	signal: AbortSignal,
+	onProgress?: (id: string, detail: string) => void,
 ) {
 	const year = eligibleWrappedYear(now);
+	const id = await yearlyWrappedId(username, year);
 	const entries = await listSavedWraps(owner);
 	signal.throwIfAborted();
-	if (hasYearlyWrapped(entries, username, year)) return true;
-	if (owner && (await findCloudYearlyWrapped(owner, username, year, signal)))
-		return true;
+	if (entries.some((entry) => entry.id === id)) return true;
+	if (owner && (await findCloudYearlyWrapped(owner, id, signal))) return true;
 	const preset = year === now.getFullYear() ? "year" : String(year);
 	const range = wrappedRange(preset, "", "", now);
 	if (!range) return false;
-	const progress = () => undefined;
+	const progress: WrappedProgress = (detail) => onProgress?.(id, detail);
+	progress("Loading your listening history…");
 	const listens = await loadWrappedHistory(
 		username,
 		token,
@@ -34,17 +36,18 @@ export async function ensureYearlyWrapped(
 	signal.throwIfAborted();
 	if (!listens.length) return false;
 	const report = await generateWrapped({
+		owner,
 		username,
 		token,
 		range,
-		sections: DEFAULT_WRAPPED_SECTIONS,
+		sections: WRAPPED_SECTIONS.map(({ id }) => id),
 		listens,
 		metadata: new WrappedMetadata(),
 		progress,
 		signal,
 	});
-	report.summary.id = await yearlyWrappedId(username, year);
-	signal.throwIfAborted();
-	await saveWrapped(owner, report, { year, signal });
+	report.summary.id = id;
+	progress("Saving your Wrapped…");
+	await saveWrapped(owner, report, signal);
 	return true;
 }

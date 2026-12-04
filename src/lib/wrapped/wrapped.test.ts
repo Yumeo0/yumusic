@@ -3,25 +3,50 @@ import { strToU8, zipSync } from "fflate";
 import { type Innertube, YTNodes } from "youtubei.js/web";
 import * as trackSource from "../player/track-source";
 import * as youtubeSession from "../youtube/client-session";
-import { wrappedCoverSources } from "./artwork";
+import {
+	wrappedAlbumCover,
+	wrappedChapterCovers,
+	wrappedCoverSources,
+} from "./artwork";
+import * as catalog from "./catalog";
+import {
+	wrappedArtistLabel,
+	wrappedArtistNames,
+	wrappedRecapWithSoundtrackNames,
+	wrappedTrackLabel,
+	wrappedTrackNames,
+	wrappedTrackTitle,
+} from "./display";
+import { generateWrapped } from "./generate";
+import * as highlights from "./highlights";
+import * as history from "./history";
 import { loadWrappedHistory, type WrappedListen } from "./history";
 import {
 	fillAlbumTitles,
-	legacyWrappedCues,
+	fillListeningTime,
 	makeInsights,
 	WrappedMetadata,
 } from "./insights";
+import * as library from "./library";
+import { wrappedPreviewSnapshot } from "./preview-fixture";
 import { type WrappedAudioState, WrappedPreviewPlayer } from "./preview-player";
 import { eligibleWrappedYear, wrappedRange } from "./range";
+import {
+	loadWrappedArtistChannels,
+	withWrappedArtistProfile,
+	wrappedArtistPortraitCandidates,
+	wrappedRankedArtistProfiles,
+} from "./ranking-artwork";
+import { WRAPPED_RARITY_TIERS, wrappedRarity } from "./rarity";
 import { makeRecap, type Track } from "./recap";
 import {
-	hasYearlyWrapped,
+	isAutomaticWrapped,
 	isWrappedId,
 	newSavedWrapped,
 	readWrappedSnapshot,
-	type WrappedSummary,
 	yearlyWrappedId,
 } from "./saved";
+import { WRAPPED_SECTIONS } from "./sections";
 import * as soundtrack from "./soundtrack";
 import {
 	matchWrappedSongs,
@@ -29,6 +54,7 @@ import {
 	wrappedSongCandidates,
 } from "./soundtrack";
 import { nextGenreCue, wrappedChapters, wrappedSoundtrack } from "./story";
+import { ensureYearlyWrapped } from "./yearly";
 
 const realFetch = globalThis.fetch;
 const user = "fixture-listener";
@@ -52,36 +78,127 @@ test("the newest eligible Wrapped year changes at local midnight on December 1",
 	expect(eligibleWrappedYear(new Date(2027, 0, 1))).toBe(2026);
 });
 
-test("existing year-end Wraps count for the linked listener, including legacy reports", () => {
-	const report: WrappedSummary = {
-		id: recording(1),
-		username: user,
-		createdAt: "2027-01-03T11:00:00.000Z",
-		from: "2026-01-01",
-		through: "2026-12-01",
-		total: 20,
-	};
-	expect(hasYearlyWrapped([report], user, 2026)).toBe(true);
-	expect(
-		hasYearlyWrapped([{ ...report, through: "2026-12-31" }], user, 2026),
-	).toBe(true);
-	expect(
-		hasYearlyWrapped([{ ...report, through: "2026-11-30" }], user, 2026),
-	).toBe(false);
-	expect(
-		hasYearlyWrapped([{ ...report, through: "2027-01-01" }], user, 2026),
-	).toBe(false);
-	expect(hasYearlyWrapped([{ ...report, from: null }], user, 2026)).toBe(false);
-	expect(hasYearlyWrapped([report], "different-listener", 2026)).toBe(false);
-	expect(hasYearlyWrapped([report], user, 2025)).toBe(false);
-});
-
 test("automatic yearly Wraps share a UUID across devices for the same listener and year", async () => {
 	const id = await yearlyWrappedId(user, 2026);
 	expect(isWrappedId(id)).toBe(true);
 	expect(await yearlyWrappedId(user, 2026)).toBe(id);
 	expect(await yearlyWrappedId(user, 2025)).not.toBe(id);
 	expect(await yearlyWrappedId("different-listener", 2026)).not.toBe(id);
+});
+
+test("the saved ID distinguishes automatic and custom Wraps for the same dates", async () => {
+	const summary = {
+		id: await yearlyWrappedId(user, 2026),
+		username: user,
+		from: "2026-01-01",
+		through: "2026-12-31",
+	};
+	expect(await isAutomaticWrapped(summary)).toBe(true);
+	expect(
+		await isAutomaticWrapped({ ...summary, id: crypto.randomUUID() }),
+	).toBe(false);
+	expect(
+		await isAutomaticWrapped({ ...summary, username: "different-listener" }),
+	).toBe(false);
+});
+
+test("the automatic Wrap saves all sections and calculates the optional insights", async () => {
+	const now = new Date(2026, 11, 12);
+	const listen: WrappedListen = {
+		at: new Date(2026, 11, 4, 17).getTime() / 1000,
+		title: "A song",
+		trackName: "A song",
+		credit: "An artist",
+		artists: [{ name: "An artist" }],
+		album: "An album",
+		durationSeconds: 180,
+	};
+	const customReport = {
+		id: crypto.randomUUID(),
+		username: user,
+		createdAt: now.toISOString(),
+		from: "2026-01-01",
+		through: "2026-12-12",
+		total: 20,
+		scope: "device",
+		pending: false,
+	};
+	const list = spyOn(library, "listSavedWraps").mockResolvedValue([
+		customReport,
+	]);
+	const load = spyOn(history, "loadWrappedHistory").mockResolvedValue([
+		listen,
+		{ ...listen, at: listen.at + 210 },
+	]);
+	const save = spyOn(library, "saveWrapped").mockResolvedValue(undefined);
+	try {
+		const signal = new AbortController().signal;
+		const progress: string[] = [];
+		expect(
+			await ensureYearlyWrapped(
+				null,
+				user,
+				"token",
+				now,
+				signal,
+				(id, detail) => {
+					expect(id).toBeDefined();
+					progress.push(detail);
+				},
+			),
+		).toBe(true);
+		expect(progress[0]).toBe("Loading your listening history…");
+		expect(progress.at(-1)).toBe("Saving your Wrapped…");
+		const report = save.mock.calls[0]?.[1];
+		const snapshot = report?.snapshot;
+		const automaticId = await yearlyWrappedId(user, 2026);
+		expect(report?.summary.id).toBe(automaticId);
+		expect(snapshot?.sections).toEqual(WRAPPED_SECTIONS.map(({ id }) => id));
+		expect(snapshot?.recap.habitsTrackIds[0]).toBe(snapshot?.recap.songs[0].id);
+		expect(snapshot?.recap.replay?.track.id).toBe(snapshot?.recap.songs[0].id);
+		expect(snapshot?.insights.eras).toBeDefined();
+		list.mockResolvedValue([
+			customReport,
+			{ ...customReport, id: automaticId },
+		]);
+		expect(await ensureYearlyWrapped(null, user, "token", now, signal)).toBe(
+			true,
+		);
+		expect(load).toHaveBeenCalledTimes(1);
+		expect(save).toHaveBeenCalledTimes(1);
+	} finally {
+		list.mockRestore();
+		load.mockRestore();
+		save.mockRestore();
+	}
+});
+
+test("the developer fixture opens every chapter with each rarity scene", () => {
+	for (const { scene } of WRAPPED_RARITY_TIERS) {
+		const { recap, insights, sections, range } = wrappedPreviewSnapshot(scene);
+		const chapters = wrappedChapters(user, recap, insights, sections, range);
+		expect(chapters.map(({ id }) => id)).toEqual([
+			"opening",
+			...WRAPPED_SECTIONS.map(({ id }) => id),
+			"finale",
+		]);
+		expect(chapters.find(({ id }) => id === "rarity")?.rarity?.scene).toBe(
+			scene,
+		);
+		expect(
+			chapters.find(({ id }) => id === "habits")?.listeningDay?.peakHour,
+		).toBe(15);
+		expect(chapters.find(({ id }) => id === "eras")?.releaseEras?.age).toBe(28);
+		const genres = chapters.find(({ id }) => id === "genres");
+		expect(genres?.genreRoute?.stops).toHaveLength(5);
+		expect(genres).toMatchObject({
+			headline: "Top Genre Radio",
+			label: "Top Genre Radio",
+			caption: expect.stringMatching(
+				/^Dream pop led your genre mix with .+ of genre-tagged listening\.$/,
+			),
+		});
+	}
 });
 
 test("Wrapped requests larger archived covers with smaller fallbacks", () => {
@@ -100,6 +217,30 @@ test("Wrapped requests larger archived covers with smaller fallbacks", () => {
 	expect(wrappedCoverSources(other, 2)).toEqual([other]);
 });
 
+test("the album chapter samples its release group cover before the preview track", () => {
+	const { recap, insights, range } = wrappedPreviewSnapshot("eclipse");
+	const group = recording(60);
+	const album = { ...recap.albums[0], id: `group:${group}`, cover: undefined };
+	const albums = [album, ...recap.albums.slice(1)];
+	const chapters = wrappedChapters(
+		user,
+		{ ...recap, albums },
+		insights,
+		["albums"],
+		range,
+	);
+	const chapter = chapters.find(({ id }) => id === "albums");
+	if (!chapter) throw new Error("Missing album chapter");
+	const cover = `https://coverartarchive.org/release-group/${group}/front-250.jpg`;
+	expect(chapter.art).toBe(cover);
+	if (!chapter.track?.cover) throw new Error("Missing album preview cover");
+	expect(wrappedChapterCovers(chapter).slice(0, 2)).toEqual([
+		cover,
+		chapter.track.cover,
+	]);
+	expect(wrappedAlbumCover({ ...album, id: "album:unknown" })).toBeUndefined();
+});
+
 test("date ranges include the end date and stop at generation time", () => {
 	const now = new Date(2024, 2, 12, 14, 30, 0, 900);
 	const range = wrappedRange("custom", "2024-02-29", "2024-03-10", now);
@@ -113,6 +254,358 @@ test("date ranges include the end date and stop at generation time", () => {
 		Math.floor(now.getTime() / 1000) + 1,
 	);
 	expect(wrappedRange("all", "", "", now)?.start).toBeNull();
+});
+
+test("listening time uses known lengths for repeat plays and counts duration coverage", () => {
+	const range = wrappedRange("2024", "", "");
+	if (!range) throw new Error("Missing range");
+	const listen: WrappedListen = {
+		at: (range.start ?? 0) + 10,
+		title: "Timed song",
+		trackName: "Timed song",
+		credit: "Artist",
+		artists: [{ name: "Artist" }],
+		album: "Album",
+		durationSeconds: 180,
+	};
+	const recap = makeRecap(
+		[
+			listen,
+			{ ...listen, at: listen.at + 200, durationSeconds: undefined },
+			{
+				...listen,
+				at: listen.at + 400,
+				title: "Unknown",
+				trackName: "Unknown",
+				durationSeconds: undefined,
+			},
+		],
+		range,
+		["overview"],
+	);
+	expect(recap.listeningSeconds).toBe(360);
+	expect(recap.timedListens).toBe(2);
+	expect(recap.total).toBe(3);
+	expect(recap.artists[0]).toMatchObject({ count: 3, listeningSeconds: 360 });
+	expect(recap.albums[0]).toMatchObject({ count: 3, listeningSeconds: 360 });
+});
+
+test("generation saves shared chorus timing for the exact soundtrack video", async () => {
+	const range = wrappedRange("2024", "", "");
+	if (!range?.start) throw new Error("Missing range");
+	const song = {
+		id: "abcdefghijk",
+		title: "Catalog song",
+		artist: "Artist",
+		thumbnail: "",
+	};
+	const highlight = {
+		startMs: 42_500,
+		endMs: 66_000,
+		durationMs: 180_000,
+		label: "chorus",
+	} as const;
+	const lookup = spyOn(catalog, "lookupWrappedCatalog").mockResolvedValue([
+		{ song, highlight },
+	]);
+	const prepare = spyOn(trackSource, "prepareTrackSource");
+	const runtime = Object.getOwnPropertyDescriptor(globalThis, "isTauri");
+	Object.defineProperty(globalThis, "isTauri", {
+		configurable: true,
+		value: true,
+	});
+	try {
+		const { snapshot } = await generateWrapped({
+			username: user,
+			token: "",
+			range,
+			sections: ["overview", "songs"],
+			listens: [
+				{
+					at: range.start + 10,
+					title: song.title,
+					trackName: song.title,
+					videoId: song.id,
+					credit: song.artist,
+					artists: [{ name: song.artist }],
+					durationSeconds: 180,
+				},
+			],
+			metadata: new WrappedMetadata(),
+			progress: () => undefined,
+			signal: new AbortController().signal,
+		});
+		const reopened = readWrappedSnapshot(JSON.parse(JSON.stringify(snapshot)));
+		expect(reopened.soundtrack).toHaveLength(1);
+		expect(reopened.soundtrack?.[0]).toMatchObject({ song, highlight });
+		expect(prepare).not.toHaveBeenCalled();
+		expect(lookup).toHaveBeenCalledTimes(1);
+	} finally {
+		lookup.mockRestore();
+		prepare.mockRestore();
+		if (runtime) Object.defineProperty(globalThis, "isTauri", runtime);
+		else Reflect.deleteProperty(globalThis, "isTauri");
+	}
+});
+
+test("Wrapped prettifies saved YouTube titles in their original language", async () => {
+	const range = wrappedRange("2024", "", "");
+	if (!range?.start) throw new Error("Missing range");
+	const report = await generateWrapped({
+		username: user,
+		token: "",
+		range,
+		sections: ["overview"],
+		listens: [
+			{
+				at: range.start + 10,
+				title: "眠らない夜 // Sleepless Night (Official Video)",
+				trackName: "眠らない夜 // Sleepless Night (Official Video)",
+				titleFromYouTube: true,
+				videoId: "abcdefghijk",
+				credit: "眠雲ツクリ",
+				artists: [{ name: "眠雲ツクリ" }],
+				durationSeconds: 180,
+			},
+		],
+		metadata: new WrappedMetadata(),
+		progress: () => undefined,
+		signal: new AbortController().signal,
+	});
+	const snapshot = readWrappedSnapshot(
+		JSON.parse(JSON.stringify(report.snapshot)),
+	);
+	expect(snapshot).not.toHaveProperty("summaryNames");
+	const track = snapshot.recap.songs[0];
+	expect(track.label).toBe("眠らない夜 // Sleepless Night (Official Video)");
+	expect(wrappedTrackTitle(track)).toBe("眠らない夜");
+	expect(
+		wrappedTrackTitle({
+			...track,
+			titleFromYouTube: false,
+		}),
+	).toBe(track.label);
+	expect(snapshot.recap.artists[0].label).toBe("眠雲ツクリ");
+	expect(wrappedTrackNames(track)).toEqual({
+		name: "眠らない夜",
+		alternate: "Sleepless Night",
+	});
+	expect(
+		wrappedTrackNames({
+			...track,
+			label: "眠らない夜",
+			titleFromYouTube: false,
+		}),
+	).toEqual({
+		name: "眠らない夜",
+		alternate: "Sleepless Night",
+	});
+	const recap = wrappedRecapWithSoundtrackNames(snapshot.recap, [
+		{
+			key: "songs",
+			trackId: track.id,
+			song: {
+				id: "abcdefghijk",
+				title: track.label,
+				artist: "眠雲ツクリ / Nemukumo Tsukuri",
+				thumbnail: "",
+			},
+		},
+	]);
+	expect(wrappedArtistNames(recap.artists[0])).toEqual({
+		name: "眠雲ツクリ",
+		alternate: "Nemukumo Tsukuri",
+	});
+	const chapters = wrappedChapters(
+		user,
+		recap,
+		{},
+		["songs", "artists"],
+		range,
+	);
+	expect(chapters[1]).toMatchObject({
+		headline: "眠らない夜",
+		alternateName: "Sleepless Night",
+	});
+	expect(chapters[2]).toMatchObject({
+		headline: "眠雲ツクリ",
+		alternateName: "Nemukumo Tsukuri",
+	});
+	expect(wrappedTrackLabel(track, "both")).toBe("眠らない夜 / Sleepless Night");
+	expect(wrappedTrackLabel(track, "original")).toBe("眠らない夜");
+	expect(wrappedTrackLabel(track, "translation")).toBe("Sleepless Night");
+	for (const [mode, title, artist] of [
+		["original", "眠らない夜", "眠雲ツクリ"],
+		["translation", "Sleepless Night", "Nemukumo Tsukuri"],
+	] as const) {
+		const localized = wrappedChapters(
+			user,
+			recap,
+			{},
+			["songs", "artists"],
+			range,
+			mode,
+		);
+		expect(localized[1]).toMatchObject({
+			headline: title,
+			alternateName: undefined,
+		});
+		expect(localized[2]).toMatchObject({
+			headline: artist,
+			alternateName: undefined,
+		});
+		expect(wrappedSoundtrack(localized)).toEqual(wrappedSoundtrack(chapters));
+	}
+	expect(
+		wrappedArtistLabel(
+			{ label: "Nemukumo Tsukuri", alternateName: "眠雲ツクリ" },
+			"original",
+		),
+	).toBe("眠雲ツクリ");
+	expect(
+		wrappedTrackLabel(
+			{ ...track, label: "Single title", trackName: undefined },
+			"translation",
+		),
+	).toBe("Single title");
+});
+
+test("generation stays pending for supported highlights and rejects an analysis failure", async () => {
+	const range = wrappedRange("2024", "", "");
+	if (!range?.start) throw new Error("Missing range");
+	const runtime = Object.getOwnPropertyDescriptor(globalThis, "isTauri");
+	Object.defineProperty(globalThis, "isTauri", {
+		configurable: true,
+		value: true,
+	});
+	const song = {
+		id: "abcdefghijk",
+		title: "Featured track",
+		artist: "Example",
+		thumbnail: "",
+	};
+	const lookup = spyOn(catalog, "lookupWrappedCatalog").mockResolvedValue([
+		{ song },
+	]);
+	const youtube = spyOn(youtubeSession, "getYoutubeClient").mockResolvedValue({
+		music: { search: async () => ({ contents: [] }) },
+	} as unknown as Innertube);
+	const supported = spyOn(
+		highlights,
+		"canAnalyzeWrappedAudio",
+	).mockResolvedValue(true);
+	const prepare = spyOn(trackSource, "prepareTrackSource").mockImplementation(
+		async (song, _options, consume) => ({
+			track: { song },
+			prepared: await consume({
+				kind: "file",
+				path: "track",
+				duration: 180,
+				videoId: song.id,
+			}),
+		}),
+	);
+	const started = Promise.withResolvers<void>();
+	const result = Promise.withResolvers<highlights.WrappedHighlight>();
+	const analysis = spyOn(highlights, "analyzeWrappedAudio").mockImplementation(
+		() => {
+			started.resolve();
+			return result.promise;
+		},
+	);
+	try {
+		const progress: string[] = [];
+		let completed = false;
+		const report = generateWrapped({
+			username: user,
+			token: "",
+			range,
+			sections: ["songs"],
+			listens: [
+				{
+					at: range.start + 10,
+					title: song.title,
+					trackName: song.title,
+					videoId: song.id,
+					credit: song.artist,
+					artists: [{ name: song.artist }],
+					durationSeconds: 180,
+				},
+			],
+			metadata: new WrappedMetadata(),
+			progress: (message) => progress.push(message),
+			signal: new AbortController().signal,
+		}).finally(() => {
+			completed = true;
+		});
+		await Promise.race([started.promise, report]);
+		expect(completed).toBe(false);
+		expect(progress.at(-1)).toBe(
+			"Finding a highlight in Featured track (1 of 1)…",
+		);
+		result.reject(new Error("Analyzer temporarily unavailable"));
+		await expect(report).rejects.toThrow(
+			"Could not finish analyzing Featured track",
+		);
+	} finally {
+		lookup.mockRestore();
+		youtube.mockRestore();
+		supported.mockRestore();
+		prepare.mockRestore();
+		analysis.mockRestore();
+		if (runtime) Object.defineProperty(globalThis, "isTauri", runtime);
+		else Reflect.deleteProperty(globalThis, "isTauri");
+	}
+});
+
+test("catalog lengths fill missing plays without counting timed plays again", async () => {
+	const range = wrappedRange("2024", "", "");
+	if (!range?.start) throw new Error("Missing range");
+	const id = recording(60);
+	const listen: WrappedListen = {
+		at: range.start + 10,
+		title: "Catalog song",
+		trackName: "Catalog song",
+		credit: "Artist",
+		artists: [{ name: "Artist" }],
+		album: "Album",
+		recording: id,
+	};
+	const listens = [
+		listen,
+		{ ...listen, playedSeconds: 100 },
+		{ ...listen, credit: "Guest", artists: [{ name: "Guest" }], album: "EP" },
+	];
+	const sections = ["overview", "artists", "albums"] as const;
+	const recap = makeRecap(listens, range, [...sections]);
+	stubFetch((url, init) => {
+		expect(url.pathname).toBe("/1/metadata/recording/");
+		expect(init?.body).toContain(id);
+		return Response.json({ [id]: { recording: { length: 180_000 } } });
+	});
+	const cache = new WrappedMetadata();
+	const signal = new AbortController().signal;
+	const updated = await fillListeningTime(
+		recap,
+		"",
+		cache,
+		() => undefined,
+		signal,
+		{
+			listens,
+			range,
+			sections: [...sections],
+		},
+	);
+	expect(updated.listeningSeconds).toBe(460);
+	expect(updated.timedListens).toBe(3);
+	expect(updated.songs[0].timedListens).toBe(3);
+	expect(
+		updated.artists.map(({ listeningSeconds }) => listeningSeconds),
+	).toEqual([280, 180]);
+	expect(
+		updated.albums.map(({ listeningSeconds }) => listeningSeconds),
+	).toEqual([280, 180]);
 });
 
 test("rankings group album editions, preserve recording versions and count credited collaborators once", () => {
@@ -291,6 +784,24 @@ test.each(["waiting", "completed"] as const)(
 	15_000,
 );
 
+test("taste rarity assigns an event at each threshold when listener data is available", () => {
+	expect(
+		[null, 0, 0.149, 0.15, 0.399, 0.4, 0.699, 0.7, 1].map(
+			(share) => wrappedRarity(share)?.scene,
+		),
+	).toEqual([
+		undefined,
+		"sunrise",
+		"sunrise",
+		"conjunction",
+		"conjunction",
+		"meteors",
+		"meteors",
+		"eclipse",
+		"eclipse",
+	]);
+});
+
 test("genre aliases collapse by ID and rarity excludes recordings with unknown popularity", async () => {
 	const range = wrappedRange("2024", "", "");
 	if (!range?.start) throw new Error("Missing range");
@@ -389,12 +900,19 @@ test("genre aliases collapse by ID and rarity excludes recordings with unknown p
 	const payload = JSON.parse(JSON.stringify(saved.snapshot));
 	expect(readWrappedSnapshot(payload)).toEqual(payload);
 	expect(() => readWrappedSnapshot({ ...payload, version: 2 })).toThrow();
-	const chapters = wrappedChapters(user, recap, insights, [
-		"songs",
-		"genres",
-		"rarity",
-		"eras",
-	]);
+	expect(() =>
+		readWrappedSnapshot({
+			...payload,
+			recap: { ...payload.recap, listeningSeconds: undefined },
+		}),
+	).toThrow();
+	const chapters = wrappedChapters(
+		user,
+		recap,
+		insights,
+		["songs", "genres", "rarity", "eras"],
+		range,
+	);
 	expect(chapters.map(({ id }) => id)).toEqual([
 		"opening",
 		"songs",
@@ -405,6 +923,11 @@ test("genre aliases collapse by ID and rarity excludes recordings with unknown p
 	]);
 	expect(chapters[1]?.track?.label).toBe("Song 0");
 	expect(chapters[2]?.track?.label).toBe("Song 1");
+	expect(chapters[3]).toMatchObject({
+		headline: "Deep-cut explorer",
+		rarity: { event: "Meteor shower" },
+		track: { label: "Song 0" },
+	});
 	const stops = chapters[2]?.genreRoute?.stops;
 	expect(stops?.map(({ label }) => label)).toEqual([
 		"electronic",
@@ -423,7 +946,6 @@ test("genre aliases collapse by ID and rarity excludes recordings with unknown p
 	]);
 	const first = nextGenreCue(stop, 1, undefined, undefined);
 	const next = nextGenreCue(stop, 2, first.tracks[0].id, "current-video");
-	expect(first.fullTrack).toBe(true);
 	expect(next.key).not.toBe(first.key);
 	expect(next.avoidSongId).toBe("current-video");
 	expect(next.tracks.map(({ label }) => label)).toEqual([
@@ -436,43 +958,15 @@ test("genre aliases collapse by ID and rarity excludes recordings with unknown p
 	expect(
 		nextGenreCue(stop, 3, stop.tracks.at(-1)?.id, undefined).tracks[0].id,
 	).toBe(first.tracks[0].id);
-	expect(chapters[4]?.headline).toBe("The 1990s");
+	expect(chapters[4]?.headline).toBe("Listening Age 47");
+	expect(insights.eras?.years).toEqual([
+		{ year: 1996, count: 5 },
+		{ year: 2016, count: 2 },
+	]);
 	expect(chapters[4]?.track?.label).toBe("Song 1");
 	const cues = wrappedSoundtrack(chapters);
 	expect(cues[0]).toBe(cues[1]);
-	expect(cues[0]?.seconds).toBeGreaterThan(23);
 	expect(cues[1]).not.toBe(cues[2]);
-	const legacy = {
-		genres: insights.genres && {
-			...insights.genres,
-			genres: insights.genres.genres.map((genre) => ({
-				...genre,
-				trackIds: undefined,
-			})),
-			trackIds: undefined,
-		},
-		eras: insights.eras && { ...insights.eras, trackIds: undefined },
-	};
-	expect(
-		wrappedChapters(user, recap, legacy, ["genres"])[1]?.track,
-	).toBeUndefined();
-	const recovered = await legacyWrappedCues(
-		recap.songs,
-		legacy,
-		"fixture-token",
-		signal,
-	);
-	const restored = wrappedChapters(
-		user,
-		recap,
-		legacy,
-		["genres"],
-		recovered,
-	)[1];
-	expect(restored?.track?.label).toBe("Song 1");
-	expect(
-		restored?.genreRoute?.stops.map(({ tracks }) => tracks.length),
-	).toEqual([5, 5, 1]);
 }, 10_000);
 
 test("switching genre stops skips candidates that resolve to the current video", async () => {
@@ -483,6 +977,8 @@ test("switching genre stops skips candidates that resolve to the current video",
 			label: id,
 			credit: "Artist",
 			count: 1,
+			titleFromYouTube: false,
+			timedListens: 0,
 			first: 0,
 			last: 0,
 		}) satisfies Track;
@@ -578,25 +1074,32 @@ test("Listening habits uses songs from the busiest hour and keeps their finale c
 	const recap = makeRecap(
 		[
 			...[1, 2, 3, 4].map((hour) => play("Overall favorite", hour)),
+			play("Third afternoon song", 14),
 			play("Afternoon favorite", 15),
 			play("Afternoon favorite", 15, 5),
 			play("Afternoon favorite", 15, 10),
 			play("Another afternoon song", 15, 15),
 			play("Another afternoon song", 15, 20),
 			play("Third afternoon song", 15, 25),
+			play("Third afternoon song", 17),
 		],
 		range,
 		["songs", "habits"],
 	);
-	expect(recap.peakHourFavoriteId).toBe(recap.songs[1].id);
-	const saved = { ...recap, peakHourFavoriteId: undefined };
+	const { snapshot } = newSavedWrapped(
+		user,
+		range,
+		["songs", "habits"],
+		recap,
+		{},
+	);
+	const saved = readWrappedSnapshot(JSON.parse(JSON.stringify(snapshot)));
 	const chapters = wrappedChapters(
 		user,
-		saved,
-		{},
-		["songs", "habits"],
-		{},
-		range.timezone,
+		saved.recap,
+		saved.insights,
+		saved.sections,
+		saved.range,
 	);
 	const [opening, , habits, finale] = wrappedSoundtrack(chapters);
 	expect(habits?.tracks.map(({ label }) => label)).toEqual([
@@ -605,8 +1108,7 @@ test("Listening habits uses songs from the busiest hour and keeps their finale c
 		"Third afternoon song",
 	]);
 	expect(habits).toBe(finale);
-	expect(finale?.fullTrack).toBe(true);
-	expect(opening?.fullTrack).toBeUndefined();
+	expect(opening).not.toBe(finale);
 });
 
 test("soundtrack search preserves the recording version and artist", () => {
@@ -615,6 +1117,8 @@ test("soundtrack search preserves the recording version and artist", () => {
 		credit: "Example",
 		id: "live",
 		count: 2,
+		titleFromYouTube: false,
+		timedListens: 0,
 		first: 0,
 		last: 0,
 	};
@@ -647,6 +1151,8 @@ test("soundtrack matches saved scrobble titles and video decorations", () => {
 		trackName: "Night Run",
 		credit: "Beyoncé",
 		count: 2,
+		titleFromYouTube: false,
+		timedListens: 0,
 		first: 0,
 		last: 0,
 	};
@@ -673,6 +1179,225 @@ const releaseTrack = (id: string, title: string) =>
 		navigationEndpoint: { watchEndpoint: { videoId: id } },
 	});
 
+test("artist portraits use MusicBrainz-linked channels before trying artist names", async () => {
+	const examples = [
+		{
+			id: "130d679a-9a92-4373-8348-0800b6b93a30",
+			name: "初音ミク",
+			channel: "UCJwGWV914kBlV4dKRn7AEFA",
+		},
+		{
+			id: "9df7ddfb-75fe-4470-9269-5810d9263b09",
+			name: "HOYO‐MiX",
+			channel: "UC6pM_fjt__KO-KS61goPlGQ",
+		},
+	];
+	stubFetch((url) => {
+		expect(url.pathname).toBe("/1/metadata/artist/");
+		expect(url.searchParams.get("inc")).toBe("artist");
+		expect(url.searchParams.get("artist_mbids")).toBe(
+			examples.map(({ id }) => id).join(","),
+		);
+		return Response.json(
+			examples.map(({ id, channel }) => ({
+				artist_mbid: id,
+				rels: { youtube: `https://www.youtube.com/channel/${channel}` },
+			})),
+		);
+	});
+	const fetched: string[] = [];
+	const client = spyOn(youtubeSession, "getYoutubeClient").mockResolvedValue({
+		getChannel: async (id: string) => {
+			fetched.push(id);
+			return {
+				metadata: { thumbnail: [{ url: `https://yt3.ggpht.com/${id}` }] },
+			};
+		},
+	} as unknown as Innertube);
+	try {
+		const signal = new AbortController().signal;
+		const channels = await loadWrappedArtistChannels(
+			[...examples.map(({ id }) => id), "name:unknown"],
+			signal,
+		);
+		for (const { id, name, channel } of examples) {
+			const portraits = wrappedArtistPortraitCandidates(
+				name,
+				signal,
+				channels.get(id),
+			);
+			expect((await portraits.next()).value?.cover).toBe(
+				`https://yt3.ggpht.com/${channel}=w384-h384-l90-rj`,
+			);
+			await portraits.return(undefined);
+		}
+		expect(fetched).toEqual(examples.map(({ channel }) => channel));
+	} finally {
+		client.mockRestore();
+	}
+});
+
+test("artist portraits try the matching music profile before its channel avatar", async () => {
+	const result = (id: string, label: string, pageType: string) => ({
+		musicResponsiveListItemRenderer: {
+			flexColumns: [musicColumn(label), musicColumn("Artist")],
+			navigationEndpoint: {
+				browseEndpoint: {
+					browseId: id,
+					browseEndpointContextSupportedConfigs: {
+						browseEndpointContextMusicConfig: { pageType },
+					},
+				},
+			},
+			thumbnail: {
+				musicThumbnailRenderer: {
+					thumbnail: {
+						thumbnails: [
+							{ url: `https://yt3.ggpht.com/${id}`, width: 144, height: 144 },
+						],
+					},
+				},
+			},
+		},
+	});
+	const search = spyOn(youtubeSession, "getYoutubeClient").mockResolvedValue({
+		getChannel: async (id: string) => {
+			expect(id).toBe("UCartist");
+			return {
+				metadata: { avatar: [{ url: "https://yt3.ggpht.com/avatar" }] },
+			};
+		},
+		music: {
+			search: async () => ({
+				contents: [
+					new YTNodes.MusicShelf({
+						contents: [
+							result(
+								"UCperson",
+								"Example Artist",
+								"MUSIC_PAGE_TYPE_USER_CHANNEL",
+							),
+							result("UCunrelated", "Someone Else", "MUSIC_PAGE_TYPE_ARTIST"),
+							result("UCartist", "Example Artist", "MUSIC_PAGE_TYPE_ARTIST"),
+						],
+					}),
+				],
+			}),
+		},
+	} as unknown as Innertube);
+	try {
+		expect(
+			await Array.fromAsync(
+				wrappedArtistPortraitCandidates(
+					"example artist",
+					new AbortController().signal,
+				),
+			),
+		).toEqual([
+			{
+				cover: "https://yt3.ggpht.com/UCartist=w384-h384-l90-rj",
+				name: "Example Artist",
+			},
+			{
+				cover: "https://yt3.ggpht.com/avatar=w384-h384-l90-rj",
+				name: "Example Artist",
+			},
+		]);
+	} finally {
+		search.mockRestore();
+	}
+});
+
+test("artist portraits fall back to an unambiguous YouTube channel when music search fails", async () => {
+	const channel = (id: string, name: string) => ({
+		id,
+		author: { name, thumbnails: [{ url: `https://yt3.ggpht.com/${id}` }] },
+	});
+	const search = spyOn(youtubeSession, "getYoutubeClient").mockResolvedValue({
+		music: {
+			search: async () => {
+				throw new Error("Music search unavailable");
+			},
+		},
+		search: async () => ({
+			channels: [
+				channel("UCfan", "Example Fan Channel"),
+				channel("UCmain", "Example Artist"),
+			],
+		}),
+	} as unknown as Innertube);
+	try {
+		expect(
+			await Array.fromAsync(
+				wrappedArtistPortraitCandidates(
+					"example artist",
+					new AbortController().signal,
+				),
+			),
+		).toEqual([
+			{
+				cover: "https://yt3.ggpht.com/UCmain=w384-h384-l90-rj",
+				name: "Example Artist",
+			},
+		]);
+	} finally {
+		search.mockRestore();
+	}
+});
+
+test("a MusicBrainz English alias resolves the artist's localized profile", async () => {
+	const artist = {
+		id: recording(987),
+		label: "鸣潮先约电台",
+		count: 8,
+		tracks: 1,
+	};
+	stubFetch((url) => {
+		expect(url.pathname).toBe(`/ws/2/artist/${artist.id}`);
+		expect(url.searchParams.get("inc")).toBe("aliases");
+		return Response.json({
+			aliases: [
+				{ name: "鳴潮", locale: "ja", primary: true },
+				{ name: "Wuthering Waves", locale: "en", primary: true },
+			],
+		});
+	});
+	const client = spyOn(youtubeSession, "getYoutubeClient").mockResolvedValue({
+		music: { search: async () => ({ contents: [] }) },
+		search: async (name: string) => ({
+			channels:
+				name === "Wuthering Waves"
+					? [
+							{
+								id: "UClocalized",
+								author: {
+									name,
+									thumbnails: [{ url: "https://yt3.ggpht.com/localized" }],
+								},
+							},
+						]
+					: [],
+		}),
+	} as unknown as Innertube);
+	try {
+		const profiles = wrappedRankedArtistProfiles(
+			artist,
+			new AbortController().signal,
+			undefined,
+		);
+		const alias = (await profiles.next()).value;
+		const profile = (await profiles.next()).value;
+		await profiles.return(undefined);
+		expect(alias).toEqual({ name: "Wuthering Waves" });
+		expect(profile && withWrappedArtistProfile(artist, profile)).toMatchObject({
+			alternateName: "Wuthering Waves",
+			cover: "https://yt3.ggpht.com/localized=w384-h384-l90-rj",
+		});
+	} finally {
+		client.mockRestore();
+	}
+});
+
 test("the top album cue finds a release track when an older scrobble uses another title", async () => {
 	const range = wrappedRange("2024", "", "");
 	if (!range?.start) throw new Error("Missing range");
@@ -693,12 +1418,11 @@ test("the top album cue finds a release track when an older scrobble uses anothe
 		["albums"],
 	);
 	const [opening, album, finale] = wrappedSoundtrack(
-		wrappedChapters(user, recap, {}, ["albums"]),
+		wrappedChapters(user, recap, {}, ["albums"], range),
 	);
 	expect(album?.album?.label).toBe(label);
 	expect(opening).not.toBe(album);
 	expect(opening?.album).toBeUndefined();
-	expect(opening?.seconds).toBeGreaterThan(33);
 	expect(finale).toBe(album);
 	if (!album?.album) throw new Error("Missing album cue");
 
@@ -759,13 +1483,6 @@ test("the top album cue finds a release track when an older scrobble uses anothe
 			"lQJQvEsVfZ0",
 			"j4rgODi2H8M",
 		]);
-
-		const legacy = { ...recap, songs: [] };
-		const [, legacyAlbum] = wrappedSoundtrack(
-			wrappedChapters(user, legacy, {}, ["albums"]),
-		);
-		expect(legacyAlbum?.tracks).toEqual([]);
-		expect(legacyAlbum?.album?.label).toBe(label);
 	} finally {
 		search.mockRestore();
 	}
@@ -792,10 +1509,9 @@ test("a saved compilation uses its favorite even when the album carries a differ
 	recap.albums[0] = {
 		...recap.albums[0],
 		credit: "EmoCosine",
-		favoriteId: undefined,
 	};
 	const [, cue] = wrappedSoundtrack(
-		wrappedChapters(user, recap, {}, ["albums"]),
+		wrappedChapters(user, recap, {}, ["albums"], range),
 	);
 	expect(cue?.tracks[0]?.credit).toBe("KARUT");
 	expect(cue?.album?.favorite).toBe("F1ghtback");
@@ -869,6 +1585,8 @@ test("Wrapped finds the official soundtrack audio and video from an older scrobb
 		label: "Decensus Ad Nihilum",
 		credit: "Wuthering Waves",
 		count: 2,
+		titleFromYouTube: false,
+		timedListens: 0,
 		first: 0,
 		last: 0,
 	};

@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_AMBIENT_COLOR, dominantAccentColor } from "./ambient-color";
+import {
+	artworkAccentColors,
+	DEFAULT_AMBIENT_COLOR,
+	dominantAccentColor,
+} from "./ambient-color";
 
 function pixels(
 	...groups: Array<{ count: number; rgba: number[] }>
@@ -95,4 +99,18 @@ describe("dominant artwork accent", () => {
 			expect(dominantAccentColor(data)).toBe(DEFAULT_AMBIENT_COLOR);
 		}
 	});
+});
+
+test("cover palettes retain distinct accents without repeating neighboring shades", () => {
+	const colors = artworkAccentColors(
+		pixels(
+			{ count: 60, rgba: [200, 30, 50, 255] },
+			{ count: 40, rgba: [200, 50, 30, 255] },
+			{ count: 30, rgba: [30, 80, 200, 255] },
+			{ count: 1, rgba: [20, 230, 50, 255] },
+		),
+	);
+	expect(colors).toHaveLength(2);
+	expect(colors[0][0]).toBeGreaterThan(colors[0][2]);
+	expect(colors[1].map(Math.round)).toEqual([30, 80, 200]);
 });

@@ -1,3 +1,4 @@
+import type { WrappedProgress } from "../wrapped/history";
 import {
 	adoptDeviceWraps,
 	cacheCloudWrapped,
@@ -5,8 +6,10 @@ import {
 	listSavedWraps,
 	markWrappedUploaded,
 	readSavedWrapped,
+	removeSavedWrapped,
 } from "../wrapped/library";
 import {
+	isCustomWrappedId,
 	readWrappedSnapshot,
 	type SavedWrapped,
 	type WrappedSummary,
@@ -14,7 +17,8 @@ import {
 import { accountDataClient } from "./client";
 import type { Database, Json } from "./database.types";
 
-const SUMMARY_COLUMNS = "id,created_at,username,start_day,end_day,listen_count";
+const SUMMARY_COLUMNS =
+	"id,created_at,username,start_day,end_day,listen_count,deleted";
 const PAGE_SIZE = 200;
 type Row = Database["public"]["Tables"]["wrapped_reports"]["Row"];
 
@@ -33,13 +37,24 @@ export async function openSavedWrapped(
 	owner: string | null,
 	id: string,
 	signal: AbortSignal,
+	progress?: WrappedProgress,
 ) {
+	progress?.("Reading the saved report…");
 	const cached = await readSavedWrapped(owner, id);
 	signal.throwIfAborted();
 	if (cached || !owner) return cached;
+	progress?.("Downloading the saved report from Supabase…");
 	const report = await readCloudWrapped(owner, id, signal);
+	if (report === "deleted") {
+		await removeSavedWrapped(owner, id);
+		return null;
+	}
 	// An offline quota failure should not prevent opening a downloaded report.
-	if (report) await cacheCloudWrapped(owner, report).catch(() => undefined);
+	if (
+		report &&
+		(await cacheCloudWrapped(owner, report).catch(() => undefined)) === false
+	)
+		return readSavedWrapped(owner, id);
 	return report;
 }
 
@@ -58,27 +73,25 @@ async function readCloudWrapped(
 	signal.throwIfAborted();
 	if (error) throw new Error(error.message);
 	if (!data) return null;
+	if (data.deleted) return "deleted" as const;
+	const snapshot = readWrappedSnapshot(data.report);
 	return {
 		summary: summary(data),
-		snapshot: readWrappedSnapshot(data.report),
+		snapshot,
 	} satisfies SavedWrapped;
 }
 
 export async function findCloudYearlyWrapped(
 	owner: string,
-	username: string,
-	year: number,
+	id: string,
 	signal: AbortSignal,
 ) {
 	const { data, error } = await accountDataClient(owner)
 		.from("wrapped_reports")
 		.select(SUMMARY_COLUMNS)
 		.eq("user_id", owner)
-		.eq("username", username)
-		.eq("start_day", `${year}-01-01`)
-		.gte("end_day", `${year}-12-01`)
-		.lte("end_day", `${year}-12-31`)
-		.limit(1)
+		.eq("id", id)
+		.eq("deleted", false)
 		.abortSignal(signal)
 		.maybeSingle();
 	signal.throwIfAborted();
@@ -86,6 +99,21 @@ export async function findCloudYearlyWrapped(
 	if (!data) return false;
 	await cacheWrappedSummaries(owner, [summary(data)]);
 	return true;
+}
+
+export async function deleteCustomWrapped(owner: string | null, id: string) {
+	if (!isCustomWrappedId(id))
+		throw new Error("Only custom Wraps can be deleted.");
+	if (owner) {
+		const { error } = await accountDataClient(owner).rpc(
+			"delete_custom_wrapped",
+			{
+				wrapped_id: id,
+			},
+		);
+		if (error) throw new Error(error.message);
+	}
+	await removeSavedWrapped(owner, id);
 }
 
 export async function syncWrappedLibrary(
@@ -99,7 +127,7 @@ export async function syncWrappedLibrary(
 		signal.throwIfAborted();
 		if (!entry.pending) continue;
 		const report = await readSavedWrapped(owner, entry.id);
-		if (!report) throw new Error("Could not read a saved Wrapped to sync it.");
+		if (!report) continue; // It may have been deleted after reading the library.
 		signal.throwIfAborted();
 		const { data, error } = await client
 			.from("wrapped_reports")
@@ -123,13 +151,15 @@ export async function syncWrappedLibrary(
 		if (data.length) {
 			await markWrappedUploaded(owner, entry.id);
 		} else {
-			// Simultaneous yearly generation can produce different snapshots with the same ID.
+			// An existing snapshot or deletion takes precedence over a delayed upload.
 			const existing = await readCloudWrapped(owner, entry.id, signal);
-			if (!existing) throw new Error("Could not read the synced Wrapped.");
-			await cacheCloudWrapped(owner, existing);
+			if (existing === "deleted") await removeSavedWrapped(owner, entry.id);
+			else if (existing) await cacheCloudWrapped(owner, existing);
+			else throw new Error("Could not read the synced Wrapped.");
 		}
 	}
 	const entries: WrappedSummary[] = [];
+	const deletedIds: string[] = [];
 	for (let offset = 0; ; offset += PAGE_SIZE) {
 		signal.throwIfAborted();
 		const { data, error } = await client
@@ -141,9 +171,12 @@ export async function syncWrappedLibrary(
 			.abortSignal(signal);
 		signal.throwIfAborted();
 		if (error) throw new Error(error.message);
-		entries.push(...data.map(summary));
+		for (const row of data) {
+			if (row.deleted) deletedIds.push(row.id);
+			else entries.push(summary(row));
+		}
 		if (data.length < PAGE_SIZE) break;
 	}
-	await cacheWrappedSummaries(owner, entries);
+	await cacheWrappedSummaries(owner, entries, deletedIds);
 	return (await listSavedWraps(owner)).filter(({ pending }) => pending).length;
 }

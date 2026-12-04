@@ -6,8 +6,11 @@ import {
 	type DownloadQuality,
 	selectDownloadAudioFormat,
 } from "../downloads/download-quality";
+import type { AudioStreamSession } from "../player/media-buffer";
 import { botguardService } from "./botguard-service";
 import { youtubeFetch } from "./youtube-fetch";
+
+const AUDIO_HIGH_WATER_MARK = 256 * 1024;
 
 export async function createSabrAudioSource(
 	videoId: string | undefined,
@@ -55,10 +58,10 @@ export async function createSabrAudioSource(
 			clientVersion: client.clientVersion,
 		},
 		formats: streaming.adaptive_formats.map(buildSabrFormat),
-		audioHighWaterMark: 256 * 1024,
+		audioHighWaterMark: AUDIO_HIGH_WATER_MARK,
 		videoHighWaterMark: 0,
 	};
-	return (startTimeMs = 0) => {
+	return (startTimeMs = 0): AudioStreamSession & { contentLength: number } => {
 		const stream = new SabrStream(config);
 		try {
 			const { audioStream, selectedFormats } = stream.start({
@@ -73,10 +76,23 @@ export async function createSabrAudioSource(
 			const format = selectedFormats.audioFormat;
 			const mime = format?.mimeType;
 			if (!mime) throw new Error("SABR audio format is missing");
+			let readThrough = (_milliseconds: number) => false;
+			stream.once("trackStateUpdate", ({ audio }) => {
+				readThrough = (milliseconds) => {
+					const range = audio.bufferedRangeSummary;
+					// The segment has to leave the SABR queue before a caller can retain it.
+					return (
+						!!range &&
+						range.startTimeMs + range.durationMs >= milliseconds &&
+						audio.streamDesiredSize === AUDIO_HIGH_WATER_MARK
+					);
+				};
+			});
 			return {
 				audio: audioStream as ReadableStream<Uint8Array>,
 				mime,
 				contentLength: format.contentLength ?? 0,
+				readThrough: (milliseconds: number) => readThrough(milliseconds),
 				dispose: () => {
 					void stream.abort().catch(() => undefined);
 				},

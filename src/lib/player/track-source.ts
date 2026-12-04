@@ -15,18 +15,28 @@ import type { DeckSource, PlaybackDeck } from "./playback-deck";
 
 export interface LoadedTrack {
 	song: Song;
+	videoId?: string;
 	videoInfo?: YT.VideoInfo;
 	description?: string;
 	artwork?: string;
 }
 
+type TrackSourceOptions = {
+	intent: "play" | "prepare" | "preload";
+	background?: boolean;
+	preferKnownVideo?: boolean;
+	signal: AbortSignal;
+};
+
 export async function loadTrack(
 	deck: PlaybackDeck,
 	song: Song,
-	options: {
-		intent: "play" | "prepare" | "preload";
-		preview?: { seconds?: number; background: boolean };
-		signal: AbortSignal;
+	options: Omit<TrackSourceOptions, "background"> & {
+		preview?: {
+			seconds?: number;
+			background: boolean;
+			startAt?: (videoId: string | undefined, duration: number) => number;
+		};
 		volume: () => number;
 		onPlaybackError: (error: unknown) => void;
 	},
@@ -39,24 +49,52 @@ export async function loadTrack(
 		preview: !!preview,
 		previewEnd: preview?.seconds,
 	};
+	const { track } = await prepareTrackSource(
+		song,
+		{
+			intent,
+			signal,
+			background: preview?.background,
+			preferKnownVideo: options.preferKnownVideo,
+		},
+		(source) =>
+			deck.mount(source, {
+				...mount,
+				previewStart: preview?.startAt?.(source.videoId, source.duration),
+			}),
+	);
+	return track;
+}
+
+export async function prepareTrackSource<T>(
+	song: Song,
+	{ intent, signal, background, preferKnownVideo }: TrackSourceOptions,
+	prepare: (source: DeckSource) => Promise<T>,
+): Promise<{ track: LoadedTrack; prepared: T }> {
 	await hydrateDownloads();
 	signal.throwIfAborted();
 	const entry = getDownloadEntry(song.id);
-	if (entry) {
+	const fromDownload = async () => {
+		if (!entry) return;
 		const source: DeckSource = {
 			kind: "file",
 			path: entry.path,
-			duration: parseDuration(song.duration),
+			duration: parseDuration(entry.duration ?? song.duration),
+			videoId: isVideoId(entry.videoId) ? entry.videoId : undefined,
 		};
 		try {
-			await deck.mount(source, mount);
+			const prepared = await prepare(source);
 			signal.throwIfAborted();
 			return {
-				song: entry.description
-					? applySongDescription(song, entry.description)
-					: song,
-				description: entry.description ?? undefined,
-				artwork: entry.thumbnail ?? undefined,
+				prepared,
+				track: {
+					videoId: source.videoId,
+					song: entry.description
+						? applySongDescription(song, entry.description)
+						: song,
+					description: entry.description ?? undefined,
+					artwork: entry.thumbnail ?? undefined,
+				},
 			};
 		} catch (error) {
 			signal.throwIfAborted();
@@ -67,12 +105,36 @@ export async function loadTrack(
 				error,
 			);
 		}
+	};
+	// Older downloads may contain YouTube's paired album track under the
+	// original video's ID. Prefer verified media when seeking to a saved cue.
+	const deferred = preferKnownVideo && entry && !isVideoId(entry.videoId);
+	const local = deferred ? undefined : await fromDownload();
+	if (local) return local;
+	try {
+		return await prepareStreamTrack(
+			song,
+			{ intent, signal, background },
+			prepare,
+		);
+	} catch (error) {
+		signal.throwIfAborted();
+		const fallback = deferred ? await fromDownload() : undefined;
+		if (fallback) return fallback;
+		throw error;
 	}
+}
+
+async function prepareStreamTrack<T>(
+	song: Song,
+	{ intent, signal, background }: TrackSourceOptions,
+	prepare: (source: DeckSource) => Promise<T>,
+): Promise<{ track: LoadedTrack; prepared: T }> {
 	if (!isVideoId(song.id))
 		throw new Error(`Invalid video id "${song.id}" for "${song.title}"`);
 	const [stream, { createSabrAudioSource }] = await Promise.all([
 		intent === "prepare"
-			? getSongStream(song.id, signal, preview?.background)
+			? getSongStream(song.id, signal, background)
 			: getPlaybackStream(song.id, signal),
 		import("@/lib/youtube/sabr-source"),
 	]);
@@ -100,12 +162,13 @@ export async function loadTrack(
 	const source: DeckSource = {
 		kind: "stream",
 		duration: info.duration ?? 0,
+		videoId,
 		open: (signal) =>
 			createSabrAudioSource(videoId, videoInfo, innertube, signal, {
-				background: preview?.background,
+				background,
 			}),
 	};
-	await deck.mount(source, mount);
+	const prepared = await prepare(source);
 	signal.throwIfAborted();
 	const best = biggestThumb(info.thumbnail);
 	// Keep the square artwork from music listings when YouTube returns a video thumbnail.
@@ -116,5 +179,8 @@ export async function loadTrack(
 			: info.category === "Music"
 				? hiResThumb(best.url)
 				: best.url);
-	return { videoInfo, song, description, artwork };
+	return {
+		track: { videoId, videoInfo, song, description, artwork },
+		prepared,
+	};
 }

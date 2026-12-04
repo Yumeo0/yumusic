@@ -92,6 +92,7 @@ export interface AudioStreamSession {
 	audio: ReadableStream<Uint8Array>;
 	mime: string;
 	dispose: () => void;
+	readThrough?: (milliseconds: number) => boolean;
 }
 
 /**

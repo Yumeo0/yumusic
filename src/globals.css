@@ -255,6 +255,23 @@
 	--background: var(--story-bright);
 }
 
+[data-artwork-theme] {
+	--story-paper: color-mix(in oklab, #faf5ee 78%, var(--story-cover-color));
+	--story-bright: color-mix(in oklab, #f8f6f2 65%, var(--story-cover-color));
+	--story-night: color-mix(in oklab, #10111b 64%, var(--story-cover-color));
+	--story-ink: color-mix(in oklab, #12131d 90%, var(--story-cover-color));
+	--story-mark: color-mix(
+		in oklab,
+		var(--story-ink) 70%,
+		var(--story-cover-color)
+	);
+}
+
+[data-artwork-theme][data-tone="night"] {
+	--story-accent: color-mix(in oklab, #ffffff 76%, var(--story-cover-color));
+	--story-mark: color-mix(in oklab, #ffffff 55%, var(--story-cover-color));
+}
+
 .wrapped-story-header {
 	padding-top: calc(0.5rem + var(--safe-area-top));
 	padding-left: max(clamp(1.25rem, 4vw, 4rem), var(--safe-area-left));
@@ -266,7 +283,8 @@
 	pointer-events: auto;
 }
 
-.wrapped-story-header :where(nav span, button svg) {
+.wrapped-story-header
+	:where(nav span, button:not(.wrapped-story-playback) svg) {
 	filter: drop-shadow(0 1px 1px var(--background));
 }
 

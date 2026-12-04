@@ -23,6 +23,7 @@ import {
 	useRoomRole,
 	useRoomUsername,
 } from "@/lib/listen-together/room";
+import { getCatalogTrack } from "@/lib/music/catalog";
 import type { Song } from "@/lib/music/song";
 import { LISTEN_GRACE_SECONDS, listeningSession } from "@/lib/player/listening";
 import { NativeAudioElement, nativeAudio } from "@/lib/player/native-audio";
@@ -251,6 +252,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 			? (selectedTrackMeta?.meta ?? null)
 			: null;
 	const [videoInfo, setVideoInfo] = useState<YT.VideoInfo | null>(null);
+	const [playingVideoId, setPlayingVideoId] = useState<string | null>(null);
 	const streamed = videoInfo !== null;
 	useEffect(() => {
 		if (!currentSongId) return;
@@ -278,6 +280,32 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 		setQueueState((songs) => songs.map(enrich));
 		setAutoplayTracks((songs) => songs.map(enrich));
 	}, [currentSongId, currentTrackMeta, streamed]);
+	useEffect(() => {
+		if (
+			!playingVideoId ||
+			!currentSongId ||
+			selectedTrackMeta?.songId !== currentSongId ||
+			currentTrackMeta?.artists.some(({ id }) => id)
+		)
+			return;
+		let cancelled = false;
+		void getCatalogTrack(playingVideoId).then((track) => {
+			const artist = track?.artist;
+			if (cancelled || !artist?.youtubeId) return;
+			const enrich = (song: Song) =>
+				song.id === currentSongId && !song.artistId
+					? applyArtistCredits(song, [
+							{ name: artist.name, id: artist.youtubeId },
+						])
+					: song;
+			setCurrentSong((song) => song && enrich(song));
+			setQueueState((songs) => songs.map(enrich));
+			setAutoplayTracks((songs) => songs.map(enrich));
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, [currentSongId, playingVideoId, selectedTrackMeta, currentTrackMeta]);
 	const [isPlaying, setIsPlaying] = useState(false);
 	const [queue, setQueueState] = useState<Song[]>([]);
 	const [currentIndex, setCurrentIndex] = useState(-1);
@@ -459,9 +487,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 				);
 			}
 
-			const { artwork, song, videoInfo } = incoming;
+			const { artwork, song, videoInfo, videoId } = incoming;
 			setCurrentSong(artwork ? { ...song, thumbnail: artwork } : song);
 			setVideoInfo(videoInfo ?? null);
+			setPlayingVideoId(videoId ?? null);
 			setIsPlaying(true);
 
 			oldDeck.reset();
@@ -883,10 +912,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 			setIsPlaying(false);
 			setCurrentSong(song);
 			setVideoInfo(null);
+			setPlayingVideoId(null);
 			try {
 				const {
 					artwork,
 					videoInfo: streamInfo,
+					videoId,
 					song: played,
 					description,
 				} = await loadTrack(deck, song, {
@@ -921,6 +952,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 					return artwork ? { ...current, thumbnail: artwork } : current;
 				});
 				setVideoInfo(streamInfo ?? null);
+				setPlayingVideoId(videoId ?? null);
 				setIsPlaying(!exact && deck.ref.current?.paused === false);
 			} catch (error) {
 				if (!signal.aborted) {
@@ -1264,6 +1296,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 					setIsPlaying(false);
 					setCurrentSong(null);
 					setVideoInfo(null);
+					setPlayingVideoId(null);
 					const deck = decksRef.current[activeDeckRef.current];
 					deck.reset();
 					setCurrentIndex(-1);
@@ -1342,6 +1375,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 			decksRef.current[activeDeckRef.current].reset();
 			setIsPlaying(false);
 			setVideoInfo(null);
+			setPlayingVideoId(null);
 			setCurrentSong(song);
 			setQueueState(songs);
 			setCurrentIndex(index);
@@ -1409,7 +1443,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 				songs ? selectionAction([song, ...songs], 0) : { type: "play", song },
 			),
 			playQueue: localControl(playQueue, selectionAction),
-			playingVideoId: videoInfo?.basic_info.id ?? null,
+			playingVideoId,
 			queue,
 			currentIndex,
 			autoplayTracks,
@@ -1478,7 +1512,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 			activeMedia,
 			play,
 			playQueue,
-			videoInfo,
+			playingVideoId,
 			queue,
 			currentIndex,
 			autoplayTracks,

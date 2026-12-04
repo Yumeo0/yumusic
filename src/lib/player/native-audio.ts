@@ -147,12 +147,15 @@ export class NativeAudioElement extends EventTarget {
 		return Math.min(this.duration || Infinity, this.position + elapsed);
 	}
 	set currentTime(value: number) {
+		void this.seek(value).catch(this.failed);
+	}
+	async seek(value: number) {
 		if (!Number.isFinite(value)) return;
 		this.position = Math.max(0, Math.min(this.duration || Infinity, value));
 		this.seekTarget = this.position;
 		this.seeking = true;
 		this.emit("seeking");
-		void this.command("seek", { value: this.position }).catch(this.failed);
+		await this.command("seek", { value: this.position });
 	}
 	get volume() {
 		return this.level;

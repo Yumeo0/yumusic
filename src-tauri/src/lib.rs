@@ -13,6 +13,8 @@ mod proxy;
 mod session_window;
 mod sync_oauth;
 mod youtube_session;
+#[cfg(desktop)]
+mod wrapped_audio;
 
 #[cfg(any(desktop, all(debug_assertions, feature = "mcp-bridge")))]
 use tauri::Manager;
@@ -130,6 +132,12 @@ pub fn run() {
 			Ok(())
 		})
 		.invoke_handler(tauri::generate_handler![
+			#[cfg(desktop)]
+			wrapped_audio::analyze_wrapped_audio,
+			#[cfg(desktop)]
+			wrapped_audio::cancel_wrapped_audio,
+			#[cfg(desktop)]
+			wrapped_audio::wrapped_audio_supported,
 			incoming_links::take_pending_links,
 			haptics::mobile_haptic,
 			sync_oauth::begin_sync_oauth,

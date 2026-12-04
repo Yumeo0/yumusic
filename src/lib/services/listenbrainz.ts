@@ -8,6 +8,7 @@
  */
 
 import packageJson from "../../../package.json";
+import { getCatalogTrack } from "../music/catalog";
 import { LruCache } from "../utils/lru-cache";
 import { isVideoId } from "../youtube/youtube.utils";
 import {
@@ -33,6 +34,7 @@ export interface ListenPayload {
 	artistName: string;
 	album?: string;
 	videoId?: string;
+	durationSeconds?: number;
 	mbids?: RecordingMbids | null;
 	/** Unix seconds — omitted for "playing now" listens. */
 	listenedAt?: number;
@@ -88,9 +90,14 @@ class MbRequestError extends Error {
  * search server reports load with 503/429; one spaced retry usually gets
  * through, while 4xx query errors are final.
  */
-function mbRequest<T>(url: string, attempt = 0): Promise<T> {
+function mbRequest<T>(
+	url: string,
+	attempt = 0,
+	signal?: AbortSignal,
+): Promise<T> {
 	const run = mbQueue.then(async () => {
-		const res = await fetch(url);
+		signal?.throwIfAborted();
+		const res = await fetch(url, { signal });
 		if (!res.ok) throw new MbRequestError(res.status);
 		return (await res.json()) as T;
 	});
@@ -99,15 +106,45 @@ function mbRequest<T>(url: string, attempt = 0): Promise<T> {
 		() => new Promise((resolve) => setTimeout(resolve, MB_SPACING_MS)),
 	);
 	return run.catch((error) => {
+		signal?.throwIfAborted();
 		const retriable =
 			!(error instanceof MbRequestError) ||
 			error.status === 429 ||
 			error.status >= 500;
 		if (retriable && attempt < MB_RETRY_LIMIT) {
-			return mbRequest<T>(url, attempt + 1);
+			return mbRequest<T>(url, attempt + 1, signal);
 		}
 		throw error;
 	});
+}
+
+const artistEnglishNames = new LruCache<string, string | null>(CACHE_MAX);
+
+export async function musicBrainzEnglishArtistName(
+	id: string,
+	signal: AbortSignal,
+) {
+	const cached = artistEnglishNames.get(id);
+	if (cached !== undefined) return cached ?? undefined;
+	const { aliases } = await mbRequest<{
+		aliases?: {
+			name?: string;
+			locale?: string | null;
+			primary?: boolean;
+			ended?: boolean;
+		}[];
+	}>(
+		`${MB_API}/artist/${encodeURIComponent(id)}?inc=aliases&fmt=json`,
+		0,
+		signal,
+	);
+	const english = aliases?.filter(
+		(alias) =>
+			alias.name && !alias.ended && /^en(?:[-_]|$)/i.test(alias.locale ?? ""),
+	);
+	const alias = (english?.find(({ primary }) => primary) ?? english?.[0])?.name;
+	artistEnglishNames.set(id, alias ?? null);
+	return alias;
 }
 
 /** MusicBrainz artist search hit (fields used here). */
@@ -299,10 +336,27 @@ export async function findRecording(
 	artistName: string,
 	durationSec: number,
 	featuringArtists: string[] = [],
+	videoId?: string,
 ): Promise<RecordingMbids | null> {
 	const key =
 		`${artistName}::${trackName}::${[...featuringArtists].sort().join(",")}`.toLowerCase();
 	const memory = memoryCache.get(key);
+	if (isVideoId(videoId)) {
+		const linked = await getCatalogTrack(videoId).catch(() => null);
+		if (linked?.recording) {
+			const local = memory ?? readCache<RecordingMbids>(MBID_CACHE_KEY)[key];
+			const primary = linked.artist?.musicbrainzId;
+			if (local?.recording === linked.recording) {
+				return primary && !local.artists?.length
+					? { ...local, artists: [primary] }
+					: local;
+			}
+			return {
+				recording: linked.recording,
+				...(primary ? { artists: [primary] } : {}),
+			};
+		}
+	}
 	if (memory !== undefined) return memory;
 	if (failedLookups.has(key)) return null;
 	const stored = readCache<RecordingMbids>(MBID_CACHE_KEY)[key];
@@ -415,6 +469,11 @@ export async function submitListen(payload: ListenPayload): Promise<void> {
 			track_name: payload.trackName,
 			...(payload.album ? { release_name: payload.album } : {}),
 			additional_info: {
+				...(payload.durationSeconds &&
+				Number.isFinite(payload.durationSeconds) &&
+				payload.durationSeconds > 0
+					? { duration_ms: Math.round(payload.durationSeconds * 1000) }
+					: {}),
 				...(payload.mbids ? { recording_mbid: payload.mbids.recording } : {}),
 				...(payload.mbids?.artists?.length
 					? { artist_mbids: payload.mbids.artists }

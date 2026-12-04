@@ -2,8 +2,13 @@ import type { Song } from "../music/song";
 import { NativeAudioElement } from "../player/native-audio";
 import { PlaybackDeck, type PlaybackMedia } from "../player/playback-deck";
 import { loadTrack } from "../player/track-source";
-import { wrappedAlbumCandidates, wrappedSongCandidates } from "./soundtrack";
+import { type SavedWrappedCue, wrappedPreviewStart } from "./highlights";
+import type { PreparedWrappedSoundtrack } from "./prepare-soundtrack";
+import { resolveWrappedCue } from "./soundtrack";
 import { WRAPPED_FADE_SECONDS, type WrappedCue } from "./story";
+
+const HANDOFF_WAIT_MS = 1_500;
+const CROSSFADE_TIMEOUT_MS = 3_500;
 
 type Status =
 	| "loading"
@@ -20,12 +25,13 @@ export type WrappedAudioState = {
 };
 type Job = {
 	cue: WrappedCue;
-	fullTrack?: boolean;
 	controller: AbortController;
 	status: Status;
 	song?: Song;
 	trackId?: string;
-	starting?: boolean;
+	startAt?: number;
+	starting?: object;
+	rewinding?: Promise<void>;
 };
 type Slot = { media: PlaybackMedia; deck: PlaybackDeck; job?: Job };
 export type WrappedAudioSelection = {
@@ -34,7 +40,7 @@ export type WrappedAudioSelection = {
 	position: number;
 	playing: boolean;
 	background: boolean;
-	replay?: number;
+	seek?: number;
 };
 type Fade = {
 	from: Slot;
@@ -42,6 +48,7 @@ type Fade = {
 	frame: number;
 	progress: number;
 	native: boolean;
+	finish: (status: Status) => void;
 	timeout?: ReturnType<typeof setTimeout>;
 };
 
@@ -55,12 +62,15 @@ export class WrappedPreviewPlayer {
 	};
 	private active?: Slot;
 	private fade?: Fade;
+	private handoff?: { job: Job; timer: ReturnType<typeof setTimeout> };
 	private volume: number;
 
 	constructor(
 		media: PlaybackMedia[],
 		volume: number,
 		private readonly report: (state: WrappedAudioState) => void,
+		private readonly prepared?: PreparedWrappedSoundtrack,
+		private readonly clips: SavedWrappedCue[] = [],
 	) {
 		this.volume = volume;
 		this.slots = media.map((element) => ({
@@ -70,13 +80,23 @@ export class WrappedPreviewPlayer {
 	}
 
 	select(selection: WrappedAudioSelection) {
-		const rewound = selection.position < this.selection.position;
-		if (selection.replay !== this.selection.replay) {
-			this.cancelFade();
-			for (const slot of this.slots) this.release(slot);
-		}
+		const distance = selection.position - this.selection.position;
+		const rewound = distance < 0;
+		const seeking = selection.seek !== this.selection.seek;
+		const selected = this.find(selection.cue);
+		const job = selected?.job;
+		if (
+			selected &&
+			job &&
+			(distance || seeking) &&
+			(job.status === "blocked" ||
+				(job.status === "playing" && selected.media.paused && !this.fade))
+		)
+			job.status = "ready";
 		this.selection = selection;
-		this.sync(!rewound);
+		this.sync(
+			!rewound || !!(selection.cue && this.prepared?.get(selection.cue.key)),
+		);
 	}
 
 	setVolume(volume: number) {
@@ -94,6 +114,7 @@ export class WrappedPreviewPlayer {
 
 	dispose() {
 		this.selection = { position: 0, playing: false, background: false };
+		this.clearHandoff();
 		this.cancelFade();
 		for (const slot of this.slots) {
 			this.release(slot);
@@ -103,10 +124,7 @@ export class WrappedPreviewPlayer {
 
 	private find(cue: WrappedCue | undefined) {
 		return cue
-			? this.slots.find(
-					({ job }) =>
-						job?.cue.key === cue.key && (!cue.fullTrack || job.fullTrack),
-				)
+			? this.slots.find(({ job }) => job?.cue.key === cue.key)
 			: undefined;
 	}
 
@@ -124,6 +142,7 @@ export class WrappedPreviewPlayer {
 	private pause(slot: Slot) {
 		const { job } = slot;
 		if (!job || (job.status !== "playing" && !job.starting)) return;
+		job.starting = undefined;
 		slot.media.pause();
 		if (job.status === "playing") job.status = "ready";
 	}
@@ -136,25 +155,52 @@ export class WrappedPreviewPlayer {
 		if (this.active === slot) this.active = undefined;
 	}
 
+	private clearHandoff() {
+		clearTimeout(this.handoff?.timer);
+		this.handoff = undefined;
+	}
+
+	private waitForHandoff(job: Job) {
+		if (this.handoff?.job === job) return;
+		this.clearHandoff();
+		this.handoff = {
+			job,
+			timer: setTimeout(() => this.sync(false), HANDOFF_WAIT_MS),
+		};
+	}
+
 	private sync(keepOutgoingWhileLoading = true) {
 		const { cue, next, playing } = this.selection;
 		let wanted = this.find(cue);
-		if (this.fade && (this.fade.to !== wanted || !playing))
-			this.cancelFade(wanted);
+		if (this.fade && (this.fade.to !== wanted || !playing)) {
+			const keepPlaying =
+				playing &&
+				cue &&
+				this.prepared?.get(cue.key) &&
+				this.fade.from.job?.status === "playing";
+			this.cancelFade(keepPlaying ? this.fade.from : wanted, !!keepPlaying);
+		}
 		if (this.fade) return this.emit();
 
 		const outgoing = this.active;
 		if (outgoing && outgoing !== wanted) {
-			const track = cue?.tracks[0];
+			const prepared = cue && this.prepared?.get(cue.key);
+			// A queued cue's preferred ID can differ from the recording that actually loads.
+			const track =
+				cue && !this.prepared?.has(cue.key) ? cue.tracks[0] : undefined;
 			const cachedSong = track && this.known.get(track.id);
 			const matchingSong =
-				wanted?.job?.song?.id ?? cachedSong?.id ?? track?.videoId;
+				wanted?.job?.song?.id ??
+				(prepared && !(prepared instanceof Promise)
+					? prepared.song.id
+					: undefined) ??
+				cachedSong?.id ??
+				track?.videoId;
 			if (
 				cue &&
 				outgoing.job?.song &&
 				outgoing.job.song.id !== cue.avoidSongId &&
 				outgoing.job.song.id === matchingSong &&
-				(!cue.fullTrack || outgoing.job.fullTrack) &&
 				outgoing.job.status !== "ended" &&
 				outgoing.job.status !== "unavailable"
 			) {
@@ -169,17 +215,20 @@ export class WrappedPreviewPlayer {
 						wanted = this.prepare(cue);
 					}
 					if (wanted?.job?.status === "ready") {
+						this.clearHandoff();
 						this.crossfade(outgoing, wanted);
 						return this.emit();
 					}
-					// A rewind should stop the outgoing preview while the earlier cue loads.
-					if (keepOutgoingWhileLoading && wanted?.job?.status === "loading")
+					if (keepOutgoingWhileLoading && wanted?.job?.status === "loading") {
+						this.waitForHandoff(wanted.job);
 						return this.emit();
+					}
 				}
 				this.release(outgoing);
 			}
 		}
 
+		this.clearHandoff();
 		const future = this.find(next);
 		for (const slot of this.slots) {
 			if (slot !== wanted && slot !== future && slot.job) this.release(slot);
@@ -187,7 +236,9 @@ export class WrappedPreviewPlayer {
 		if (cue && !wanted) wanted = this.prepare(cue);
 		this.active = wanted;
 		if (wanted) {
-			if (playing && wanted.job?.status === "ready") this.start(wanted);
+			const status = wanted.job?.status;
+			if (playing && (status === "ready" || status === "ended"))
+				this.start(wanted);
 			if (!playing) this.pause(wanted);
 		}
 		if (next && next.key !== cue?.key && !future) this.prepare(next);
@@ -199,7 +250,6 @@ export class WrappedPreviewPlayer {
 		if (!slot) return undefined;
 		const job: Job = {
 			cue,
-			fullTrack: cue.fullTrack,
 			controller: new AbortController(),
 			status: "loading",
 		};
@@ -208,7 +258,13 @@ export class WrappedPreviewPlayer {
 		slot.media.addEventListener(
 			"ended",
 			() => {
+				if (!slot.media.ended) return;
+				job.starting = undefined;
 				job.status = "ended";
+				if (this.fade?.to === slot && !this.fade.native) {
+					this.fade.finish("ended");
+					return;
+				}
 				this.sync();
 			},
 			{ signal },
@@ -230,109 +286,113 @@ export class WrappedPreviewPlayer {
 
 	private async load(slot: Slot, job: Job) {
 		const { signal } = job.controller;
-		const { album, tracks } = job.cue;
-		const tried = new Set<string>();
-		const trySong = async (song: Song) => {
+		const onPlaybackError = () => {
+			if (signal.aborted) return;
+			job.status = "unavailable";
+			this.sync();
+		};
+		if (this.prepared?.has(job.cue.key)) {
+			const prepared = await this.prepared.get(job.cue.key);
 			signal.throwIfAborted();
-			if (song.id === job.cue.avoidSongId || tried.has(song.id)) return false;
-			tried.add(song.id);
-			const attempt = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
-			const reset = () => slot.deck.reset();
-			attempt.addEventListener("abort", reset, { once: true });
-			try {
-				await loadTrack(slot.deck, song, {
-					intent: "prepare",
-					preview: {
-						seconds: job.fullTrack ? undefined : job.cue.seconds,
-						background:
-							this.selection.background ||
-							this.selection.cue?.key !== job.cue.key,
-					},
-					signal: attempt,
-					volume: () => this.volume,
-					onPlaybackError: () => {
-						if (signal.aborted) return;
-						job.status = "unavailable";
-						this.sync();
-					},
-				});
-				attempt.throwIfAborted();
-				return true;
-			} catch {
-				signal.throwIfAborted();
-				slot.deck.reset();
-				return false;
-			} finally {
-				attempt.removeEventListener("abort", reset);
-			}
-		};
-		const tryAlbum = async () => {
-			if (!album) return;
-			try {
-				for await (const song of wrappedAlbumCandidates(
-					album,
-					tracks,
-					signal,
-				)) {
-					if (await trySong(song)) return song;
-				}
-			} catch {
-				signal.throwIfAborted();
-			}
-		};
-
-		const favorite = tracks[0];
-		const catalogFirst =
-			album &&
-			(!favorite || (!favorite.videoId && !this.known.get(favorite.id)));
-		if (catalogFirst) {
-			const song = await tryAlbum();
-			if (song) return song;
+			if (!prepared) return;
+			job.trackId = prepared.trackId;
+			job.startAt = prepared.startAt;
+			await slot.deck.mount(prepared.source, {
+				autoPlay: false,
+				preview: true,
+				previewStart: job.startAt,
+				volume: () => this.volume,
+				onPlaybackError,
+			});
+			return prepared.song;
 		}
-		for (const track of tracks) {
-			const preferred = this.known.get(track.id);
-			if (preferred === null) continue;
-			try {
-				let matched = false;
-				for await (const song of wrappedSongCandidates(
-					track,
-					signal,
-					preferred,
-				)) {
-					matched = true;
-					if (!(await trySong(song))) continue;
-					this.known.set(track.id, song);
-					job.trackId = track.id;
-					return song;
+		for (const clip of this.clips)
+			if (clip.trackId && !this.known.has(clip.trackId))
+				this.known.set(clip.trackId, clip.song);
+		const resolved = await resolveWrappedCue(
+			job.cue,
+			this.known,
+			signal,
+			async (song) => {
+				const attempt = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
+				const reset = () => slot.deck.reset();
+				attempt.addEventListener("abort", reset, { once: true });
+				try {
+					const track = await loadTrack(slot.deck, song, {
+						intent: "prepare",
+						preferKnownVideo: this.clips.some(
+							({ song: saved, highlight }) =>
+								saved.id === song.id && !!highlight,
+						),
+						preview: {
+							background:
+								this.selection.background ||
+								this.selection.cue?.key !== job.cue.key,
+							startAt: (videoId, duration) => {
+								const clip = this.clips.find(
+									({ song, highlight }) => song.id === videoId && !!highlight,
+								);
+								job.startAt = wrappedPreviewStart(clip?.highlight, duration);
+								return job.startAt;
+							},
+						},
+						signal: attempt,
+						volume: () => this.volume,
+						onPlaybackError,
+					});
+					attempt.throwIfAborted();
+					return track;
+				} catch {
+					signal.throwIfAborted();
+					slot.deck.reset();
+				} finally {
+					attempt.removeEventListener("abort", reset);
 				}
-				if (!matched) this.known.set(track.id, null);
-			} catch {
-				signal.throwIfAborted();
-			}
-		}
-		if (!catalogFirst) return tryAlbum();
+			},
+		);
+		job.trackId = resolved?.trackId;
+		return resolved?.song;
 	}
 
 	private start(slot: Slot) {
 		const { job } = slot;
 		if (!job || job.starting) return;
-		job.starting = true;
+		const rewind = job.status === "ended";
+		if (rewind) job.status = "ready";
+		const attempt = {};
+		job.starting = attempt;
+		const current = () => slot.job === job && job.starting === attempt;
 		slot.media.volume = this.volume;
-		void slot.deck
-			.play()
+		const start = async () => {
+			if (rewind) {
+				const startAt = job.startAt ?? 0;
+				if (slot.media instanceof NativeAudioElement)
+					job.rewinding = slot.media.seek(startAt);
+				else slot.media.currentTime = startAt;
+			}
+			if (job.rewinding) {
+				await job.rewinding;
+				if (!current() || !this.selection.playing || this.active !== slot)
+					return false;
+				job.rewinding = undefined;
+			}
+			return slot.deck.play();
+		};
+		void start()
 			.then((started) => {
-				if (slot.job !== job || !this.selection.playing || this.active !== slot)
+				if (!current() || !this.selection.playing || this.active !== slot)
 					return;
 				job.status = started ? "playing" : "blocked";
 				this.emit();
 			})
 			.catch(() => {
-				if (slot.job !== job) return;
+				if (!current()) return;
 				job.status = "unavailable";
 				this.emit();
 			})
 			.finally(() => {
-				job.starting = false;
+				if (!current()) return;
+				job.starting = undefined;
 				if (
 					slot.job === job &&
 					this.active === slot &&
@@ -348,18 +408,9 @@ export class WrappedPreviewPlayer {
 		if (!incoming) return;
 		const media = from.media;
 		const next = to.media;
-		const fade: Fade = {
-			from,
-			to,
-			frame: 0,
-			progress: 0,
-			native:
-				media instanceof NativeAudioElement &&
-				next instanceof NativeAudioElement,
-		};
-		this.fade = fade;
 		const finish = (status: Status) => {
 			if (this.fade !== fade || to.job !== incoming) return;
+			if (fade.frame) cancelAnimationFrame(fade.frame);
 			clearTimeout(fade.timeout);
 			this.fade = undefined;
 			this.release(from);
@@ -369,30 +420,49 @@ export class WrappedPreviewPlayer {
 				incoming.status = status;
 			this.sync();
 		};
+		const fade: Fade = {
+			from,
+			to,
+			frame: 0,
+			progress: 0,
+			native:
+				media instanceof NativeAudioElement &&
+				next instanceof NativeAudioElement,
+			finish,
+		};
+		this.fade = fade;
 		if (
 			media instanceof NativeAudioElement &&
 			next instanceof NativeAudioElement
 		) {
 			incoming.status = "playing";
-			fade.timeout = setTimeout(() => finish("ready"), 3_500);
+			fade.timeout = setTimeout(() => finish("ready"), CROSSFADE_TIMEOUT_MS);
 			media.crossfadeTo(next, WRAPPED_FADE_SECONDS, (completed) =>
 				finish(completed ? "playing" : "ready"),
 			);
 			return;
 		}
+		fade.timeout = setTimeout(
+			() => finish(incoming.status === "playing" ? "playing" : "ready"),
+			CROSSFADE_TIMEOUT_MS,
+		);
 		next.volume = 0;
 		void to.deck
 			.play()
 			.then((started) => {
 				if (this.fade !== fade) return;
-				if (!started) return finish("blocked");
+				if (!started) return finish("ready");
 				incoming.status = "playing";
 				this.emit();
-				const begin = performance.now();
+				let begin: number | undefined;
 				const animate = (now: number) => {
+					begin ??= now;
 					fade.progress = Math.min(
 						1,
-						(now - begin) / (WRAPPED_FADE_SECONDS * 1000),
+						Math.max(
+							fade.progress,
+							(now - begin) / (WRAPPED_FADE_SECONDS * 1000),
+						),
 					);
 					this.setFadeLevels(fade);
 					if (fade.progress === 1) finish("playing");
@@ -409,13 +479,17 @@ export class WrappedPreviewPlayer {
 		to.media.volume = this.volume * Math.sin(angle);
 	}
 
-	private cancelFade(keep?: Slot) {
+	private cancelFade(keep?: Slot, keepPlaying = false) {
 		const fade = this.fade;
 		if (!fade) return;
 		this.fade = undefined;
-		cancelAnimationFrame(fade.frame);
+		if (fade.frame) cancelAnimationFrame(fade.frame);
 		clearTimeout(fade.timeout);
 		for (const slot of [fade.from, fade.to]) {
+			if (slot === keep && keepPlaying) {
+				slot.media.volume = this.volume;
+				continue;
+			}
 			slot.media.pause();
 			slot.media.volume = this.volume;
 			if (slot !== keep) this.release(slot);

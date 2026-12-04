@@ -16,10 +16,17 @@ function nativeDeck() {
 		append: async () => true,
 	});
 	const deck = new PlaybackDeck({ current: media });
-	const ready = (id: unknown) =>
+	const ready = (id: unknown, position = 0) =>
 		events.dispatchEvent(
 			new CustomEvent(NATIVE_AUDIO_EVENT, {
-				detail: { type: "state", deck: 0, id, ready: true, paused: true },
+				detail: {
+					type: "state",
+					deck: 0,
+					id,
+					ready: true,
+					paused: true,
+					position,
+				},
 			}),
 		);
 	const fail = (id: unknown, message: string) =>
@@ -57,6 +64,26 @@ test("playing a prepared native deck uses the existing media id without reloadin
 		expect(await deck.play()).toBe(true);
 		expect(commands.filter((command) => command.op === "load")).toHaveLength(1);
 		expect(commands.at(-1)).toMatchObject({ op: "play", id });
+	} finally {
+		deck.reset();
+		media.dispose();
+	}
+});
+
+test("a Wrapped deck waits for the chorus seek before it can play", async () => {
+	const { deck, media, commands, ready } = nativeDeck();
+	try {
+		const mounting = deck.mount(local, { ...prepare, previewStart: 26.4 });
+		const id = commands.find((command) => command.op === "load")?.id;
+		ready(id);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(commands.at(-1)).toMatchObject({ op: "seek", id, value: 26.4 });
+		expect(deck.ready).toBe(false);
+		ready(id, 26.4);
+		await mounting;
+		expect(deck.ready).toBe(true);
+		expect(media.currentTime).toBe(26.4);
+		expect(media.paused).toBe(true);
 	} finally {
 		deck.reset();
 		media.dispose();

@@ -11,7 +11,13 @@ import {
 } from "@/lib/utils/title";
 
 export function ListenBrainzSync() {
-	const { currentSong, currentTrackMeta, activeMedia, duration } = usePlayer();
+	const {
+		currentSong,
+		currentTrackMeta,
+		activeMedia,
+		duration,
+		playingVideoId,
+	} = usePlayer();
 	const [settings] = useSettings();
 	const token = settings.listenbrainzToken.trim();
 	const enabled = settings.listenbrainz && token.length > 0;
@@ -33,7 +39,13 @@ export function ListenBrainzSync() {
 				mediaDuration && Number.isFinite(mediaDuration)
 					? mediaDuration
 					: duration;
-			void findRecording(title.main, artistName, recordingDuration, title.feats)
+			void findRecording(
+				title.main,
+				artistName,
+				recordingDuration,
+				title.feats,
+				playingVideoId ?? undefined,
+			)
 				// The MBID improves matching and cover art. A lookup failure still counts as a listen.
 				.catch(() => null)
 				.then((mbids) =>
@@ -42,7 +54,8 @@ export function ListenBrainzSync() {
 						trackName: title.trackName,
 						artistName,
 						album: currentTrackMeta?.album?.name,
-						videoId: currentSong.id,
+						videoId: playingVideoId ?? currentSong.id,
+						durationSeconds: recordingDuration,
 						mbids,
 						listenedAt: event === "scrobbled" ? startedAt : undefined,
 					}),
@@ -51,7 +64,15 @@ export function ListenBrainzSync() {
 					console.warn("[listenbrainz] Submission failed:", error),
 				);
 		});
-	}, [enabled, currentSong, currentTrackMeta, activeMedia, duration, token]);
+	}, [
+		enabled,
+		currentSong,
+		currentTrackMeta,
+		activeMedia,
+		duration,
+		playingVideoId,
+		token,
+	]);
 
 	return null;
 }

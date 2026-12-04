@@ -1,4 +1,5 @@
 import { Unzip, type UnzipFile, UnzipInflate } from "fflate";
+import { mbid } from "../music/musicbrainz";
 import {
 	ListenBrainzError,
 	listenBrainzRequest,
@@ -8,12 +9,17 @@ import { findYouTubeLink } from "../youtube/entity-links";
 import type { WrappedRange } from "./range";
 
 interface Credits {
+	duration_ms?: number;
+	duration?: number;
+	duration_played_ms?: number;
+	duration_played?: number;
 	artist_mbids?: string[];
 	artist_names?: string[];
 	recording_mbid?: string;
 	release_mbid?: string;
 	release_group_mbid?: string;
 	origin_url?: string;
+	music_service?: string;
 }
 
 interface Mapping extends Credits {
@@ -38,10 +44,13 @@ interface ListenRecord {
 
 export interface WrappedListen {
 	at: number;
+	durationSeconds?: number;
+	playedSeconds?: number;
 	title: string;
 	trackName: string;
+	titleFromYouTube?: boolean;
 	credit: string;
-	artists: { name: string; mbid?: string }[];
+	artists: { name: string; mbid?: string; alternateName?: string }[];
 	recording?: string;
 	videoId?: string;
 	album?: string;
@@ -55,12 +64,7 @@ export type WrappedProgress = (message: string) => void;
 const PAGE_SIZE = 1_000;
 const MAX_PAGES = 10;
 
-export function mbid(value: unknown): string | undefined {
-	return typeof value === "string" &&
-		/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(value)
-		? value.toLowerCase()
-		: undefined;
-}
+export { mbid };
 
 function name(value: unknown): string | undefined {
 	return typeof value === "string" ? value.trim() || undefined : undefined;
@@ -80,6 +84,14 @@ function normalize(row: ListenRecord): WrappedListen {
 	const track = row.track_metadata;
 	const mapped = track?.mbid_mapping;
 	const submitted = track?.additional_info;
+	const duration =
+		submitted?.duration_ms === undefined
+			? submitted?.duration
+			: submitted.duration_ms / 1000;
+	const played =
+		submitted?.duration_played_ms === undefined
+			? submitted?.duration_played
+			: submitted.duration_played_ms / 1000;
 	const origin = name(submitted?.origin_url);
 	const source = origin ? findYouTubeLink(origin) : undefined;
 	const linkedVideo =
@@ -94,7 +106,18 @@ function normalize(row: ListenRecord): WrappedListen {
 	if (Array.isArray(mapped?.artists)) {
 		for (const artist of mapped.artists) {
 			const label = name(artist?.artist_credit_name);
-			if (label) artists.push({ name: label, mbid: mbid(artist.artist_mbid) });
+			if (!label) continue;
+			const id = mbid(artist.artist_mbid);
+			const index = id ? (submitted?.artist_mbids?.indexOf(id) ?? -1) : -1;
+			const alternateName =
+				name(submitted?.artist_names?.[index]) ??
+				(mapped.artists.length === 1 ? credit : "");
+			artists.push({
+				name: label,
+				mbid: id,
+				alternateName:
+					alternateName && alternateName !== label ? alternateName : undefined,
+			});
 		}
 	}
 	if (artists.length === 0) {
@@ -112,10 +135,25 @@ function normalize(row: ListenRecord): WrappedListen {
 				mbid: ids.length === 1 ? mbid(ids[0]) : undefined,
 			});
 	}
+	const catalogTitle = name(mapped?.recording_name);
 	return {
 		at: row.listened_at,
-		title: name(mapped?.recording_name) ?? trackName,
+		durationSeconds:
+			duration && Number.isFinite(duration) && duration > 0
+				? duration
+				: undefined,
+		playedSeconds:
+			played !== undefined && Number.isFinite(played) && played >= 0
+				? played
+				: undefined,
+		title: catalogTitle ?? trackName,
 		trackName,
+		titleFromYouTube:
+			!catalogTitle &&
+			(!!linkedVideo ||
+				/^(?:music\.)?youtube(?:\.com)?$/i.test(
+					submitted?.music_service ?? "",
+				)),
 		credit,
 		artists,
 		recording: mbid(mapped?.recording_mbid) ?? mbid(submitted?.recording_mbid),
@@ -397,12 +435,13 @@ export async function loadWrappedHistory(
 	range: WrappedRange,
 	progress: WrappedProgress,
 	signal: AbortSignal,
+	{ allowExport = true } = {},
 ): Promise<WrappedListen[]> {
 	progress("Loading your ListenBrainz history…");
 	// The lifetime count only estimates the size of an all-time report. For
 	// bounded ranges, try the actual date window before queuing an export.
 	let accountCount = 0;
-	if (range.start === null) {
+	if (allowExport && range.start === null) {
 		const response = await listenBrainzRequest(
 			`/user/${encodeURIComponent(user)}/listen-count`,
 			token,
@@ -417,6 +456,8 @@ export async function loadWrappedHistory(
 		const history = await loadPages(user, token, range, progress, signal);
 		if (history) return history;
 	}
+	if (!allowExport)
+		throw new Error("The listen history exceeds the page limit.");
 	try {
 		return await loadExport(user, token, range, progress, signal);
 	} catch (error) {

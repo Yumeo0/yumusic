@@ -187,6 +187,7 @@ function WrappedBuilder({
 			history.current = { range: chosenRange, listens };
 			metadata.current ??= new WrappedMetadata();
 			const report = await generateWrapped({
+				owner,
 				username: account.username,
 				range: chosenRange,
 				sections,
@@ -269,12 +270,22 @@ function WrappedBuilder({
 						<h1 className="text-3xl font-bold tracking-tight sm:text-4xl">
 							Your Wraps
 						</h1>
-						<Link
-							className={buttonVariants({ variant: "outline" })}
-							to={{ search: "?create=1" }}
-						>
-							<Plus data-icon="inline-start" /> Create custom Wrap
-						</Link>
+						<div className="flex flex-wrap gap-2">
+							{import.meta.env.DEV && (
+								<Link
+									className={buttonVariants({ variant: "ghost" })}
+									to="/settings/wrapped/preview"
+								>
+									Developer preview
+								</Link>
+							)}
+							<Link
+								className={buttonVariants({ variant: "outline" })}
+								to={{ search: "?create=1" }}
+							>
+								<Plus data-icon="inline-start" /> Create custom Wrap
+							</Link>
+						</div>
 					</header>
 					<SavedWraps owner={owner} />
 					{!token && (

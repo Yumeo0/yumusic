@@ -3,6 +3,7 @@ import { validateListenbrainzToken } from "@/lib/services/listenbrainz";
 import { useSettings } from "@/lib/stores/settings";
 import { useCloudSync } from "@/lib/sync/sync";
 import { addDays, eligibleWrappedYear, localDay } from "@/lib/wrapped/range";
+import { setYearlyWrappedProgress } from "@/lib/wrapped/yearly-progress";
 
 const RETRY_DELAY = 15 * 60 * 1000;
 
@@ -31,6 +32,7 @@ export function YearlyWrapped() {
 			const day = localDay(now);
 			const year = eligibleWrappedYear(now);
 			let wakeAt = addDays(now, 1).getTime();
+			let generatingId: string | undefined;
 			running = true;
 			try {
 				if (year === completedYear || day === checkedDay) return;
@@ -44,11 +46,36 @@ export function YearlyWrapped() {
 				}
 				const { ensureYearlyWrapped } = await import("@/lib/wrapped/yearly");
 				signal.throwIfAborted();
-				if (await ensureYearlyWrapped(accountId, username, token, now, signal))
+				if (
+					await ensureYearlyWrapped(
+						accountId,
+						username,
+						token,
+						now,
+						signal,
+						(id, detail) => {
+							if (signal.aborted) return;
+							generatingId = id;
+							setYearlyWrappedProgress({ owner: accountId, id, year, detail });
+						},
+					)
+				)
 					completedYear = year;
+				if (!signal.aborted) setYearlyWrappedProgress();
 				checkedDay = day;
 			} catch (error) {
 				if (!signal.aborted) {
+					if (generatingId)
+						setYearlyWrappedProgress({
+							owner: accountId,
+							id: generatingId,
+							year,
+							detail:
+								error instanceof Error
+									? error.message
+									: "Could not finish generating your Wrapped.",
+							retry: check,
+						});
 					wakeAt = Math.min(wakeAt, Date.now() + RETRY_DELAY);
 					console.warn("[wrapped] Could not create a yearly Wrap:", error);
 				}
@@ -64,6 +91,7 @@ export function YearlyWrapped() {
 		document.addEventListener("visibilitychange", check);
 		return () => {
 			controller.abort();
+			setYearlyWrappedProgress();
 			clearTimeout(timer);
 			window.removeEventListener("online", check);
 			document.removeEventListener("visibilitychange", check);
