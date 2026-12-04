@@ -107,7 +107,9 @@ export function CatalogEditDialog({
 						track.credits.map((credit) =>
 							newCredit({
 								name: credit.name,
-								channelId: credit.youtubeId,
+								channelId: credit.channelFromArtist
+									? undefined
+									: credit.youtubeId,
 								artistMbid: credit.musicbrainzId,
 							}),
 						),
