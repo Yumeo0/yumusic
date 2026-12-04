@@ -14,7 +14,12 @@ export interface Song {
 	/** Channel id (UC…) of the primary artist, when known */
 	artistId?: string;
 	/** All artists with their channel ids and billing roles, when known */
-	artists?: Array<{ name: string; id?: string; role?: SongArtistRole }>;
+	artists?: Array<{
+		name: string;
+		id?: string;
+		role?: SongArtistRole;
+		alternativeNames?: string[];
+	}>;
 	thumbnail: string;
 	duration?: string;
 	/** Uploader description; its credits refine the title and artist. */

@@ -30,6 +30,7 @@ export {
 
 export type CatalogCredit = {
 	name: string;
+	alternativeNames?: string[];
 	role?: SongArtistRole;
 	youtubeId?: string;
 	channelFromArtist?: boolean;
@@ -64,7 +65,11 @@ type CatalogArtist = {
 	checkedAt?: string;
 };
 
-type ArtistRow = { name: string; musicbrainz_id: string | null };
+type ArtistRow = {
+	name: string;
+	musicbrainz_id: string | null;
+	alternative_names: string[] | null;
+};
 type CreditChannelRow = {
 	youtube_id: string;
 	name: string;
@@ -82,9 +87,7 @@ type ChannelRow = {
 	alternative_names: string[] | null;
 	alternative_names_override: string[] | null;
 	checked_at: string | null;
-	music_catalog_artists:
-		| (ArtistRow & { alternative_names: string[] | null })
-		| null;
+	music_catalog_artists: ArtistRow | null;
 };
 type TrackRow = {
 	youtube_id: string;
@@ -119,7 +122,8 @@ type TrackRow = {
 
 const creditChannels =
 	"music_catalog_artist_channels(youtube_id,name,verified_at,alternative_names,alternative_names_override)";
-const trackColumns = `youtube_id,title,alternative_titles,alternative_titles_override,artist_credit,metadata_version,upload,recording_mbid,recording_checked_at,edited_at,title_metadata,classification_override,music_catalog_artists(name,youtube_id,musicbrainz_id,youtube_checked_at,${creditChannels}),music_catalog_song_credits(position,credited_name,channel_id,role,music_catalog_artists(name,musicbrainz_id,youtube_checked_at,${creditChannels}))`;
+const creditArtistColumns = `name,musicbrainz_id,alternative_names,youtube_checked_at,${creditChannels}`;
+const trackColumns = `youtube_id,title,alternative_titles,alternative_titles_override,artist_credit,metadata_version,upload,recording_mbid,recording_checked_at,edited_at,title_metadata,classification_override,music_catalog_artists(youtube_id,${creditArtistColumns}),music_catalog_song_credits(position,credited_name,channel_id,role,music_catalog_artists(${creditArtistColumns}))`;
 const highlightColumns =
 	"music_catalog_highlights(duration_ms,start_ms,end_ms,label)";
 const channelColumns =
@@ -160,6 +164,27 @@ export function catalogCreditChannel(
 	return matches.length === 1 ? matches[0].youtube_id : undefined;
 }
 
+export function catalogCreditAliases(
+	name: string,
+	artist: CreditArtistRow | null,
+	channelId?: string,
+) {
+	if (!artist) return;
+	const channel = artist.music_catalog_artist_channels.find(
+		(channel) => channel.youtube_id === channelId && channel.verified_at,
+	);
+	const aliases = catalogAliases(
+		channel?.alternative_names_override ?? [
+			artist.name,
+			channel?.name,
+			...(artist.alternative_names ?? []),
+			...(channel?.alternative_names ?? []),
+		],
+		name,
+	);
+	return aliases.length || channel ? aliases : undefined;
+}
+
 function batches(values: string[]) {
 	const unique = [...new Set(values)];
 	const result: string[][] = [];
@@ -170,12 +195,20 @@ function batches(values: string[]) {
 
 function readTrack(row: TrackRow): CatalogTrack {
 	const primary = row.music_catalog_artists;
+	const legacyChannel = primary
+		? catalogCreditChannel(
+				primary.name,
+				primary.youtube_id,
+				primary.music_catalog_artist_channels,
+			)
+		: undefined;
 	const legacyArtist = primary && {
 		name: primary.name,
-		youtubeId: catalogCreditChannel(
+		youtubeId: legacyChannel,
+		alternativeNames: catalogCreditAliases(
 			primary.name,
-			primary.youtube_id,
-			primary.music_catalog_artist_channels,
+			primary,
+			legacyChannel,
 		),
 		musicbrainzId: mbid(primary.musicbrainz_id),
 	};
@@ -190,6 +223,11 @@ function readTrack(row: TrackRow): CatalogTrack {
 				);
 				return {
 					name: credited_name,
+					alternativeNames: catalogCreditAliases(
+						credited_name,
+						artist,
+						youtubeId,
+					),
 					role: readSongArtistRole(role),
 					youtubeId,
 					channelFromArtist: !!youtubeId && youtubeId !== channel_id,
@@ -239,6 +277,30 @@ const artists = new LruCache<string, Cached<CatalogArtist>>(256);
 const pendingTracks = new Map<string, Promise<CatalogTrack | null>>();
 const pendingArtists = new Map<string, Promise<CatalogArtist | null>>();
 const trackListeners = new Map<string, Set<() => void>>();
+const artistListeners = new Map<string, Set<() => void>>();
+
+export function cachedCatalogArtist(
+	channelId: string,
+): CatalogArtist | undefined {
+	return artists.get(channelId)?.value ?? undefined;
+}
+
+export function watchCatalogArtist(channelId: string, listener: () => void) {
+	const listeners = artistListeners.get(channelId) ?? new Set();
+	listeners.add(listener);
+	artistListeners.set(channelId, listeners);
+	return () => {
+		listeners.delete(listener);
+		if (!listeners.size) artistListeners.delete(channelId);
+	};
+}
+
+function rememberArtist(channelId: string, artist: CatalogArtist | null) {
+	const prior = cachedCatalogArtist(channelId);
+	remember(artists, channelId, artist);
+	if (prior || artist)
+		for (const listener of artistListeners.get(channelId) ?? []) listener();
+}
 
 export function cachedCatalogTrack(videoId: string): CatalogTrack | undefined {
 	return tracks.get(videoId)?.value ?? undefined;
@@ -436,9 +498,9 @@ async function queryArtists(
 			};
 		});
 	const foundIds = new Set(found.map(({ channelId }) => channelId));
-	for (const artist of found) remember(artists, artist.channelId, artist);
+	for (const artist of found) rememberArtist(artist.channelId, artist);
 	if (column === "youtube_id") {
-		for (const id of ids) if (!foundIds.has(id)) remember(artists, id, null);
+		for (const id of ids) if (!foundIds.has(id)) rememberArtist(id, null);
 	}
 	return found;
 }
@@ -576,7 +638,12 @@ async function contribute(
 				(data.status === "pending" || data.status === "recording_pending")
 			)
 				submitted.set(key, Date.now() + recordingHintRetryMs);
-		} else artists.delete(body.channelId);
+		} else {
+			const cached = artists.get(body.channelId);
+			if (cached) cached.expires = 0;
+			if (artistListeners.has(body.channelId))
+				void getCatalogArtist(body.channelId);
+		}
 		if (data.status === "unavailable") submitted.set(key, Date.now() + hitMs);
 		return data.status;
 	}

@@ -63,10 +63,11 @@ export async function lookupWrappedCatalog(
 			artist: row.artistCredit,
 			artistId: row.credits[0]?.youtubeId ?? row.artist?.youtubeId,
 			artists: row.credits.length
-				? row.credits.map(({ name, youtubeId, role }) => ({
+				? row.credits.map(({ name, youtubeId, role, alternativeNames }) => ({
 						name,
 						id: youtubeId,
 						...(role && { role }),
+						...(alternativeNames && { alternativeNames }),
 					}))
 				: undefined,
 			thumbnail: "",

@@ -34,6 +34,7 @@ import {
 	catalogSongEnrichment,
 } from "@/lib/music/song-enrichment";
 import {
+	songDisplayArtist,
 	songDisplayTitle,
 	songTitleParts,
 } from "@/lib/music/song-title-metadata";
@@ -41,11 +42,6 @@ import { shareSong } from "@/lib/services/share";
 import { type Settings, useSettings } from "@/lib/stores/settings";
 import { showToast } from "@/lib/stores/toast";
 import { applySongDescription } from "@/lib/utils/description";
-import {
-	creditedVideoArtist,
-	displayTitle,
-	formatArtistName,
-} from "@/lib/utils/title";
 import { cn, formatDuration, parseDuration } from "@/lib/utils/utils";
 import { fetchSongDescription } from "@/lib/youtube/song-description";
 import { isVideoId } from "@/lib/youtube/youtube.utils";
@@ -109,31 +105,25 @@ async function copySongData(
 		url: `https://music.youtube.com/watch?v=${song.id}`,
 		length: seconds > 0 ? formatDuration(seconds) : undefined,
 		lengthSeconds: seconds > 0 ? Math.round(seconds) : undefined,
-		displayTitle: song.catalogEditedAt
-			? song.title
-			: songDisplayTitle(
-					described.title,
-					settings.titleMode,
-					settings.cleanTitles,
-					described.artist,
-					song.upload,
-					metadata,
-				),
-		displayArtist:
-			(song.titleMetadata
-				? song.artists?.[0]?.name
-				: creditedVideoArtist(described)?.name) ??
-			formatArtistName(described.artist),
-		originalTitle: song.catalogEditedAt
-			? song.title
-			: songDisplayTitle(
-					described.title,
-					"original",
-					settings.cleanTitles,
-					described.artist,
-					song.upload,
-					metadata,
-				),
+		displayTitle: songDisplayTitle(
+			described.title,
+			settings.titleMode,
+			settings.cleanTitles,
+			described.artist,
+			song.upload,
+			metadata,
+			song,
+		),
+		displayArtist: songDisplayArtist(described, settings.titleMode),
+		originalTitle: songDisplayTitle(
+			described.title,
+			"original",
+			settings.cleanTitles,
+			described.artist,
+			song.upload,
+			metadata,
+			song,
+		),
 		parsedTitle,
 		tags:
 			song.classificationOverride?.tags ??
@@ -312,12 +302,14 @@ export function SongContextMenu({
 											label="Copy original title"
 											onClick={() =>
 												void copyText(
-													displayTitle(
+													songDisplayTitle(
 														song.title,
 														"original",
 														settings.cleanTitles,
 														song.artist,
 														song.upload,
+														song.titleMetadata,
+														song,
 													),
 													"Original title",
 												)

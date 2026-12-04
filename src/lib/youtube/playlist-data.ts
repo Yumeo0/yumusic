@@ -59,6 +59,13 @@ function playlistEntryId(item: YTNodes.MusicResponsiveListItem) {
 	return undefined;
 }
 
+function sameAliases(a?: string[], b?: string[]): boolean {
+	return (
+		a === b ||
+		(!!a && !!b && a.length === b.length && a.every((name, i) => name === b[i]))
+	);
+}
+
 function sameArtists(a: Song["artists"], b: Song["artists"]): boolean {
 	if (a === b) return true;
 	if (!a || !b || a.length !== b.length) return false;
@@ -66,7 +73,8 @@ function sameArtists(a: Song["artists"], b: Song["artists"]): boolean {
 		(artist, index) =>
 			artist.name === b[index].name &&
 			artist.id === b[index].id &&
-			artist.role === b[index].role,
+			artist.role === b[index].role &&
+			sameAliases(artist.alternativeNames, b[index].alternativeNames),
 	);
 }
 

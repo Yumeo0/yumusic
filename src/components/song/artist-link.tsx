@@ -6,10 +6,14 @@ import { useCatalogTrack } from "@/lib/music/use-catalog-track";
 import { closeNowPlaying } from "@/lib/player/player-ui";
 import {
 	creditedVideoArtist,
+	findArtistCredit,
 	formatArtistName,
 	mergeArtistNames,
 } from "@/lib/utils/title";
-import { useFormatTitle } from "@/lib/utils/use-song-title";
+import {
+	useArtistDisplayName,
+	useFormatTitle,
+} from "@/lib/utils/use-song-title";
 import { cn } from "@/lib/utils/utils";
 import { artistSubtitle } from "@/lib/youtube/youtube.utils";
 
@@ -17,6 +21,7 @@ interface ArtistLinkProps {
 	interactive?: boolean;
 	id?: string;
 	name: string;
+	alternativeNames?: string[];
 	className?: string;
 }
 
@@ -29,11 +34,12 @@ interface ArtistLinkProps {
 export function ArtistLink({
 	id,
 	name,
+	alternativeNames,
 	className,
 	interactive = true,
 }: ArtistLinkProps) {
 	const navigate = useNavigate();
-	const displayName = formatArtistName(name);
+	const displayName = useArtistDisplayName(name, id, alternativeNames);
 
 	if (!id || !interactive) {
 		return <span className={className}>{displayName}</span>;
@@ -80,10 +86,11 @@ export function ArtistLinks({
 	const track = useCatalogTrack(song.id);
 	const saved = track?.titleMetadata ?? song.titleMetadata;
 	const catalogArtists = track?.credits.map(
-		({ name, youtubeId: id, role }) => ({
+		({ name, youtubeId: id, role, alternativeNames }) => ({
 			name,
 			id,
 			role,
+			alternativeNames,
 		}),
 	);
 	const corrected =
@@ -113,7 +120,10 @@ export function ArtistLinks({
 					id: credit.id ?? knownSongArtistChannel(song, credit.name),
 				}))
 				.filter((credit) => credit.name);
-	const sourceFeatureKeys = new Set(feats.map(creditNameKey));
+	const featureNames = feats.map(
+		(name) => findArtistCredit(name, allCredits)?.name ?? name,
+	);
+	const sourceFeatureKeys = new Set(featureNames.map(creditNameKey));
 	const featured = new Map<string, string>();
 	const list = allCredits.filter(({ name, role }, index) => {
 		const key = creditNameKey(name);
@@ -159,7 +169,7 @@ export function ArtistLinks({
 			known.add(creditNameKey(part));
 	}
 	if (!manual)
-		for (const name of feats) {
+		for (const name of featureNames) {
 			const key = creditNameKey(name);
 			if (!featured.has(key)) featured.set(key, name);
 		}
@@ -175,6 +185,11 @@ export function ArtistLinks({
 			)?.id ?? (manual ? undefined : knownSongArtistChannel(song, name))
 		);
 	};
+	const creditAliases = (name: string, id?: string) =>
+		(
+			findArtistCredit(name, allCredits, id) ??
+			(id ? allCredits.find((credit) => credit.id === id) : undefined)
+		)?.alternativeNames;
 
 	return (
 		<>
@@ -185,6 +200,7 @@ export function ArtistLinks({
 					key={`${a.id ?? "na"}-${a.name}-${i}`}
 				>
 					<ArtistLink
+						alternativeNames={creditAliases(a.name, a.id)}
 						className={className}
 						id={a.id ?? (manual ? undefined : creditId(a.name))}
 						interactive={interactive}
@@ -197,19 +213,23 @@ export function ArtistLinks({
 				<span className="text-muted-foreground/70">
 					{artists.length > 0 ? " " : ""}
 					feat.{" "}
-					{extras.map((feat, index) => (
-						<Fragment
-							// biome-ignore lint/suspicious/noArrayIndexKey: featured names may repeat
-							key={`${feat}-${index}`}
-						>
-							{index === 0 ? "" : index === extras.length - 1 ? " & " : ", "}
-							<ArtistLink
-								id={creditId(feat)}
-								interactive={interactive}
-								name={feat}
-							/>
-						</Fragment>
-					))}
+					{extras.map((feat, index) => {
+						const id = creditId(feat);
+						return (
+							<Fragment
+								// biome-ignore lint/suspicious/noArrayIndexKey: featured names may repeat
+								key={`${feat}-${index}`}
+							>
+								{index === 0 ? "" : index === extras.length - 1 ? " & " : ", "}
+								<ArtistLink
+									alternativeNames={creditAliases(feat, id)}
+									id={id}
+									interactive={interactive}
+									name={feat}
+								/>
+							</Fragment>
+						);
+					})}
 				</span>
 			)}
 		</>

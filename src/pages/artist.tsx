@@ -26,6 +26,7 @@ import { Alert, AlertAction, AlertTitle } from "@/components/ui/alert";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { usePlayer, usePlayerControls } from "@/contexts/player-context";
 import {
+	cachedCatalogArtist,
 	catalogArtistNeedsEnrichment,
 	contributeCatalogArtist,
 	getCatalogArtist,
@@ -33,10 +34,12 @@ import {
 import type { Song } from "@/lib/music/song";
 import { shuffleFrom } from "@/lib/player/shuffle";
 import { shareLink } from "@/lib/services/share";
+import { useSettings } from "@/lib/stores/settings";
 import { useSongVersionReplacements } from "@/lib/stores/song-versions";
 import { showToast } from "@/lib/stores/toast";
 import { proxiedImageUrl } from "@/lib/utils/tauri";
-import { formatArtistName } from "@/lib/utils/title";
+import { displayArtistName } from "@/lib/utils/title";
+import { useArtistDisplayName } from "@/lib/utils/use-song-title";
 import { cn } from "@/lib/utils/utils";
 import {
 	type ArtistShelfItem,
@@ -64,8 +67,15 @@ function ArtistDetails({ id }: { id: string }) {
 	const [loading, setLoading] = useState(artist === null);
 	const [error, setError] = useState<string | null>(null);
 	const [mixPending, setMixPending] = useState(false);
-	const [musicbrainzId, setMusicbrainzId] = useState<string>();
-	const artistName = artist?.name;
+	const [catalogArtist, setCatalogArtist] = useState(() =>
+		cachedCatalogArtist(id),
+	);
+	const [{ titleMode }] = useSettings();
+	const artistName = displayArtistName(
+		catalogArtist?.name ?? artist?.name ?? "",
+		titleMode,
+		catalogArtist?.alternativeNames,
+	);
 	const hasArtist = artist !== null;
 
 	const requestId = useRef(0);
@@ -96,18 +106,18 @@ function ArtistDetails({ id }: { id: string }) {
 
 	useEffect(() => {
 		let cancelled = false;
-		async function loadMusicBrainzLink() {
+		async function loadCatalogArtist() {
 			let link = await getCatalogArtist(id);
 			if (cancelled) return;
-			setMusicbrainzId(link?.musicbrainzId);
+			setCatalogArtist(link ?? undefined);
 			if (hasArtist && catalogArtistNeedsEnrichment(link)) {
 				await contributeCatalogArtist(id);
 				if (cancelled) return;
 				link = await getCatalogArtist(id);
-				if (!cancelled) setMusicbrainzId(link?.musicbrainzId);
+				if (!cancelled) setCatalogArtist(link ?? undefined);
 			}
 		}
-		void loadMusicBrainzLink().catch(() => undefined);
+		void loadCatalogArtist().catch(() => undefined);
 		return () => {
 			cancelled = true;
 		};
@@ -161,8 +171,8 @@ function ArtistDetails({ id }: { id: string }) {
 		);
 	}
 
-	const musicbrainzUrl = musicbrainzId
-		? `https://musicbrainz.org/artist/${musicbrainzId}`
+	const musicbrainzUrl = catalogArtist?.musicbrainzId
+		? `https://musicbrainz.org/artist/${catalogArtist.musicbrainzId}`
 		: undefined;
 	return (
 		<div className="mx-auto w-full max-w-5xl px-6 pt-10 pb-8 sm:px-10">
@@ -210,7 +220,7 @@ function ArtistDetails({ id }: { id: string }) {
 				)}
 				<div className="min-w-0 pb-1">
 					<h1 className="truncate text-3xl font-bold tracking-tight sm:text-4xl">
-						{formatArtistName(artistName || artist.name)}
+						{artistName}
 					</h1>
 					{artist.description && (
 						<p className="mt-2 line-clamp-2 max-w-xl text-sm text-muted-foreground">
@@ -418,6 +428,10 @@ function ArtistCategoryView({
 		state.status === "ready"
 			? state.items.flatMap((item) => (item.song ? [item.song] : []))
 			: [];
+	const artistName = useArtistDisplayName(
+		state.status === "ready" ? state.artistName : "",
+		id,
+	);
 
 	return (
 		<div
@@ -448,9 +462,7 @@ function ArtistCategoryView({
 						<h1 className="text-3xl font-bold tracking-tight sm:text-4xl">
 							{state.title}
 						</h1>
-						<p className="mt-2 text-sm text-muted-foreground">
-							{formatArtistName(state.artistName)}
-						</p>
+						<p className="mt-2 text-sm text-muted-foreground">{artistName}</p>
 						<div className="mt-6">
 							{state.items.length === 0 ? (
 								<p className="text-sm text-muted-foreground">No items found.</p>

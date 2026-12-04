@@ -33,7 +33,7 @@ import { getSettings, useSettings } from "@/lib/stores/settings";
 import { useSongVersionReplacements } from "@/lib/stores/song-versions";
 import { showToast } from "@/lib/stores/toast";
 import { proxiedImageUrl } from "@/lib/utils/tauri";
-import { formatArtistName } from "@/lib/utils/title";
+import { useArtistDisplayName } from "@/lib/utils/use-song-title";
 import { cn } from "@/lib/utils/utils";
 import { MOBILE_QUERY, useMediaQuery } from "@/lib/utils/viewport";
 import {
@@ -88,6 +88,10 @@ function SectionMenu({ title, onHide }: { title: string; onHide: () => void }) {
 }
 
 function FeedCard({ item, onClick }: { item: FeedItem; onClick: () => void }) {
+	const artistName = useArtistDisplayName(
+		item.kind === "artist" ? item.name : "",
+		item.kind === "artist" ? item.id : undefined,
+	);
 	if (item.kind === "navigation") {
 		return (
 			<button
@@ -107,7 +111,7 @@ function FeedCard({ item, onClick }: { item: FeedItem; onClick: () => void }) {
 		item.kind === "song"
 			? item.song.title
 			: item.kind === "artist"
-				? formatArtistName(item.name)
+				? artistName
 				: item.title;
 	const subtitle = item.kind === "song" ? item.song.artist : item.subtitle;
 	const thumbnail = item.kind === "song" ? item.song.thumbnail : item.thumbnail;
@@ -209,6 +213,10 @@ function FeedRow({
 	swipeEnabled?: boolean;
 	onClick: () => void;
 }) {
+	const artistName = useArtistDisplayName(
+		item.kind === "artist" ? item.name : "",
+		item.kind === "artist" ? item.id : undefined,
+	);
 	if (item.kind === "navigation") {
 		return (
 			<button
@@ -236,7 +244,7 @@ function FeedRow({
 		item.kind === "song"
 			? item.song.title
 			: item.kind === "artist"
-				? formatArtistName(item.name)
+				? artistName
 				: item.title;
 	const thumbnail = item.kind === "song" ? item.song.thumbnail : item.thumbnail;
 	const Artwork = item.kind === "song" ? CoverImage : "img";

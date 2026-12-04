@@ -34,6 +34,39 @@ export function splitDualTitle(
 	return null;
 }
 
+/** Catalog aliases have no locale tags. Pair distinct scripts using the title setting's existing convention. */
+export function dualLanguageAlias(name: string, aliases: readonly string[]) {
+	const key = (value: string) => value.trim().normalize("NFC").toLowerCase();
+	for (const alias of aliases) {
+		const embedded = splitDualTitle(alias);
+		if (embedded) {
+			if (
+				/\p{Script=Latin}/u.test(embedded.translation) &&
+				[key(embedded.original), key(embedded.translation)].includes(key(name))
+			)
+				return embedded;
+			continue;
+		}
+		const pair =
+			splitDualTitle(`${name} // ${alias.trim()}`, true) ??
+			splitDualTitle(`${alias.trim()} // ${name}`, true);
+		if (pair && /\p{Script=Latin}/u.test(pair.translation)) return pair;
+	}
+	return null;
+}
+
+export function displayDualLanguageAlias(
+	name: string,
+	mode: TitleMode,
+	aliases: readonly string[] = [],
+) {
+	const pair = dualLanguageAlias(name, aliases);
+	if (!pair) return name;
+	return mode === "both"
+		? `${pair.original} / ${pair.translation}`
+		: pair[mode];
+}
+
 /** Applies the dual-title display mode to a cleaned title. */
 function applyMode(main: string, mode: TitleMode, upload: boolean): string {
 	if (mode === "both") return main;
@@ -155,6 +188,39 @@ export function artistNameVariants(name: string): string[] {
 	return dual
 		? [formatArtistName(dual.original), formatArtistName(dual.translation)]
 		: [formatArtistName(name)];
+}
+
+export function displayArtistName(
+	name: string,
+	mode: TitleMode,
+	alternativeNames: readonly string[] = [],
+) {
+	const unbranded = (value: string) => value.replace(/\s+-\s+Topic$/i, "");
+	return displayDualLanguageAlias(formatArtistName(unbranded(name)), mode, [
+		...alternativeNames.flatMap((alias) =>
+			artistNameVariants(unbranded(alias)),
+		),
+		...artistNameVariants(unbranded(name)),
+	]);
+}
+
+export function findArtistCredit(
+	name: string,
+	credits: Song["artists"] = [],
+	channelId?: string,
+) {
+	const key = (value: string) =>
+		formatArtistName(value).normalize("NFC").toLowerCase();
+	const wanted = key(name);
+	const candidates = channelId
+		? credits.filter((credit) => !credit.id || credit.id === channelId)
+		: credits;
+	const exact = candidates.filter((credit) => key(credit.name) === wanted);
+	if (exact.length) return exact.length === 1 ? exact[0] : undefined;
+	const matches = candidates.filter(({ alternativeNames }) =>
+		alternativeNames?.some((alias) => key(alias) === wanted),
+	);
+	return matches.length === 1 ? matches[0] : undefined;
 }
 
 /** Case-insensitive comparison key for artist credits. */

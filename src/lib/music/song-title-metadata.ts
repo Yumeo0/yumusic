@@ -1,14 +1,20 @@
 import {
+	creditedVideoArtist,
 	detectTitleTags,
+	displayArtistName,
+	displayDualLanguageAlias,
+	findArtistCredit,
 	formatTitleParts,
 	joinArtists,
 	remixAuthors,
+	splitDualTitle,
 	type TitleCredit,
 	type TitleMode,
 	type TitleTag,
 } from "../utils/title.ts";
 import { CATALOG_METADATA_VERSION } from "./catalog-policy.ts";
 import { recordingVersion } from "./recording-match.ts";
+import type { Song } from "./song.ts";
 
 type TitleByMode = Record<TitleMode, string>;
 
@@ -253,24 +259,61 @@ export function songTitleParts(
 	upload = false,
 	saved?: SongTitleMetadata,
 	classification?: SongClassification,
+	alternativeTitles?: readonly string[],
 ) {
-	if (saved)
+	if (saved) {
+		const titles = clean ? saved.titles : saved.rawTitles;
 		return {
-			main: (clean ? saved.titles : saved.rawTitles)[mode],
+			main:
+				titles.original === titles.translation
+					? displayDualLanguageAlias(titles[mode], mode, alternativeTitles)
+					: titles[mode],
 			feats: clean ? saved.featuredArtists : saved.rawFeaturedArtists,
 			credits: clean ? (classification ?? saved).credits : [],
 			coverArtists: clean ? saved.coverArtists : [],
 			tags: (classification ?? saved).tags,
 			remixTypes: (classification ?? saved).remixTypes,
 		};
+	}
+	const parsed = formatTitleParts(title, mode, clean, artist, upload);
+	let main = parsed.main;
+	if (alternativeTitles?.length) {
+		const original = formatTitleParts(
+			title,
+			"original",
+			clean,
+			artist,
+			upload,
+		).main;
+		const translation = formatTitleParts(
+			title,
+			"translation",
+			clean,
+			artist,
+			upload,
+		).main;
+		if (original === translation)
+			main = displayDualLanguageAlias(main, mode, alternativeTitles);
+	}
 	return {
-		...formatTitleParts(title, mode, clean, artist, upload),
+		...parsed,
+		main,
 		...songVersions(title),
 		...(classification && {
 			...classification,
 			credits: clean ? classification.credits : [],
 		}),
 	};
+}
+
+export function displayEditedSongTitle(
+	title: string,
+	mode: TitleMode,
+	alternativeTitles?: readonly string[],
+) {
+	const pair = splitDualTitle(title);
+	if (pair) return mode === "both" ? title : pair[mode];
+	return displayDualLanguageAlias(title, mode, alternativeTitles);
 }
 
 export function songDisplayTitle(
@@ -280,7 +323,10 @@ export function songDisplayTitle(
 	artist?: string,
 	upload = false,
 	saved?: SongTitleMetadata,
+	song?: Pick<Song, "alternativeTitles" | "artists" | "catalogEditedAt">,
 ) {
+	if (song?.catalogEditedAt)
+		return displayEditedSongTitle(title, mode, song.alternativeTitles);
 	const { main, feats, credits } = songTitleParts(
 		title,
 		mode,
@@ -288,10 +334,35 @@ export function songDisplayTitle(
 		artist,
 		upload,
 		saved,
+		undefined,
+		song?.alternativeTitles,
 	);
-	const featuring = feats.length ? ` (feat. ${joinArtists(feats)})` : "";
+	const featured = feats.map((name) => {
+		const credit = findArtistCredit(name, song?.artists);
+		return displayArtistName(
+			credit?.name ?? name,
+			mode,
+			credit?.alternativeNames,
+		);
+	});
+	const featuring = featured.length ? ` (feat. ${joinArtists(featured)})` : "";
 	const remix = remixAuthors(credits);
 	return (
 		main + featuring + (remix.length ? ` (${joinArtists(remix)} remix)` : "")
 	);
+}
+
+export function songDisplayArtist(song: Song, mode: TitleMode) {
+	const videoArtist =
+		!song.titleMetadata && !song.catalogEditedAt
+			? creditedVideoArtist(song)
+			: null;
+	if (videoArtist) return displayArtistName(videoArtist.name, mode);
+	return song.artists?.length
+		? song.artists
+				.map(({ name, alternativeNames }) =>
+					displayArtistName(name, mode, alternativeNames),
+				)
+				.join(", ")
+		: displayArtistName(song.artist, mode);
 }

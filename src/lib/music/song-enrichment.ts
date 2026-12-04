@@ -41,11 +41,14 @@ export function catalogSongEnrichment(
 			title: track.title,
 			alternativeTitles: track.alternativeTitles,
 			artist: track.artistCredit,
-			artists: track.credits.map(({ name, youtubeId, role }) => ({
-				name,
-				id: youtubeId,
-				...(role && { role }),
-			})),
+			artists: track.credits.map(
+				({ name, youtubeId, role, alternativeNames }) => ({
+					name,
+					id: youtubeId,
+					...(role && { role }),
+					...(alternativeNames && { alternativeNames }),
+				}),
+			),
 			catalogMetadataVersion: track.metadataVersion,
 			catalogEditedAt: track.editedAt,
 			titleMetadata: track.titleMetadata,

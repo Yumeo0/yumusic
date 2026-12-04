@@ -26,6 +26,8 @@ export type SavedWrappedCue = {
 		| "id"
 		| "title"
 		| "artist"
+		| "alternativeTitles"
+		| "artists"
 		| "thumbnail"
 		| "titleMetadata"
 		| "classificationOverride"
@@ -64,6 +66,21 @@ export function isSavedWrappedCue(value: unknown): value is SavedWrappedCue {
 		typeof song.title === "string" &&
 		typeof song.artist === "string" &&
 		typeof song.thumbnail === "string" &&
+		(song.alternativeTitles === undefined ||
+			(Array.isArray(song.alternativeTitles) &&
+				song.alternativeTitles.every((title) => typeof title === "string"))) &&
+		(song.artists === undefined ||
+			(Array.isArray(song.artists) &&
+				song.artists.every(
+					(artist) =>
+						artist &&
+						typeof artist.name === "string" &&
+						(artist.alternativeNames === undefined ||
+							(Array.isArray(artist.alternativeNames) &&
+								artist.alternativeNames.every(
+									(name) => typeof name === "string",
+								))),
+				))) &&
 		(highlight === undefined || isWrappedHighlight(highlight))
 	);
 }

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { catalogCreditChannel } from "./catalog";
+import { catalogCreditAliases, catalogCreditChannel } from "./catalog";
 import { unresolvedCatalogArtistChannel } from "./catalog-policy";
 
 const directId = "UC0123456789012345678901";
@@ -32,6 +32,32 @@ test("song credits reuse a verified channel for the same catalog artist", () => 
 			{ ...official, verified_at: null },
 		]),
 	).toBeUndefined();
+});
+
+test("song credits carry display aliases from their catalog identity and chosen channel", () => {
+	const artist = {
+		name: "Hatsune Miku",
+		musicbrainz_id: "130d679a-9a92-4373-8348-0800b6b93a30",
+		youtube_checked_at: null,
+		alternative_names: ["初音ミク", "Miku Hatsune"],
+		music_catalog_artist_channels: [],
+	};
+	expect(catalogCreditAliases("初音ミク", artist)).toEqual([
+		"Hatsune Miku",
+		"Miku Hatsune",
+	]);
+	const channel = {
+		...official,
+		name: "Hatsune Miku",
+		alternative_names_override: ["Miku"],
+	};
+	expect(
+		catalogCreditAliases(
+			"初音ミク",
+			{ ...artist, music_catalog_artist_channels: [channel] },
+			channel.youtube_id,
+		),
+	).toEqual(["Miku"]);
 });
 
 test("multiple verified channels require a unique match to the credited name or alias", () => {

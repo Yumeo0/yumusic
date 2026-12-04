@@ -1,36 +1,42 @@
 import { useCallback } from "react";
+import type { Song } from "../music/song";
 import {
 	type SongTitleMetadata,
 	songDisplayTitle,
 	songTitleParts,
 } from "../music/song-title-metadata";
+import { useCatalogArtist } from "../music/use-catalog-artist";
 import { useSettings } from "../stores/settings";
+import { displayArtistName } from "./title";
 
-/**
- * Settings-bound title formatter for plain-string display sites. Pass
- * `upload` for uploader videos whose titles may carry an artist prefix.
- */
-export function useDisplayTitle(): (
-	title: string,
-	upload?: boolean,
-	artist?: string,
-	metadata?: SongTitleMetadata,
-) => string {
+export function useArtistDisplayName(
+	name: string,
+	channelId?: string,
+	alternativeNames?: string[],
+) {
+	const [settings] = useSettings();
+	const artist = useCatalogArtist(alternativeNames ? undefined : channelId);
+	return displayArtistName(
+		name,
+		settings.titleMode,
+		alternativeNames ??
+			(artist ? [artist.name ?? "", ...(artist.alternativeNames ?? [])] : []),
+	);
+}
+
+/** Settings-bound title formatter for plain-string display sites. */
+export function useDisplayTitle(): (song: Song) => string {
 	const [settings] = useSettings();
 	return useCallback(
-		(
-			title: string,
-			upload = false,
-			artist?: string,
-			metadata?: SongTitleMetadata,
-		) =>
+		(song) =>
 			songDisplayTitle(
-				title,
+				song.title,
 				settings.titleMode,
 				settings.cleanTitles,
-				artist,
-				upload,
-				metadata,
+				song.artist,
+				song.upload,
+				song.titleMetadata,
+				song,
 			),
 		[settings.cleanTitles, settings.titleMode],
 	);

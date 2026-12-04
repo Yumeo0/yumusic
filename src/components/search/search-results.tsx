@@ -18,7 +18,7 @@ import { usePinnedPlaylists } from "@/lib/stores/pinned";
 import { useSongVersionReplacements } from "@/lib/stores/song-versions";
 import { showToast } from "@/lib/stores/toast";
 import { proxiedImageUrl } from "@/lib/utils/tauri";
-import { formatArtistName } from "@/lib/utils/title";
+import { useArtistDisplayName } from "@/lib/utils/use-song-title";
 import { biggestThumb, cn, hiResThumb } from "@/lib/utils/utils";
 import { channelSearchEntries } from "@/lib/youtube/channel-data";
 import { songFromMusicCard, songFromMusicRow } from "@/lib/youtube/music-row";
@@ -595,10 +595,14 @@ function TopResultCard({
 	const songs = entry.songs ?? [];
 	const isArtist = entry.kind === "artist";
 	const isPlayable = entry.kind === "playable";
+	const artistName = useArtistDisplayName(
+		entry.kind === "artist" ? entry.name : "",
+		entry.kind === "artist" ? entry.id : undefined,
+	);
 	const title = isPlayable
 		? entry.song.title
 		: entry.kind === "artist"
-			? formatArtistName(entry.name)
+			? artistName
 			: entry.title;
 	const thumbnail = isPlayable ? entry.song.thumbnail : entry.thumbnail;
 	const Artwork = isArtist ? "img" : CoverImage;
@@ -820,6 +824,7 @@ function ArtistRow({
 	entry: ArtistEntry;
 	onClick: () => void;
 }) {
+	const name = useArtistDisplayName(entry.name, entry.id);
 	return (
 		<SearchEntityMenu entry={entry}>
 			<button
@@ -839,7 +844,7 @@ function ArtistRow({
 				)}
 				<div className="min-w-0">
 					<h3 className="truncate text-sm font-medium transition-colors duration-150 group-hover:text-primary">
-						{formatArtistName(entry.name)}
+						{name}
 					</h3>
 					<p className="truncate text-xs text-muted-foreground">
 						{entry.subtitle}

@@ -252,6 +252,47 @@ test("a saved soundtrack supplies missing song artwork without changing the save
 	expect(openingCue(enriched)?.key).toBe(key);
 });
 
+test("Wrapped uses the saved catalog language pairs for soundtrack titles and artists", () => {
+	const { recap } = wrappedPreviewSnapshot("eclipse");
+	const track = {
+		...recap.songs[0],
+		label: "眠らない夜",
+		trackName: undefined,
+		alternateTitle: undefined,
+	};
+	const artist = {
+		...recap.artists[0],
+		label: "眠雲ツクリ",
+		alternateName: undefined,
+		favoriteId: track.id,
+	};
+	const enriched = wrappedRecapWithSoundtrackNames(
+		{ ...recap, songs: [track], artists: [artist] },
+		[
+			{
+				key: "songs",
+				trackId: track.id,
+				song: {
+					id: "abcdefghijk",
+					title: "眠らない夜",
+					alternativeTitles: ["Sleepless Night"],
+					artist: "眠雲ツクリ",
+					artists: [
+						{ name: "眠雲ツクリ", alternativeNames: ["Nemukumo Tsukuri"] },
+					],
+					thumbnail: "",
+				},
+			},
+		],
+	);
+	expect(wrappedTrackLabel(enriched.songs[0], "translation")).toBe(
+		"Sleepless Night",
+	);
+	expect(wrappedArtistLabel(enriched.artists[0], "both")).toBe(
+		"眠雲ツクリ / Nemukumo Tsukuri",
+	);
+});
+
 test("the album chapter samples its release group cover before the preview track", () => {
 	const { recap, insights, range } = wrappedPreviewSnapshot("eclipse");
 	const group = recording(60);

@@ -114,11 +114,7 @@ function orderTracks(
 	}
 	const byTitle = sort === "title-asc" || sort === "title-desc";
 	const names = tracks.map(({ song }) =>
-		byTitle
-			? song.catalogEditedAt
-				? song.title
-				: displayTitle(song.title, song.upload, song.artist, song.titleMetadata)
-			: (song.artist ?? ""),
+		byTitle ? displayTitle(song) : (song.artist ?? ""),
 	);
 	const direction = sort === "title-asc" || sort === "artist-asc" ? 1 : -1;
 	return [...tracks].sort(

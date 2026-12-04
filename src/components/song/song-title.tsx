@@ -1,12 +1,14 @@
 import { Badge } from "@/components/ui/badge";
 import type { Song } from "@/lib/music/song";
 import {
+	displayEditedSongTitle,
 	remixTypeLabels,
+	songTitleParts,
 	titleTagLabels,
 } from "@/lib/music/song-title-metadata";
 import { useCatalogTrack } from "@/lib/music/use-catalog-track";
+import { useSettings } from "@/lib/stores/settings";
 import { joinArtists, remixAuthors, type TitleTag } from "@/lib/utils/title";
-import { useFormatTitle } from "@/lib/utils/use-song-title";
 
 const GENERIC_TAG_PATTERNS: Record<string, RegExp> = {
 	cover: /\bcover(?:ed|s)?\b|[歌弾踊叩]ってみた/i,
@@ -33,20 +35,34 @@ export function SongTitle({
 	keepTitle?: boolean;
 	song?: Song;
 }) {
-	const formatTitle = useFormatTitle();
+	const [{ titleMode, cleanTitles }] = useSettings();
 	const track = useCatalogTrack(song?.id);
 	const saved = track?.titleMetadata ?? song?.titleMetadata;
+	const aliases = track?.alternativeTitles ?? song?.alternativeTitles;
 	const classification =
 		track?.classificationOverride ?? song?.classificationOverride ?? saved;
 	const edited = !!(track?.editedAt || song?.catalogEditedAt);
 	const { main, credits, tags, remixTypes } = edited
 		? {
-				main: track?.editedAt ? track.title : title,
+				main: displayEditedSongTitle(
+					track?.editedAt ? track.title : title,
+					titleMode,
+					aliases,
+				),
 				credits: classification?.credits ?? [],
 				tags: classification?.tags ?? [],
 				remixTypes: classification?.remixTypes ?? [],
 			}
-		: formatTitle(title, artist, keepTitle, saved);
+		: songTitleParts(
+				title,
+				titleMode,
+				cleanTitles,
+				artist,
+				keepTitle,
+				saved,
+				undefined,
+				aliases,
+			);
 	const remixAuthorsLabel = joinArtists(remixAuthors(credits));
 	const typeLabel = remixTypes
 		.map((type) => remixTypeLabels[type])

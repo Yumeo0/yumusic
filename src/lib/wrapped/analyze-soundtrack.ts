@@ -226,6 +226,14 @@ export async function analyzeWrappedSoundtrack(
 				title: song.title,
 				artist: song.artist,
 				thumbnail: song.thumbnail,
+				...(song.alternativeTitles?.length
+					? { alternativeTitles: song.alternativeTitles }
+					: {}),
+				...(song.artists?.some(
+					({ alternativeNames }) => alternativeNames?.length,
+				)
+					? { artists: song.artists }
+					: {}),
 				...(song.titleMetadata ? { titleMetadata: song.titleMetadata } : {}),
 				...(song.classificationOverride && {
 					classificationOverride: song.classificationOverride,
