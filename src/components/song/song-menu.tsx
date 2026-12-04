@@ -27,17 +27,24 @@ import {
 	useDownloadStatus,
 } from "@/lib/downloads/downloads";
 import { preventSwipeContextMenu } from "@/lib/motion/swipe-context-menu";
+import { getCatalogTrack } from "@/lib/music/catalog";
 import type { Song } from "@/lib/music/song";
+import {
+	applySongEnrichment,
+	catalogSongEnrichment,
+} from "@/lib/music/song-enrichment";
+import {
+	songDisplayTitle,
+	songTitleParts,
+} from "@/lib/music/song-title-metadata";
 import { shareSong } from "@/lib/services/share";
 import { type Settings, useSettings } from "@/lib/stores/settings";
 import { showToast } from "@/lib/stores/toast";
 import { applySongDescription } from "@/lib/utils/description";
 import {
 	creditedVideoArtist,
-	detectTitleTags,
 	displayTitle,
 	formatArtistName,
-	formatTitleParts,
 } from "@/lib/utils/title";
 import { cn, formatDuration, parseDuration } from "@/lib/utils/utils";
 import { fetchSongDescription } from "@/lib/youtube/song-description";
@@ -70,42 +77,64 @@ async function copySongData(
 	/** Player's length in seconds, when this is the current song. */
 	knownDuration = 0,
 ) {
+	if (!song.titleMetadata)
+		song = applySongEnrichment(
+			song,
+			catalogSongEnrichment(await getCatalogTrack(song.id)),
+		);
 	const description =
 		song.description ?? (await fetchSongDescription(song.id)) ?? undefined;
-	const described = applySongDescription(song, description);
+	const described = song.titleMetadata
+		? song
+		: applySongDescription(song, description);
 	const seconds =
-		knownDuration > 0 ? knownDuration : parseDuration(song.duration);
+		knownDuration > 0
+			? knownDuration
+			: song.titleMetadata?.durationMs
+				? song.titleMetadata.durationMs / 1000
+				: parseDuration(song.duration);
+	const metadata = song.catalogEditedAt ? undefined : song.titleMetadata;
+	const parsedTitle = songTitleParts(
+		described.title,
+		"original",
+		settings.cleanTitles,
+		described.artist,
+		song.upload,
+		metadata,
+	);
 	const data = {
 		...song,
 		description,
 		url: `https://music.youtube.com/watch?v=${song.id}`,
 		length: seconds > 0 ? formatDuration(seconds) : undefined,
 		lengthSeconds: seconds > 0 ? Math.round(seconds) : undefined,
-		displayTitle: displayTitle(
-			described.title,
-			settings.titleMode,
-			settings.cleanTitles,
-			described.artist,
-			song.upload,
-		),
+		displayTitle: song.catalogEditedAt
+			? song.title
+			: songDisplayTitle(
+					described.title,
+					settings.titleMode,
+					settings.cleanTitles,
+					described.artist,
+					song.upload,
+					metadata,
+				),
 		displayArtist:
-			creditedVideoArtist(described)?.name ??
+			(song.titleMetadata
+				? song.artists?.[0]?.name
+				: creditedVideoArtist(described)?.name) ??
 			formatArtistName(described.artist),
-		originalTitle: displayTitle(
-			described.title,
-			"original",
-			settings.cleanTitles,
-			described.artist,
-			song.upload,
-		),
-		parsedTitle: formatTitleParts(
-			described.title,
-			"original",
-			settings.cleanTitles,
-			described.artist,
-			song.upload,
-		),
-		tags: detectTitleTags(song.title),
+		originalTitle: song.catalogEditedAt
+			? song.title
+			: songDisplayTitle(
+					described.title,
+					"original",
+					settings.cleanTitles,
+					described.artist,
+					song.upload,
+					metadata,
+				),
+		parsedTitle,
+		tags: song.titleMetadata?.tags ?? parsedTitle.tags,
 	};
 	await copyText(JSON.stringify(data, null, 2), "Song data");
 }

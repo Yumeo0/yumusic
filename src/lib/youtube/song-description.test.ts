@@ -3,6 +3,7 @@ import type { Session } from "@supabase/supabase-js";
 import * as catalog from "@/lib/music/catalog";
 import type { Song } from "@/lib/music/song";
 import { applySongEnrichment } from "@/lib/music/song-enrichment";
+import { deriveSongTitleMetadata } from "@/lib/music/song-title-metadata";
 import * as syncClient from "@/lib/sync/client";
 import * as youtubeAccount from "@/lib/sync/youtube-account";
 import {
@@ -158,6 +159,13 @@ test("browsing queues uncached plain songs and artist channels after the sync ac
 			title: "Known song",
 			artistCredit: "Known artist",
 			metadataVersion: catalog.CATALOG_METADATA_VERSION,
+			titleMetadata: deriveSongTitleMetadata(
+				"Known song",
+				"Known song",
+				"Known artist",
+				false,
+				180_000,
+			),
 			recordingCheckedAt: new Date().toISOString(),
 			credits: [{ name: "Known artist", youtubeId: knownChannel }],
 		},

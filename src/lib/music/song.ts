@@ -1,3 +1,5 @@
+import type { SongTitleMetadata } from "./song-title-metadata.ts";
+
 export interface Song {
 	id: string;
 	title: string;
@@ -15,6 +17,7 @@ export interface Song {
 	/** Version of the shared title and credits applied for this video. */
 	catalogMetadataVersion?: number;
 	catalogEditedAt?: string;
+	titleMetadata?: SongTitleMetadata;
 	/**
 	 * Uploader video without a music release behind it (no album). A plain
 	 * "Artist - Song" title such as "かめりあ - Towards the Horizon" stays whole.

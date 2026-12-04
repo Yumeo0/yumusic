@@ -2,16 +2,13 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef } from "react";
 import { usePlayer, usePlayerControls } from "@/contexts/player-context";
+import { songDisplayTitle } from "@/lib/music/song-title-metadata";
 import {
 	NATIVE_AUDIO_EVENT,
 	type NativeAudioEvent,
 } from "@/lib/player/native-audio";
 import { useSettings } from "@/lib/stores/settings";
-import {
-	creditedVideoArtist,
-	displayTitle,
-	formatArtistName,
-} from "@/lib/utils/title";
+import { creditedVideoArtist, formatArtistName } from "@/lib/utils/title";
 
 interface MediaControlPayload {
 	action: string;
@@ -120,17 +117,21 @@ export function MediaSessionSync() {
 	}, []);
 
 	const title = currentSong
-		? displayTitle(
-				currentSong.title,
-				settings.titleMode,
-				settings.cleanTitles,
-				currentSong.artist,
-				currentSong.upload,
-			)
+		? currentSong.catalogEditedAt
+			? currentSong.title
+			: songDisplayTitle(
+					currentSong.title,
+					settings.titleMode,
+					settings.cleanTitles,
+					currentSong.artist,
+					currentSong.upload,
+					currentSong.titleMetadata,
+				)
 		: null;
 	const artist = currentSong
-		? (creditedVideoArtist(currentSong)?.name ??
-			formatArtistName(currentSong.artist))
+		? ((!currentSong.titleMetadata
+				? creditedVideoArtist(currentSong)?.name
+				: undefined) ?? formatArtistName(currentSong.artist))
 		: null;
 	const cover = currentSong?.thumbnail ?? null;
 	const songId = currentSong?.id ?? null;

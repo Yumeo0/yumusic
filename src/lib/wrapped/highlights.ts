@@ -21,7 +21,15 @@ export type WrappedHighlight = {
 export type SavedWrappedCue = {
 	key: string;
 	trackId?: string;
-	song: Pick<Song, "id" | "title" | "artist" | "thumbnail">;
+	song: Pick<
+		Song,
+		| "id"
+		| "title"
+		| "artist"
+		| "thumbnail"
+		| "titleMetadata"
+		| "catalogEditedAt"
+	>;
 	highlight?: WrappedHighlight;
 };
 

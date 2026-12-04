@@ -1,6 +1,7 @@
 import {
 	CATALOG_METADATA_VERSION,
 	type CatalogBrowseTarget,
+	catalogNeedsEnrichment,
 	isCatalogChannelId,
 	lookupCatalogArtists,
 	lookupCatalogTracks,
@@ -189,14 +190,7 @@ export function createSongRowEnrichment(deliver: DeliverEnrichment) {
 			const song = catalog ? applySongEnrichment(original, catalog) : original;
 			if (catalog) publish(song.id, catalog);
 			targets.push({
-				video:
-					!track?.editedAt &&
-					(!catalog ||
-						(!track?.recording &&
-							shouldCheckCatalogMatch(track?.recordingCheckedAt)) ||
-						(track?.recording && !track.recordingCheckedAt))
-						? { videoId: song.id }
-						: undefined,
+				video: catalogNeedsEnrichment(track) ? { videoId: song.id } : undefined,
 				channels: credits(song),
 			});
 			// Playback supplies the current track's description on a catalog miss.

@@ -11,6 +11,7 @@ type CatalogMetadata = Pick<
 	| "artists"
 	| "catalogMetadataVersion"
 	| "catalogEditedAt"
+	| "titleMetadata"
 	| "upload"
 >;
 
@@ -39,6 +40,7 @@ export function catalogSongEnrichment(
 			})),
 			catalogMetadataVersion: track.metadataVersion,
 			catalogEditedAt: track.editedAt,
+			titleMetadata: track.titleMetadata,
 			upload: track.upload,
 		},
 	};
@@ -85,6 +87,7 @@ export function applySongEnrichment<S extends Song>(
 			upload: catalog.upload ?? upload,
 			catalogMetadataVersion: catalog.catalogMetadataVersion,
 			catalogEditedAt: catalog.catalogEditedAt,
+			titleMetadata: catalog.titleMetadata,
 		};
 	}
 	if (

@@ -1,12 +1,8 @@
 import { Badge } from "@/components/ui/badge";
 import type { Song } from "@/lib/music/song";
-import { useCatalogEdit } from "@/lib/music/use-catalog-edit";
-import {
-	detectTitleTags,
-	joinArtists,
-	remixAuthors,
-	type TitleTag,
-} from "@/lib/utils/title";
+import { remixTypeLabels } from "@/lib/music/song-title-metadata";
+import { useCatalogTrack } from "@/lib/music/use-catalog-track";
+import { joinArtists, remixAuthors, type TitleTag } from "@/lib/utils/title";
 import { useFormatTitle } from "@/lib/utils/use-song-title";
 
 const GENERIC_TAG_PATTERNS: Record<string, RegExp> = {
@@ -41,19 +37,31 @@ export function SongTitle({
 	song?: Song;
 }) {
 	const formatTitle = useFormatTitle();
-	const edit = useCatalogEdit(song?.id);
-	if (edit || song?.catalogEditedAt)
-		return (
-			<>
-				{edit?.title ?? title}{" "}
-				<Badge data-motion-fixed variant="outline">
-					Edited
-				</Badge>
-			</>
-		);
-	const { main, credits } = formatTitle(title, artist, keepTitle);
-	const remix = joinArtists(remixAuthors(credits));
-	const generic = detectTitleTags(title).filter(
+	const track = useCatalogTrack(song?.id);
+	const saved = track?.titleMetadata ?? song?.titleMetadata;
+	const edited = !!(track?.editedAt || song?.catalogEditedAt);
+	const { main, credits, tags, remixTypes } = edited
+		? {
+				main: track?.editedAt ? track.title : title,
+				credits: saved?.credits ?? [],
+				tags: saved?.tags ?? [],
+				remixTypes: saved?.remixTypes ?? [],
+			}
+		: formatTitle(title, artist, keepTitle, saved);
+	const remixAuthorsLabel = joinArtists(remixAuthors(credits));
+	const typeLabel = remixTypes
+		.map((type) => remixTypeLabels[type])
+		.filter((label) => !main.toLowerCase().includes(label.toLowerCase()))
+		.join(" / ");
+	const isRemix =
+		tags.includes("remix") || credits.some((credit) => credit.tag === "remix");
+	const remix =
+		remixAuthorsLabel && !typeLabel
+			? `${remixAuthorsLabel} remix`
+			: !GENERIC_TAG_PATTERNS.remix.test(main) && (isRemix || typeLabel)
+				? [remixAuthorsLabel, typeLabel || "Remix"].filter(Boolean).join(" · ")
+				: "";
+	const generic = tags.filter(
 		(tag) =>
 			!credits.some((credit) => credit.tag === tag) &&
 			!GENERIC_TAG_PATTERNS[tag]?.test(main),
@@ -62,11 +70,11 @@ export function SongTitle({
 		...credits.map((credit) => credit.tag),
 		...generic,
 	].filter((tag) => tag !== "remix");
-	if (pills.length === 0 && !remix) return <>{main}</>;
+	if (pills.length === 0 && !remix && !edited) return <>{main}</>;
 	return (
 		<>
 			{main}
-			{remix && <span className="text-muted-foreground"> {remix} remix</span>}
+			{remix && <span className="text-muted-foreground"> {remix}</span>}
 			{pills.length > 0 && " "}
 			{pills.map((pill, i) => (
 				<span
@@ -80,6 +88,14 @@ export function SongTitle({
 						` · ${credits.find((credit) => credit.tag === pill)?.author}`}
 				</span>
 			))}
+			{edited && (
+				<>
+					{" "}
+					<Badge data-motion-fixed variant="outline">
+						Edited
+					</Badge>
+				</>
+			)}
 		</>
 	);
 }

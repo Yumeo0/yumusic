@@ -1293,10 +1293,10 @@ function stripDecorations(title: string, coverContext = false): string {
 
 export type TitleTag = "cover" | "remix" | "edit";
 
-export interface TitleCredit {
+export type TitleCredit = {
 	tag: TitleTag;
 	author?: string;
-}
+};
 
 const TAG_PATTERNS: Record<TitleTag, RegExp> = {
 	// 歌ってみた (and 弾/踊/叩ってみた) = "tried singing/playing/dancing" covers.

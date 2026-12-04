@@ -112,7 +112,8 @@ export async function analyzeWrappedSoundtrack(
 		const entry = await findCatalogEntry(song.id);
 		const highlight = compatibleWrappedHighlight(
 			entry?.highlight,
-			parseDuration(song.duration),
+			parseDuration(song.duration) ||
+				(entry?.song.titleMetadata?.durationMs ?? 0) / 1000,
 		);
 		if (highlight)
 			return {
@@ -145,7 +146,16 @@ export async function analyzeWrappedSoundtrack(
 			const cached =
 				compatibleWrappedHighlight(actualEntry?.highlight, source.duration) ??
 				compatibleWrappedHighlight(previous?.highlight, source.duration);
-			const mediaSong = { ...track.song, id: mediaId };
+			const mediaSong =
+				track.song.id === mediaId
+					? track.song
+					: {
+							...track.song,
+							id: mediaId,
+							titleMetadata: undefined,
+							catalogMetadataVersion: undefined,
+							catalogEditedAt: undefined,
+						};
 			found = {
 				song: actualEntry?.enrichment
 					? applySongEnrichment(mediaSong, actualEntry.enrichment)
@@ -214,6 +224,10 @@ export async function analyzeWrappedSoundtrack(
 				title: song.title,
 				artist: song.artist,
 				thumbnail: song.thumbnail,
+				...(song.titleMetadata ? { titleMetadata: song.titleMetadata } : {}),
+				...(song.catalogEditedAt
+					? { catalogEditedAt: song.catalogEditedAt }
+					: {}),
 			},
 			highlight,
 		});

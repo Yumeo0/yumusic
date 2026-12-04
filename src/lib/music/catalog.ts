@@ -7,7 +7,15 @@ import {
 import { LruCache } from "../utils/lru-cache";
 import type { WrappedHighlight } from "../wrapped/highlights";
 import { isVideoId } from "../youtube/youtube.utils";
+import {
+	CATALOG_METADATA_VERSION,
+	shouldCheckCatalogMatch,
+} from "./catalog-policy";
 import { mbid } from "./musicbrainz";
+import {
+	readSongTitleMetadata,
+	type SongTitleMetadata,
+} from "./song-title-metadata";
 
 export {
 	CATALOG_METADATA_VERSION,
@@ -29,6 +37,7 @@ export type CatalogTrack = {
 	recording?: string;
 	recordingCheckedAt?: string;
 	editedAt?: string;
+	titleMetadata?: SongTitleMetadata;
 	artist?: CatalogCredit;
 	credits: CatalogCredit[];
 	highlight?: WrappedHighlight;
@@ -57,6 +66,7 @@ type TrackRow = {
 	recording_mbid: string | null;
 	recording_checked_at: string | null;
 	edited_at: string | null;
+	title_metadata: unknown;
 	music_catalog_artists: (ArtistRow & { youtube_id: string | null }) | null;
 	music_catalog_song_credits: Array<{
 		position: number;
@@ -73,7 +83,7 @@ type TrackRow = {
 };
 
 const trackColumns =
-	"youtube_id,title,artist_credit,metadata_version,upload,recording_mbid,recording_checked_at,edited_at,music_catalog_artists(name,youtube_id,musicbrainz_id),music_catalog_song_credits(position,credited_name,channel_id,music_catalog_artists(name,musicbrainz_id))";
+	"youtube_id,title,artist_credit,metadata_version,upload,recording_mbid,recording_checked_at,edited_at,title_metadata,music_catalog_artists(name,youtube_id,musicbrainz_id),music_catalog_song_credits(position,credited_name,channel_id,music_catalog_artists(name,musicbrainz_id))";
 const highlightColumns =
 	"music_catalog_highlights(duration_ms,start_ms,end_ms,label)";
 const channelColumns =
@@ -123,6 +133,7 @@ function readTrack(row: TrackRow): CatalogTrack {
 		recording: mbid(row.recording_mbid),
 		recordingCheckedAt: row.recording_checked_at ?? undefined,
 		editedAt: row.edited_at ?? undefined,
+		titleMetadata: readSongTitleMetadata(row.title_metadata),
 		artist: credits[0] ?? legacyArtist ?? undefined,
 		credits: credits.length ? credits : legacyArtist ? [legacyArtist] : [],
 		highlight: highlight && {
@@ -139,35 +150,44 @@ const tracks = new LruCache<string, Cached<CatalogTrack>>(512);
 const artists = new LruCache<string, Cached<CatalogArtist>>(256);
 const pendingTracks = new Map<string, Promise<CatalogTrack | null>>();
 const pendingArtists = new Map<string, Promise<CatalogArtist | null>>();
-const editListeners = new Map<string, Set<() => void>>();
+const trackListeners = new Map<string, Set<() => void>>();
 
-export function catalogEdit(videoId: string): CatalogTrack | undefined {
-	const track = tracks.get(videoId)?.value;
-	return track?.editedAt ? track : undefined;
+export function cachedCatalogTrack(videoId: string): CatalogTrack | undefined {
+	return tracks.get(videoId)?.value ?? undefined;
 }
 
-export function watchCatalogEdit(videoId: string, listener: () => void) {
-	const listeners = editListeners.get(videoId) ?? new Set();
+export function watchCatalogTrack(videoId: string, listener: () => void) {
+	const listeners = trackListeners.get(videoId) ?? new Set();
 	listeners.add(listener);
-	editListeners.set(videoId, listeners);
+	trackListeners.set(videoId, listeners);
 	return () => {
 		listeners.delete(listener);
-		if (!listeners.size) editListeners.delete(videoId);
+		if (!listeners.size) trackListeners.delete(videoId);
 	};
 }
 
 function rememberTrack(videoId: string, track: CatalogTrack | null) {
-	const prior = catalogEdit(videoId);
-	if (prior?.editedAt && track?.editedAt && prior.editedAt > track.editedAt)
+	const prior = cachedCatalogTrack(videoId);
+	if (
+		prior?.editedAt &&
+		track &&
+		(!track.editedAt || prior.editedAt > track.editedAt)
+	)
 		return;
-	const edit = track?.editedAt ? track : undefined;
-	if (prior?.editedAt && prior.editedAt === edit?.editedAt) {
-		remember(tracks, videoId, prior);
-		return;
-	}
 	remember(tracks, videoId, track);
-	if (prior || edit)
-		for (const listener of editListeners.get(videoId) ?? []) listener();
+	if (prior || track)
+		for (const listener of trackListeners.get(videoId) ?? []) listener();
+}
+
+export function catalogNeedsEnrichment(track: CatalogTrack | null | undefined) {
+	return (
+		!track?.titleMetadata ||
+		(!track.editedAt &&
+			(track.metadataVersion !== CATALOG_METADATA_VERSION ||
+				!track.recordingCheckedAt ||
+				(!track.recording &&
+					shouldCheckCatalogMatch(track.recordingCheckedAt))))
+	);
 }
 
 export async function refreshCatalogTrack(videoId: string) {
@@ -427,7 +447,8 @@ async function contribute(
 	}
 	if (!contributionError && data) {
 		if ("videoId" in body) {
-			if (!catalogEdit(body.videoId)) tracks.delete(body.videoId);
+			const cached = tracks.get(body.videoId);
+			if (cached) cached.expires = 0;
 		} else artists.delete(body.channelId);
 		if (data.status === "unavailable") submitted.set(key, Date.now() + hitMs);
 		return data.status;

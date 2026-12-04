@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
 import {
+	readSongTitleMetadata,
+	songTitleParts,
+	songVersions,
+} from "../../../src/lib/music/song-title-metadata.ts";
+import {
 	catalogArtistName,
 	findPublicArtist,
 	findPublicRecording,
@@ -56,6 +61,58 @@ test("public release metadata keeps title languages, ordered credits and the mat
 	expect(parsed?.searchTitle).toBe("試験曲");
 	expect(parsed?.durationMs).toBe(180_000);
 	expect(parsed?.upload).toBe(false);
+	expect(parsed?.titleMetadata).toMatchObject({
+		titles: { both: title, original: "試験曲", translation: "Test Song" },
+		durationMs: 180_000,
+		tags: [],
+	});
+});
+
+test("the public catalog retains the mix name, remixer, style, and featured performer", () => {
+	const title = "Heroine feat. Alice (Caine & GPF’s 200BPM Donk Remix)";
+	const parsed = readSourceSong({
+		id: videoId,
+		snippet: { title, channelId, channelTitle: "Fixture artist" },
+	});
+	expect(parsed?.title).toBe("Heroine");
+	expect(parsed?.titleMetadata).toMatchObject({
+		sourceTitle: title,
+		featuredArtists: ["Alice"],
+		credits: [{ tag: "remix", author: "Caine & GPF" }],
+		tags: ["remix"],
+		remixTypes: ["donk"],
+		mixNames: ["Caine & GPF’s 200BPM Donk Remix"],
+	});
+	expect(parsed?.credits.map(({ name }) => name)).toEqual([
+		"Fixture artist",
+		"Alice",
+	]);
+	expect(
+		readSongTitleMetadata(JSON.parse(JSON.stringify(parsed?.titleMetadata))),
+	).toEqual(parsed?.titleMetadata);
+	expect(
+		songTitleParts(
+			"Heroine",
+			"original",
+			true,
+			"Fixture artist",
+			true,
+			parsed?.titleMetadata,
+		),
+	).toMatchObject({
+		main: "Heroine",
+		feats: ["Alice"],
+		credits: [{ tag: "remix", author: "Caine & GPF" }],
+		remixTypes: ["donk"],
+	});
+});
+
+test("remix styles require a version label instead of an ordinary song lyric or title word", () => {
+	expect(songVersions("House of the Rising Sun").remixTypes).toEqual([]);
+	expect(songVersions("Track (Hardstyle Bootleg)")).toMatchObject({
+		tags: ["remix"],
+		remixTypes: ["bootleg", "hardstyle"],
+	});
 });
 
 test("a Japanese language-version suffix and channel branding stay out of the public song credits", async () => {
@@ -71,7 +128,7 @@ test("a Japanese language-version suffix and channel branding stay out of the pu
 			channelTitle,
 			channelId: channel,
 			description:
-				"本家様：Eight\n英語歌詞：Sayri\nボーカルMIX、動画、歌唱：Kotoka Torahime (虎姫コトカ)",
+				"本家様：Eight\n英語歌詞：Sayri\nボーカルMIX、動画、歌唱：Kotoka Torahime (虎姫コトカ)\n\n#歌ってみた",
 		},
 		contentDetails: { duration: "PT3M" },
 	});
@@ -82,6 +139,7 @@ test("a Japanese language-version suffix and channel branding stay out of the pu
 		searchTitle: title,
 		sourceTitle,
 		credits: [{ name: "Kotoka Torahime", channelId: channel }],
+		titleMetadata: { tags: ["cover"], versions: ["english"] },
 	});
 	const sameArtist = {
 		...recording,

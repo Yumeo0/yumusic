@@ -6,11 +6,14 @@ import {
 	matchingRecordings,
 } from "../../../src/lib/music/recording-match.ts";
 import type { Song } from "../../../src/lib/music/song.ts";
+import {
+	deriveSongTitleMetadata,
+	type SongTitleMetadata,
+} from "../../../src/lib/music/song-title-metadata.ts";
 import { applySongDescription } from "../../../src/lib/utils/description.ts";
 import {
 	creditedVideoArtist,
 	formatArtistName,
-	formatTitleParts,
 } from "../../../src/lib/utils/title.ts";
 
 export const channelIdPattern = /^UC[A-Za-z0-9_-]{22}$/;
@@ -119,7 +122,9 @@ export function catalogArtistName(name: string | undefined): string {
 	);
 }
 
-export function readSourceSong(source: SourceDetails): SourceSong | undefined {
+export function readSourceSong(
+	source: SourceDetails,
+): (SourceSong & { titleMetadata: SongTitleMetadata }) | undefined {
 	const snippet = source.snippet;
 	const sourceTitle = snippet?.title?.trim();
 	if (!snippet || !sourceTitle) return;
@@ -158,19 +163,14 @@ export function readSourceSong(source: SourceDetails): SourceSong | undefined {
 		thumbnail: "",
 	};
 	const described = applySongDescription(song, description);
-	const parts = formatTitleParts(
+	const durationMs = videoDurationMs(source.contentDetails?.duration);
+	const titleMetadata = deriveSongTitleMetadata(
+		sourceTitle,
 		described.title,
-		"both",
-		true,
 		described.artist,
 		!releaseTrack,
-	);
-	const original = formatTitleParts(
-		described.title,
-		"original",
-		true,
-		described.artist,
-		!releaseTrack,
+		durationMs,
+		description,
 	);
 	const names = new Map<string, Credit>();
 	const titleCredit = creditedVideoArtist(song);
@@ -178,8 +178,8 @@ export function readSourceSong(source: SourceDetails): SourceSong | undefined {
 		? described.artists
 		: titleCredit
 			? [titleCredit]
-			: parts.coverArtists.length
-				? parts.coverArtists.map((name) => ({
+			: titleMetadata.coverArtists.length
+				? titleMetadata.coverArtists.map((name) => ({
 						name,
 						id:
 							catalogIdentityKey(catalogArtistName(name)) ===
@@ -192,8 +192,8 @@ export function readSourceSong(source: SourceDetails): SourceSong | undefined {
 					: [];
 	for (const credit of [
 		...primary,
-		...parts.coverArtists.map((name) => ({ name, id: undefined })),
-		...parts.feats.map((name) => ({ name, id: undefined })),
+		...titleMetadata.coverArtists.map((name) => ({ name, id: undefined })),
+		...titleMetadata.featuredArtists.map((name) => ({ name, id: undefined })),
 	]) {
 		const name = catalogArtistName(credit.name);
 		const key = catalogIdentityKey(name);
@@ -213,12 +213,13 @@ export function readSourceSong(source: SourceDetails): SourceSong | undefined {
 			});
 	}
 	return {
-		title: (parts.main || described.title).trim().slice(0, 512),
-		searchTitle: original.main || described.title,
+		title: titleMetadata.titles.both,
+		searchTitle: titleMetadata.titles.original,
 		sourceTitle,
 		credits: [...names.values()].slice(0, 32),
-		durationMs: videoDurationMs(source.contentDetails?.duration),
+		durationMs,
 		upload: releaseTrack ? false : null,
+		titleMetadata,
 	};
 }
 

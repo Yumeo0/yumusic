@@ -1,7 +1,7 @@
 import { Fragment } from "react";
 import { useNavigate } from "react-router-dom";
 import type { Song } from "@/lib/music/song";
-import { useCatalogEdit } from "@/lib/music/use-catalog-edit";
+import { useCatalogTrack } from "@/lib/music/use-catalog-track";
 import { closeNowPlaying } from "@/lib/player/player-ui";
 import {
 	creditedVideoArtist,
@@ -80,9 +80,14 @@ export function ArtistLinks({
 	interactive?: boolean;
 }) {
 	const formatTitle = useFormatTitle();
-	const edit = useCatalogEdit(song.id);
+	const track = useCatalogTrack(song.id);
+	const saved = track?.titleMetadata ?? song.titleMetadata;
+	const catalogArtists = track?.credits.map(({ name, youtubeId: id }) => ({
+		name,
+		id,
+	}));
 	const corrected =
-		edit?.credits.map(({ name, youtubeId: id }) => ({ name, id })) ??
+		(track?.editedAt ? catalogArtists : undefined) ??
 		(song.catalogEditedAt ? song.artists : undefined);
 	if (corrected?.length)
 		return (
@@ -105,9 +110,28 @@ export function ArtistLinks({
 		...artist,
 		name: artist.id ? artist.name : artistSubtitle(artist.name),
 	});
-	const list = (song.artists ?? []).map(cleanCredit).filter((a) => a.name);
-	const { feats, coverArtists } = formatTitle(song.title, song.artist);
-	const videoArtist = creditedVideoArtist(song);
+	const { feats, coverArtists } = formatTitle(
+		song.title,
+		song.artist,
+		song.upload,
+		saved,
+	);
+	const featureNames = new Set(
+		feats.map((name) => foldName(formatArtistName(name))),
+	);
+	const allCredits = (
+		saved && catalogArtists?.length ? catalogArtists : (song.artists ?? [])
+	)
+		.map(cleanCredit)
+		.filter((a) => a.name);
+	const list = saved
+		? allCredits.filter(
+				(credit, index) =>
+					index === 0 ||
+					!featureNames.has(foldName(formatArtistName(credit.name))),
+			)
+		: allCredits;
+	const videoArtist = saved ? null : creditedVideoArtist(song);
 	const primaries = videoArtist
 		? [videoArtist]
 		: list.length > 0
@@ -135,8 +159,9 @@ export function ArtistLinks({
 	/** Channel id recorded for a credited name, when the description linked one. */
 	const creditId = (name: string): string | undefined => {
 		const wanted = foldName(formatArtistName(name));
-		return song.creditIds?.find(
-			(credit) => foldName(formatArtistName(credit.name)) === wanted,
+		return [...allCredits, ...(song.creditIds ?? [])].find(
+			(credit) =>
+				credit.id && foldName(formatArtistName(credit.name)) === wanted,
 		)?.id;
 	};
 

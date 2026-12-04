@@ -3,6 +3,7 @@ import {
 	CATALOG_METADATA_VERSION,
 	shouldCheckCatalogMatch,
 } from "../../../src/lib/music/catalog-policy.ts";
+import { readSongTitleMetadata } from "../../../src/lib/music/song-title-metadata.ts";
 import type { Database } from "../../../src/lib/sync/database.types.ts";
 import { isCatalogAdmin } from "../_shared/catalog-admin.ts";
 import {
@@ -81,15 +82,16 @@ async function submitVideo(
 	const result = await admin
 		.from("music_catalog_songs")
 		.select(
-			"metadata_version,recording_mbid,recording_checked_at,verified_at,edited_at",
+			"metadata_version,title_metadata,recording_mbid,recording_checked_at,verified_at,edited_at",
 		)
 		.eq("youtube_id", id)
 		.maybeSingle();
 	requireSuccess(result);
 	const existing = result.data;
 	const needsMetadata =
-		!existing?.edited_at &&
-		existing?.metadata_version !== CATALOG_METADATA_VERSION;
+		!readSongTitleMetadata(existing?.title_metadata) ||
+		(!existing?.edited_at &&
+			existing?.metadata_version !== CATALOG_METADATA_VERSION);
 	const needsRecording =
 		!existing?.edited_at &&
 		(!existing?.recording_checked_at ||
@@ -153,6 +155,7 @@ async function submitVideo(
 					title: song.title,
 					upload: song.upload,
 					metadataVersion: CATALOG_METADATA_VERSION,
+					titleMetadata: song.titleMetadata,
 					recordingMbid: recording?.id,
 					recordingChecked: !!resolution,
 					recordingStatus: resolution?.status,

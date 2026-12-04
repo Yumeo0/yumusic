@@ -1,10 +1,9 @@
 import type { YT } from "youtubei.js/web";
 import { getDownloadEntry, hydrateDownloads } from "@/lib/downloads/downloads";
 import {
-	CATALOG_METADATA_VERSION,
+	catalogNeedsEnrichment,
 	contributeCatalogVideo,
 	getCatalogTrack,
-	shouldCheckCatalogMatch,
 } from "@/lib/music/catalog";
 import type { Song } from "@/lib/music/song";
 import {
@@ -203,9 +202,7 @@ async function prepareStreamTrack<T>(
 		videoId === song.id &&
 		info.is_unlisted === false &&
 		!info.is_private &&
-		(cached?.metadataVersion !== CATALOG_METADATA_VERSION ||
-			!cached.recordingCheckedAt ||
-			(!cached.recording && shouldCheckCatalogMatch(cached.recordingCheckedAt)))
+		catalogNeedsEnrichment(cached)
 			? videoId
 			: undefined;
 	const best = biggestThumb(info.thumbnail);

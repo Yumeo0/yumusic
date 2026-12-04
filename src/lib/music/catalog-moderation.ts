@@ -5,6 +5,7 @@ import {
 	matchesYouTubeAccount,
 	syncSessionToken,
 } from "../sync/youtube-account";
+import type { SongTitleMetadata } from "./song-title-metadata";
 
 export type CorrectionCredit = {
 	name: string;
@@ -19,6 +20,7 @@ export type SongCorrectionData = {
 export type SongCorrection = SongCorrectionData & { reason: string };
 export type SongCatalogSnapshot = SongCorrectionData & {
 	editedAt?: string | null;
+	titleMetadata?: SongTitleMetadata | null;
 };
 export type CatalogSongEntry = {
 	videoId: string;

@@ -10,6 +10,7 @@ on:
       - 'src/lib/music/catalog-policy.ts'
       - 'src/lib/music/musicbrainz.ts'
       - 'src/lib/music/recording-match.ts'
+      - 'src/lib/music/song-title-metadata.ts'
       - 'src/lib/utils/description.ts'
       - 'src/lib/utils/title.ts'
   workflow_dispatch:

@@ -5,6 +5,7 @@ import {
 	catalogSongEnrichment,
 	type SongEnrichment,
 } from "../music/song-enrichment";
+import { formatDuration } from "../utils/utils";
 import { isVideoId } from "../youtube/youtube.utils";
 import {
 	isWrappedHighlight,
@@ -65,6 +66,11 @@ export async function lookupWrappedCatalog(
 				: undefined,
 			thumbnail: "",
 			upload: row.upload,
+			titleMetadata: row.titleMetadata,
+			catalogEditedAt: row.editedAt,
+			duration: row.titleMetadata?.durationMs
+				? formatDuration(row.titleMetadata.durationMs / 1000)
+				: undefined,
 		},
 		recording: row.recording,
 		enrichment: catalogSongEnrichment(row),

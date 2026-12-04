@@ -6,6 +6,7 @@ import { useSettings } from "@/lib/stores/settings";
 import {
 	creditedVideoArtist,
 	formatArtistName,
+	joinArtists,
 	scrobbleTitle,
 	soundtrackTrackTitle,
 } from "@/lib/utils/title";
@@ -25,13 +26,29 @@ export function ListenBrainzSync() {
 	useEffect(() => {
 		if (!enabled || !currentSong) return;
 		const originalTitle = currentTrackMeta?.originalTitle ?? currentSong.title;
-		const title = scrobbleTitle(originalTitle, currentSong.artist);
+		const saved = currentSong.titleMetadata;
+		const title = currentSong.catalogEditedAt
+			? { main: currentSong.title, feats: [], trackName: currentSong.title }
+			: saved && currentSong.id === (playingVideoId ?? currentSong.id)
+				? {
+						main: saved.titles.original,
+						feats: saved.featuredArtists,
+						trackName:
+							saved.titles.original +
+							(saved.featuredArtists.length
+								? ` (feat. ${joinArtists(saved.featuredArtists)})`
+								: ""),
+					}
+				: scrobbleTitle(originalTitle, currentSong.artist);
 		const artist = soundtrackTrackTitle(originalTitle)
 			? currentSong.artist
 			: (currentTrackMeta?.originalArtist ?? currentSong.artist);
 		const artistName =
-			creditedVideoArtist({ ...currentSong, title: originalTitle })?.name ??
-			formatArtistName(artist);
+			currentSong.catalogEditedAt ||
+			(saved && currentSong.id === (playingVideoId ?? currentSong.id))
+				? formatArtistName(currentSong.artists?.[0]?.name ?? currentSong.artist)
+				: (creditedVideoArtist({ ...currentSong, title: originalTitle })
+						?.name ?? formatArtistName(artist));
 		return listeningSession.subscribe((event, songId, startedAt) => {
 			if (songId !== currentSong.id) return;
 			const mediaDuration = activeMedia?.duration;

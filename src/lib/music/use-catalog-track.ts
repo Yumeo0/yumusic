@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { isVideoId } from "../youtube/youtube.utils";
-import { catalogEdit, lookupCatalogTracks, watchCatalogEdit } from "./catalog";
+import {
+	cachedCatalogTrack,
+	lookupCatalogTracks,
+	watchCatalogTrack,
+} from "./catalog";
 
 const queued = new Set<string>();
 let timer: ReturnType<typeof setTimeout> | undefined;
 
-function queueCatalogEdit(id: string) {
+function queueCatalogTrack(id: string) {
 	queued.add(id);
 	if (timer !== undefined) return;
 	timer = setTimeout(() => {
@@ -16,15 +20,18 @@ function queueCatalogEdit(id: string) {
 	}, 60);
 }
 
-export function useCatalogEdit(id?: string) {
+export function useCatalogTrack(id?: string) {
 	const subscribe = useCallback(
 		(listener: () => void) =>
-			id ? watchCatalogEdit(id, listener) : () => undefined,
+			id ? watchCatalogTrack(id, listener) : () => undefined,
 		[id],
 	);
-	const snapshot = useCallback(() => (id ? catalogEdit(id) : undefined), [id]);
+	const snapshot = useCallback(
+		() => (id ? cachedCatalogTrack(id) : undefined),
+		[id],
+	);
 	useEffect(() => {
-		if (isVideoId(id)) queueCatalogEdit(id);
+		if (isVideoId(id)) queueCatalogTrack(id);
 	}, [id]);
 	return useSyncExternalStore(subscribe, snapshot);
 }

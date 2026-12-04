@@ -1,0 +1,274 @@
+import {
+	detectTitleTags,
+	formatTitleParts,
+	joinArtists,
+	remixAuthors,
+	type TitleCredit,
+	type TitleMode,
+	type TitleTag,
+} from "../utils/title.ts";
+import { CATALOG_METADATA_VERSION } from "./catalog-policy.ts";
+import { recordingVersion } from "./recording-match.ts";
+
+type TitleByMode = Record<TitleMode, string>;
+
+const remixKinds = {
+	bootleg: /\bbootleg\b/i,
+	mashup: /\bmash[ -]?up\b/i,
+	vip: /\bvip\b/i,
+	club: /\bclub\s+(?:mix|edit|remix|version)\b/i,
+	"extended-mix": /\bextended\s+(?:mix|edit|remix|version)\b/i,
+	"radio-edit": /\bradio\s+edit\b/i,
+	donk: /\bdonk\b/i,
+	hardstyle: /\bhardstyle\b/i,
+	hardcore: /\b(?:hardcore|frenchcore|uptempo)\b/i,
+	techno: /\btechno\b/i,
+	trance: /\btrance\b/i,
+	house: /\bhouse\b/i,
+	dubstep: /\bdubstep\b/i,
+	"drum-and-bass": /\b(?:drum\s*(?:and|&|n)\s*bass|dnb)\b/i,
+	"lo-fi": /\blo[ -]?fi\b/i,
+	orchestral: /\borchestral\b/i,
+	acoustic: /\bacoustic\b/i,
+	nightcore: /\bnightcore\b/i,
+	"sped-up": /\bsped[ -]?up\b/i,
+	slowed: /\bslowed\b/i,
+	reverb: /\breverb\b/i,
+};
+
+export type RemixType = keyof typeof remixKinds;
+export const remixTypeLabels: Record<RemixType, string> = {
+	bootleg: "Bootleg",
+	mashup: "Mashup",
+	vip: "VIP",
+	club: "Club mix",
+	"extended-mix": "Extended mix",
+	"radio-edit": "Radio edit",
+	donk: "Donk",
+	hardstyle: "Hardstyle",
+	hardcore: "Hardcore",
+	techno: "Techno",
+	trance: "Trance",
+	house: "House",
+	dubstep: "Dubstep",
+	"drum-and-bass": "Drum and bass",
+	"lo-fi": "Lo-fi",
+	orchestral: "Orchestral",
+	acoustic: "Acoustic",
+	nightcore: "Nightcore",
+	"sped-up": "Sped up",
+	slowed: "Slowed",
+	reverb: "Reverb",
+};
+
+export type SongTitleMetadata = {
+	version: number;
+	sourceTitle: string;
+	titles: TitleByMode;
+	rawTitles: TitleByMode;
+	featuredArtists: string[];
+	rawFeaturedArtists: string[];
+	coverArtists: string[];
+	credits: TitleCredit[];
+	tags: TitleTag[];
+	remixTypes: RemixType[];
+	mixNames: string[];
+	versions: string[];
+	durationMs: number;
+};
+
+const namedMix = /\b(?:remix(?:ed)?|rmx|bootleg|mash[ -]?up|mix|edit|VIP)\b/i;
+const standaloneVersion =
+	/^(?:nightcore|sped[ -]?up|slowed(?:\s*(?:\+|and|&)\s*reverb)?|reverb|acoustic|orchestral|lo[ -]?fi)(?:\s+(?:ver\.?|version|cover))?$/i;
+const descriptionVersion =
+	/^\s*(?:remix(?:\s+type)?|mix\s+type|version|remixed by)\s*[:：]\s*([^\r\n]{1,160})$/gim;
+const descriptionCover =
+	/(?:^|\s)[#＃](?:歌ってみた|弾いてみた|songcover|cover)(?=$|\s|[#＃])/iu;
+
+export function songVersions(title: string, description = "") {
+	const labels = [
+		...[...title.matchAll(/[（(【[]([^()（）【】[\]]{1,160})[)）】\]]/gu)].map(
+			([, label]) => label,
+		),
+		...title.split(/\s+[-–—/|]\s+|[／｜]/u).slice(1),
+	];
+	const tagged = labels
+		.map((label) => label.trim())
+		.filter((label) => namedMix.test(label) || standaloneVersion.test(label));
+	const sourceNotes = [...description.matchAll(descriptionVersion)].map(
+		([, value]) => value.trim(),
+	);
+	const contexts = [...tagged, ...sourceNotes];
+	const unbracketedType =
+		/\b(?:hardstyle|hardcore|techno|trance|house|dubstep|donk|dnb|lo[ -]?fi)\s+(?:remix|bootleg|edit|mix)\b/i.exec(
+			title,
+		)?.[0];
+	if (unbracketedType) contexts.push(unbracketedType);
+	const mixNames = [
+		...new Set(tagged.filter((value) => namedMix.test(value))),
+	].slice(0, 12);
+	const tags = new Set(detectTitleTags(title));
+	if (descriptionCover.test(description)) tags.add("cover");
+	if (
+		contexts.some((label) =>
+			/\b(?:bootleg|mash[ -]?up|remix(?:ed)?|rmx)\b/i.test(label),
+		)
+	)
+		tags.add("remix");
+	const remixTypes = (Object.keys(remixKinds) as RemixType[]).filter((kind) =>
+		contexts.some((label) => remixKinds[kind].test(label)),
+	);
+	const versions = recordingVersion([title, ...sourceNotes].join(" "))
+		.split(",")
+		.filter(Boolean);
+	return { tags: [...tags], remixTypes, mixNames, versions };
+}
+
+export function deriveSongTitleMetadata(
+	sourceTitle: string,
+	title: string,
+	artist: string,
+	upload: boolean,
+	durationMs: number,
+	description = "",
+): SongTitleMetadata {
+	const clean = formatTitleParts(title, "both", true, artist, upload);
+	const raw = formatTitleParts(title, "both", false, artist, upload);
+	const sourceParts =
+		sourceTitle === title
+			? clean
+			: formatTitleParts(sourceTitle, "both", true, artist, upload);
+	const texts = (cleaning: boolean, main: string): TitleByMode => ({
+		both: (main || title).slice(0, 512),
+		original: (
+			formatTitleParts(title, "original", cleaning, artist, upload).main ||
+			title
+		).slice(0, 512),
+		translation: (
+			formatTitleParts(title, "translation", cleaning, artist, upload).main ||
+			title
+		).slice(0, 512),
+	});
+	const tags = songVersions(sourceTitle, description);
+	const credits = [
+		...new Map(
+			[...clean.credits, ...sourceParts.credits].map((credit) => [
+				`${credit.tag}:${credit.author?.toLowerCase() ?? ""}`,
+				credit,
+			]),
+		).values(),
+	];
+	return {
+		...tags,
+		version: CATALOG_METADATA_VERSION,
+		sourceTitle: sourceTitle.slice(0, 512),
+		titles: texts(true, clean.main),
+		rawTitles: texts(false, raw.main),
+		featuredArtists: [...new Set([...clean.feats, ...sourceParts.feats])].slice(
+			0,
+			32,
+		),
+		rawFeaturedArtists: raw.feats.slice(0, 32),
+		credits: credits.slice(0, 32),
+		coverArtists: [
+			...new Set([...clean.coverArtists, ...sourceParts.coverArtists]),
+		].slice(0, 32),
+		durationMs,
+	};
+}
+
+function isTitleByMode(value: unknown): value is TitleByMode {
+	if (!value || typeof value !== "object") return false;
+	const titles = value as TitleByMode;
+	return [titles.both, titles.original, titles.translation].every(
+		(title) => typeof title === "string" && !!title,
+	);
+}
+
+const strings = (value: unknown): value is string[] =>
+	Array.isArray(value) && value.every((item) => typeof item === "string");
+
+export function readSongTitleMetadata(
+	value: unknown,
+): SongTitleMetadata | undefined {
+	if (!value || typeof value !== "object") return;
+	const data = value as SongTitleMetadata;
+	if (
+		data.version !== CATALOG_METADATA_VERSION ||
+		typeof data.sourceTitle !== "string" ||
+		!isTitleByMode(data.titles) ||
+		!isTitleByMode(data.rawTitles) ||
+		!Number.isSafeInteger(data.durationMs) ||
+		data.durationMs < 0 ||
+		![
+			data.featuredArtists,
+			data.rawFeaturedArtists,
+			data.coverArtists,
+			data.mixNames,
+			data.versions,
+		].every(strings) ||
+		!strings(data.tags) ||
+		!data.tags.every(isTitleTag) ||
+		!strings(data.remixTypes) ||
+		!data.remixTypes.every((kind) => Object.hasOwn(remixKinds, kind)) ||
+		!Array.isArray(data.credits) ||
+		!data.credits.every(
+			(credit) =>
+				credit &&
+				isTitleTag(credit.tag) &&
+				(credit.author === undefined || typeof credit.author === "string"),
+		)
+	)
+		return;
+	return data;
+}
+
+function isTitleTag(value: string) {
+	return value === "cover" || value === "remix" || value === "edit";
+}
+
+export function songTitleParts(
+	title: string,
+	mode: TitleMode,
+	clean: boolean,
+	artist?: string,
+	upload = false,
+	saved?: SongTitleMetadata,
+) {
+	if (saved)
+		return {
+			main: (clean ? saved.titles : saved.rawTitles)[mode],
+			feats: clean ? saved.featuredArtists : saved.rawFeaturedArtists,
+			credits: clean ? saved.credits : [],
+			coverArtists: clean ? saved.coverArtists : [],
+			tags: saved.tags,
+			remixTypes: saved.remixTypes,
+		};
+	return {
+		...formatTitleParts(title, mode, clean, artist, upload),
+		...songVersions(title),
+	};
+}
+
+export function songDisplayTitle(
+	title: string,
+	mode: TitleMode,
+	clean: boolean,
+	artist?: string,
+	upload = false,
+	saved?: SongTitleMetadata,
+) {
+	const { main, feats, credits } = songTitleParts(
+		title,
+		mode,
+		clean,
+		artist,
+		upload,
+		saved,
+	);
+	const featuring = feats.length ? ` (feat. ${joinArtists(feats)})` : "";
+	const remix = remixAuthors(credits);
+	return (
+		main + featuring + (remix.length ? ` (${joinArtists(remix)} remix)` : "")
+	);
+}

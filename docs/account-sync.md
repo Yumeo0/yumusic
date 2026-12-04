@@ -197,6 +197,12 @@ can be populated independently. Multiple YouTube videos can share a recording,
 and multiple YouTube channels can link to the same MusicBrainz artist. A cue
 belongs to the exact YouTube video and analyzer version.
 
+Each parsed video also stores its source title, prepared title modes, duration,
+featured and cover credits, cover/remix/edit tags, and any explicitly identified
+remix types or version labels. The app uses those fields before parsing a title
+locally. Older catalog rows get the new metadata when a signed-in client next
+submits them. The catalog admin's song view shows the derived fields for review.
+
 When a matching Google account has enabled sync, opening Home or a playlist
 queues missing videos and credited channels in the background. The resolver
 checks YouTube visibility before saving anything and applies the same request

@@ -1,4 +1,9 @@
 import {
+	readSongTitleMetadata,
+	type SongTitleMetadata,
+	songDisplayTitle,
+} from "../music/song-title-metadata";
+import {
 	displayTitle,
 	formatArtistName,
 	splitDualTitle,
@@ -16,8 +21,18 @@ export function wrappedYouTubeTitle(
 	artist?: string,
 	upload?: boolean,
 	mode: TitleMode = "original",
+	metadata?: SongTitleMetadata,
 ) {
-	return displayTitle(title, mode, true, artist, upload) || title;
+	return (
+		songDisplayTitle(
+			title,
+			mode,
+			true,
+			artist,
+			upload,
+			readSongTitleMetadata(metadata),
+		) || title
+	);
 }
 
 export function wrappedTrackTitle({

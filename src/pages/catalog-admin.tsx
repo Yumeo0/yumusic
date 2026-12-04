@@ -29,6 +29,10 @@ import {
 	updateCatalogAdmin,
 	useCatalogAdmin,
 } from "@/lib/music/catalog-moderation";
+import {
+	readSongTitleMetadata,
+	remixTypeLabels,
+} from "@/lib/music/song-title-metadata";
 import { useSettings } from "@/lib/stores/settings";
 import { showToast } from "@/lib/stores/toast";
 import { formatDuration } from "@/lib/utils/utils";
@@ -415,6 +419,7 @@ function SongRow({
 	action: RunAction;
 	busy: boolean;
 }) {
+	const metadata = readSongTitleMetadata(entry.song.titleMetadata);
 	return (
 		<article className="flex flex-col gap-3 py-4 sm:flex-row sm:justify-between">
 			<div className="min-w-0 flex-1">
@@ -428,6 +433,81 @@ function SongRow({
 					)}
 				</div>
 				<SongDetails song={entry.song} />
+				{metadata && (
+					<details className="mt-3 text-xs text-muted-foreground">
+						<summary className="cursor-pointer text-foreground">
+							Derived metadata
+						</summary>
+						<dl className="mt-2 grid gap-2 sm:grid-cols-[auto_1fr]">
+							<dt>YouTube title</dt>
+							<dd className="wrap-anywhere">{metadata.sourceTitle}</dd>
+							{metadata.titles.translation !== metadata.titles.original && (
+								<>
+									<dt>Translated title</dt>
+									<dd className="wrap-anywhere">
+										{metadata.titles.translation}
+									</dd>
+								</>
+							)}
+							{metadata.tags.length > 0 && (
+								<>
+									<dt>Tags</dt>
+									<dd className="capitalize">{metadata.tags.join(", ")}</dd>
+								</>
+							)}
+							{metadata.remixTypes.length > 0 && (
+								<>
+									<dt>Remix types</dt>
+									<dd>
+										{metadata.remixTypes
+											.map((type) => remixTypeLabels[type])
+											.join(", ")}
+									</dd>
+								</>
+							)}
+							{metadata.versions.length > 0 && (
+								<>
+									<dt>Version qualifiers</dt>
+									<dd className="capitalize">{metadata.versions.join(", ")}</dd>
+								</>
+							)}
+							{metadata.mixNames.length > 0 && (
+								<>
+									<dt>Mix names</dt>
+									<dd className="wrap-anywhere">
+										{metadata.mixNames.join(", ")}
+									</dd>
+								</>
+							)}
+							{metadata.credits.some(({ author }) => !!author) && (
+								<>
+									<dt>Version credits</dt>
+									<dd className="wrap-anywhere">
+										{metadata.credits
+											.flatMap(({ tag, author }) =>
+												author ? [`${author} (${tag})`] : [],
+											)
+											.join(", ")}
+									</dd>
+								</>
+							)}
+							{metadata.featuredArtists.length > 0 && (
+								<>
+									<dt>Featured artists</dt>
+									<dd className="wrap-anywhere">
+										{metadata.featuredArtists.join(", ")}
+									</dd>
+								</>
+							)}
+							{metadata.durationMs > 0 && (
+								<>
+									<dt>Duration</dt>
+									<dd>{formatDuration(metadata.durationMs / 1000)}</dd>
+								</>
+							)}
+						</dl>
+					</details>
+				)}
 				{!!entry.candidates.length && (
 					<ul className="mt-3 flex flex-col gap-1 text-xs text-muted-foreground">
 						{entry.candidates.map((id) => (
