@@ -1,3 +1,4 @@
+import { splitDualTitle } from "../utils/title";
 import type { WrappedListen } from "./history";
 import { addDays, localDay, parseLocalDay, type WrappedRange } from "./range";
 import type { WrappedSection } from "./sections";
@@ -38,6 +39,7 @@ export interface RankedEntity
 	tracks: number;
 	favorite?: string;
 	favoriteId?: string;
+	topTracks?: { id: string; count: number }[];
 }
 
 function normalized(value: string) {
@@ -337,6 +339,16 @@ export function makeRecap(
 				trackId,
 				measured,
 			);
+			const entry = albums.get(id);
+			if (
+				entry?.label &&
+				!entry.alternateName &&
+				listen.album &&
+				(splitDualTitle(`${entry.label} // ${listen.album}`, true) ||
+					splitDualTitle(`${listen.album} // ${entry.label}`, true))
+			) {
+				entry.alternateName = listen.album;
+			}
 			albumPlays++;
 		}
 	}
@@ -352,6 +364,16 @@ export function makeRecap(
 				favoriteId: favorite?.key,
 			};
 		}).sort(mostListeningTime);
+	}
+	const rankedAlbums = rank(albums);
+	if (sections.includes("albums")) {
+		for (const album of rankedAlbums.slice(0, 5)) {
+			const counts = albums.get(album.id)?.trackCounts;
+			if (counts?.size)
+				album.topTracks = Array.from(counts, ([id, count]) => ({ id, count }))
+					.sort((a, b) => b.count - a.count || (a.id < b.id ? -1 : 1))
+					.slice(0, 3);
+		}
 	}
 	const songs = Array.from(tracks.values()).sort(mostPlayed);
 	const activeDates = Array.from(days.keys()).sort();
@@ -395,7 +417,7 @@ export function makeRecap(
 		timedListens,
 		songs,
 		artists: rank(artists),
-		albums: rank(albums),
+		albums: rankedAlbums,
 		albumPlays,
 		activeDays: days.size,
 		busiest: peak(days),

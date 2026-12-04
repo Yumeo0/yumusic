@@ -12,7 +12,9 @@ import * as catalog from "./catalog";
 import {
 	wrappedArtistLabel,
 	wrappedArtistNames,
+	wrappedCreditFormatter,
 	wrappedRecapWithSoundtrackNames,
+	wrappedTitleLabel,
 	wrappedTrackLabel,
 	wrappedTrackNames,
 	wrappedTrackTitle,
@@ -53,7 +55,12 @@ import {
 	wrappedAlbumCandidates,
 	wrappedSongCandidates,
 } from "./soundtrack";
-import { nextGenreCue, wrappedChapters, wrappedSoundtrack } from "./story";
+import {
+	nextGenreCue,
+	wrappedChapters,
+	wrappedSoundtrack,
+	wrappedStorySoundtrack,
+} from "./story";
 import { ensureYearlyWrapped } from "./yearly";
 
 const realFetch = globalThis.fetch;
@@ -217,6 +224,33 @@ test("Wrapped requests larger archived covers with smaller fallbacks", () => {
 	expect(wrappedCoverSources(other, 2)).toEqual([other]);
 });
 
+test("a saved soundtrack supplies missing song artwork without changing the saved cue key", () => {
+	const { recap, insights, range } = wrappedPreviewSnapshot("eclipse");
+	const first = { ...recap.songs[0], cover: undefined, videoId: undefined };
+	const report = { ...recap, songs: [first, ...recap.songs.slice(1)] };
+	const openingCue = (data: typeof report) =>
+		wrappedSoundtrack(
+			wrappedChapters(user, data, insights, ["songs"], range),
+		)[0];
+	const key = openingCue(report)?.key;
+	if (!key) throw new Error("Missing opening cue");
+	const thumbnail = "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg";
+	const enriched = wrappedRecapWithSoundtrackNames(report, [
+		{
+			key,
+			trackId: first.id,
+			song: {
+				id: "abcdefghijk",
+				title: first.label,
+				artist: first.credit,
+				thumbnail,
+			},
+		},
+	]);
+	expect(enriched.songs[0].cover).toBe(thumbnail);
+	expect(openingCue(enriched)?.key).toBe(key);
+});
+
 test("the album chapter samples its release group cover before the preview track", () => {
 	const { recap, insights, range } = wrappedPreviewSnapshot("eclipse");
 	const group = recording(60);
@@ -239,6 +273,134 @@ test("the album chapter samples its release group cover before the preview track
 		chapter.track.cover,
 	]);
 	expect(wrappedAlbumCover({ ...album, id: "album:unknown" })).toBeUndefined();
+});
+
+test("the album countdown prepares one favorite per ranked album and keeps the winning cue for the rankings", () => {
+	const { recap, insights, range } = wrappedPreviewSnapshot("eclipse");
+	const chapters = wrappedChapters(user, recap, insights, ["albums"], range);
+	const { reveals, chapterCues, cues } = wrappedStorySoundtrack(
+		chapters,
+		recap,
+	);
+	const albumCues = reveals.albums ?? [];
+	const expectedAlbums = recap.albums.slice(0, 5).reverse();
+	expect(albumCues.map(({ id }) => id)).toEqual(
+		expectedAlbums.map(({ id }) => id),
+	);
+	expect(albumCues.map(({ cue }) => cue?.tracks[0]?.id)).toEqual(
+		expectedAlbums.map(({ favoriteId }) => favoriteId),
+	);
+	expect(albumCues.every(({ cue }) => cue?.tracks.length === 1)).toBe(true);
+	expect(cues.slice(1, 6)).toEqual(albumCues.map(({ cue }) => cue));
+	expect(albumCues.at(-1)?.cue).toBe(chapterCues[1]);
+	expect(chapterCues[2]).toBe(chapterCues[1]);
+});
+
+test("artist and song previews follow the countdown and keep the first-place soundtrack cue", () => {
+	const { recap, insights, range } = wrappedPreviewSnapshot("eclipse");
+	const chapters = wrappedChapters(
+		user,
+		recap,
+		insights,
+		["songs", "artists"],
+		range,
+	);
+	const { reveals, chapterCues, cues } = wrappedStorySoundtrack(
+		chapters,
+		recap,
+	);
+	for (const section of ["songs", "artists"] as const) {
+		const winningCue =
+			chapterCues[chapters.findIndex(({ id }) => id === section)];
+		const entries = recap[section]
+			.slice(0, section === "songs" ? 3 : 5)
+			.reverse();
+		const previews = reveals[section] ?? [];
+		expect(previews.map(({ id }) => id)).toEqual(entries.map(({ id }) => id));
+		expect(previews.map(({ cue }) => cue?.tracks[0]?.id)).toEqual(
+			entries.map((entry) => ("tracks" in entry ? entry.favoriteId : entry.id)),
+		);
+		expect(previews.at(-1)?.cue).toBe(winningCue);
+		expect(previews.every(({ cue }) => cues.includes(cue))).toBe(true);
+	}
+});
+
+test("the story overview reports listening minutes using measured time", () => {
+	const { recap, insights, range } = wrappedPreviewSnapshot("eclipse");
+	const chapter = wrappedChapters(
+		user,
+		{ ...recap, listeningSeconds: 240 },
+		insights,
+		["overview"],
+		range,
+	)[1];
+	expect(chapter.headline).toBe("4");
+	expect(chapter.caption).toBe("minutes listened");
+	expect(chapter.metrics).toBeUndefined();
+});
+
+test("Wrapped uses known English artist aliases in collaboration credits and honors the title mode", () => {
+	const { recap } = wrappedPreviewSnapshot("eclipse");
+	const artists = [
+		{
+			...recap.artists[0],
+			label: "眠雲ツクリ",
+			alternateName: "Nemukumo Tsukuri",
+		},
+	];
+	const credit = "眠雲ツクリ & Northbound";
+	expect(wrappedCreditFormatter(artists, "original")(credit)).toBe(credit);
+	expect(wrappedCreditFormatter(artists, "translation")(credit)).toBe(
+		"Nemukumo Tsukuri & Northbound",
+	);
+	expect(wrappedCreditFormatter(artists, "both")(credit)).toBe(
+		"眠雲ツクリ / Nemukumo Tsukuri & Northbound",
+	);
+	expect(wrappedTitleLabel("夜景", "translation", "Nightscape")).toBe(
+		"Nightscape",
+	);
+});
+
+test("Wrapped restores Hatsune Miku's portrait and dual-language name for a name-only artist", () => {
+	const { recap, insights, range } = wrappedPreviewSnapshot("eclipse");
+	const artist = {
+		id: "name:初音ミク",
+		label: "初音ミク",
+		count: 4,
+		tracks: 1,
+	};
+	const restored = wrappedRecapWithSoundtrackNames(
+		{ ...recap, artists: [artist] },
+		[],
+	);
+	expect(restored.artists[0].cover).toStartWith(
+		"https://yt3.googleusercontent.com/",
+	);
+	for (const [mode, name, alternate] of [
+		["original", "初音ミク", undefined],
+		["translation", "Hatsune Miku", undefined],
+		["both", "初音ミク", "Hatsune Miku"],
+	] as const) {
+		const [, chapter] = wrappedChapters(
+			user,
+			restored,
+			insights,
+			["artists"],
+			range,
+			mode,
+		);
+		expect(chapter).toMatchObject({
+			headline: name,
+			alternateName: alternate,
+			art: restored.artists[0].cover,
+		});
+	}
+	expect(wrappedArtistLabel({ label: "Hatsune Miku" }, "original")).toBe(
+		"初音ミク",
+	);
+	expect(
+		wrappedCreditFormatter([], "translation")("Producer feat. 初音ミク"),
+	).toBe("Producer feat. Hatsune Miku");
 });
 
 test("date ranges include the end date and stop at generation time", () => {
@@ -644,6 +806,10 @@ test("rankings group album editions, preserve recording versions and count credi
 	expect(recap.albums.map(({ count, tracks }) => [count, tracks])).toEqual([
 		[5, 2],
 	]);
+	expect(recap.albums[0].topTracks).toEqual([
+		{ id: `recording:${recording(1)}`, count: 3 },
+		{ id: `recording:${recording(2)}`, count: 2 },
+	]);
 	expect(recap.streak).toEqual({
 		start: "2024-03-09",
 		end: "2024-03-11",
@@ -834,7 +1000,12 @@ test("genre aliases collapse by ID and rarity excludes recordings with unknown p
 						id,
 						{
 							recording: {
-								first_release_date: index === 0 ? "2016-04-04" : "1996-04-04",
+								first_release_date:
+									index === 0
+										? "2016-04-04"
+										: index === 5
+											? "2016-12-01"
+											: "1996-04-04",
 							},
 							tag: {
 								recording:
@@ -893,9 +1064,14 @@ test("genre aliases collapse by ID and rarity excludes recordings with unknown p
 	expect(insights.rarity?.share).toBeCloseTo(4 / 6);
 	expect(insights.rarity?.gems[0]?.track.label).toBe("Song 0");
 	expect(insights.eras?.decades).toEqual([
-		{ label: "1990s", count: 5 },
-		{ label: "2010s", count: 2 },
+		{ label: "1990s", count: 4 },
+		{ label: "2010s", count: 3 },
 	]);
+	expect(insights.eras?.newest).toEqual({
+		title: "Song 5",
+		year: 2016,
+		trackId: `recording:${recording(5)}`,
+	});
 	const saved = newSavedWrapped(user, range, [...sections], recap, insights);
 	const payload = JSON.parse(JSON.stringify(saved.snapshot));
 	expect(readWrappedSnapshot(payload)).toEqual(payload);
@@ -960,14 +1136,32 @@ test("genre aliases collapse by ID and rarity excludes recordings with unknown p
 	).toBe(first.tracks[0].id);
 	expect(chapters[4]?.headline).toBe("Listening Age 47");
 	expect(insights.eras?.years).toEqual([
-		{ year: 1996, count: 5 },
-		{ year: 2016, count: 2 },
+		{ year: 1996, count: 4 },
+		{ year: 2016, count: 3 },
 	]);
-	expect(chapters[4]?.track?.label).toBe("Song 1");
+	expect(chapters[4]?.track?.label).toBe("Song 5");
 	const cues = wrappedSoundtrack(chapters);
 	expect(cues[0]).toBe(cues[1]);
 	expect(cues[1]).not.toBe(cues[2]);
+	expect(cues[4]).toBe(cues[5]);
 }, 10_000);
+
+test("Listening Age plays the newest release in older snapshots without a track ID", () => {
+	const { recap, insights, range } = wrappedPreviewSnapshot("eclipse");
+	const eras = insights.eras;
+	if (!eras?.newest) throw new Error("Missing release dates");
+	const { title, year } = eras.newest;
+	const chapters = wrappedChapters(
+		user,
+		recap,
+		{ eras: { ...eras, newest: { title, year } } },
+		["eras"],
+		range,
+	);
+	const [, age, finale] = wrappedSoundtrack(chapters);
+	expect(age?.tracks[0].label).toBe(title);
+	expect(finale).toBe(age);
+});
 
 test("switching genre stops skips candidates that resolve to the current video", async () => {
 	const track = (id: string, videoId: string) =>

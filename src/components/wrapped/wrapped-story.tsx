@@ -12,25 +12,30 @@ import {
 	useState,
 } from "react";
 import { Titlebar } from "@/components/app/titlebar";
-import { Toaster } from "@/components/app/toaster";
 import { DeviceMenu } from "@/components/player/device-picker";
 import { Button } from "@/components/ui/button";
 import { usePlayerControls } from "@/contexts/player-context";
 import { useRoomRole } from "@/lib/listen-together/room";
 import { prefersReducedMotion } from "@/lib/motion/spring";
 import { useSettings } from "@/lib/stores/settings";
+import { IS_MOBILE } from "@/lib/utils/tauri";
 import type { TitleMode } from "@/lib/utils/title";
+import { cn } from "@/lib/utils/utils";
+import { MOBILE_QUERY, useMediaQuery } from "@/lib/utils/viewport";
 import {
+	wrappedAlbumSleeveCovers,
 	wrappedChapterCovers,
 	wrappedSummaryCovers,
+	wrappedTrackCover,
 } from "@/lib/wrapped/artwork";
 import {
 	readWrappedCoverColors,
 	type WrappedArtworkColors,
 	wrappedArtworkTheme,
+	wrappedCoverColor,
 } from "@/lib/wrapped/colors";
 import {
-	wrappedArtistCredit,
+	wrappedCreditFormatter,
 	wrappedRecapWithSoundtrackNames,
 	wrappedTrackLabel,
 	wrappedYouTubeTitle,
@@ -42,26 +47,37 @@ import {
 import { withWrappedArtistProfile } from "@/lib/wrapped/ranking-artwork";
 import type { WrappedSnapshot } from "@/lib/wrapped/saved";
 import {
+	hasWrappedRankingReveal,
 	nextGenreCue,
 	type WrappedChapter,
 	type WrappedCue,
 	type WrappedGenreStop,
+	type WrappedRankingReveal,
 	wrappedChapters,
-	wrappedSoundtrack,
+	wrappedStorySoundtrack,
 } from "@/lib/wrapped/story";
 import { useWrappedChapterScroll } from "./use-wrapped-chapter-scroll";
 import { useWrappedSound } from "./use-wrapped-sound";
+import { WrappedAlbumReveal } from "./wrapped-album-reveal";
+import { WrappedArtistReveal } from "./wrapped-artist-reveal";
 import { ChapterBackdrop, ChapterStage } from "./wrapped-chapter";
+import { WrappedChapterBody } from "./wrapped-chapter-body";
 import {
 	prepareWrappedArtwork,
 	prepareWrappedRankingArtwork,
 	WrappedArtwork,
 } from "./wrapped-cover";
 import { WrappedOpeningRecord } from "./wrapped-opening-record";
-import { WrappedSummary } from "./wrapped-summary";
+import { WrappedSongReveal } from "./wrapped-song-reveal";
+import { WrappedRankingShare, WrappedSummary } from "./wrapped-summary";
 import "./wrapped-chapter-scroll.css";
 
 const SCRUB_DRAG_THRESHOLD = 8;
+const rankingReveals = {
+	albums: WrappedAlbumReveal,
+	artists: WrappedArtistReveal,
+	songs: WrappedSongReveal,
+};
 
 type StoryPosition = { index: number; fraction: number };
 type ScrubPointer = {
@@ -117,6 +133,7 @@ function WrappedStory({
 	position,
 	setPosition,
 	story,
+	loading,
 	notice,
 	preview,
 	previewControls,
@@ -125,22 +142,46 @@ function WrappedStory({
 	username: string;
 	snapshot: WrappedSnapshot;
 	chapters: WrappedChapter[];
-	soundtrack: (WrappedCue | undefined)[];
+	soundtrack: ReturnType<typeof wrappedStorySoundtrack>;
 	preparedSoundtrack: PreparedWrappedSoundtrack;
 	artworkColors: WrappedArtworkColors;
 	menuContainer: HTMLDivElement | null;
 	position: number;
 	setPosition: (position: number) => void;
 	story: RefObject<HTMLElement | null>;
+	loading: ReactNode;
 	notice?: ReactNode;
 	preview: boolean;
 	previewControls?: ReactNode;
 	titleMode: TitleMode;
 }) {
-	const { range } = snapshot;
+	const { range, recap } = snapshot;
+	const compactHeader = useMediaQuery(MOBILE_QUERY) || IS_MOBILE;
 	const [muted, setMuted] = useState(false);
 	const [scrub, setScrub] = useState<StoryPosition | null>(null);
 	const [audioSeek, setAudioSeek] = useState(0);
+	const [completedReveals, setCompletedReveals] = useState<
+		Partial<Record<WrappedRankingReveal, true>>
+	>({});
+	const [revealPreviews, setRevealPreviews] = useState<
+		Partial<Record<WrappedRankingReveal, { id: string; playing: boolean }>>
+	>({});
+	const artistCredit = useMemo(
+		() => wrappedCreditFormatter(recap.artists, titleMode),
+		[recap.artists, titleMode],
+	);
+	function selectPreview(
+		reveal: WrappedRankingReveal,
+		id: string,
+		playing: boolean,
+	) {
+		setRevealPreviews((previous) => {
+			const last = previous[reveal];
+			return last?.id === id && last.playing === playing
+				? previous
+				: { ...previous, [reveal]: { id, playing } };
+		});
+	}
 	const [genreSelection, setGenreSelection] = useState<{
 		id: string;
 		cue: WrappedCue;
@@ -159,8 +200,30 @@ function WrappedStory({
 	const hasAlbumStack = chapters.some(
 		({ id, ranking }) => id === "albums" && ranking,
 	);
-	const hasMusic = !preview && (soundtrack.some(Boolean) || !!genreSelection);
+	const hasMusic =
+		!preview && (soundtrack.cues.some(Boolean) || !!genreSelection);
 	const enabled = canPlay && (!room || !mainPlaying);
+	const openingCueKey = soundtrack.chapterCues[0]?.key;
+	const [openingReady, setOpeningReady] = useState(false);
+	const waitingForOpening =
+		!openingReady && !preview && enabled && !!openingCueKey;
+	function rankingReveal(id: WrappedChapter["id"]) {
+		if (
+			hasWrappedRankingReveal(id) &&
+			!completedReveals[id] &&
+			recap[id].length > 0
+		)
+			return id;
+	}
+	function finishReveal(id: WrappedRankingReveal) {
+		const viewport = story.current;
+		const reveal = viewport?.querySelector(
+			`[data-chapter="${id}"] [data-ranking-reveal]`,
+		);
+		if (viewport && reveal?.contains(viewport.ownerDocument.activeElement))
+			viewport.focus({ preventScroll: true });
+		setCompletedReveals((previous) => ({ ...previous, [id]: true }));
+	}
 	useEffect(() => {
 		if (opened.current) return;
 		opened.current = true;
@@ -189,6 +252,7 @@ function WrappedStory({
 			openingRecord,
 			position,
 			count: chapters.length,
+			ready: !waitingForOpening,
 			scrubbing: scrub !== null,
 			onChapterChange: setChapterPosition,
 			// The bar fills through the current chapter at each scroll position.
@@ -203,27 +267,94 @@ function WrappedStory({
 	const soundtrackPosition = scrub ? position : (transitionIndex ?? position);
 	const activeGenre =
 		soundtrackPosition === position ? genreSelection : undefined;
-	const cue = activeGenre?.cue ?? soundtrack[soundtrackPosition];
+	function revealAudio(id: WrappedRankingReveal) {
+		const previews = soundtrack.reveals[id] ?? [];
+		const selection = revealPreviews[id];
+		const index = Math.max(
+			0,
+			previews.findIndex(({ id }) => id === selection?.id),
+		);
+		const playing = selection?.playing ?? true;
+		const pending = previews.slice(index + Number(playing));
+		const cue =
+			previews[index]?.cue ??
+			(id === "artists"
+				? (previews.slice(0, index).findLast(({ cue }) => cue)?.cue ??
+					pending.find(({ cue }) => cue)?.cue)
+				: undefined);
+		return {
+			cue: playing ? cue : undefined,
+			pending,
+		};
+	}
+	const soundtrackChapter = chapters[soundtrackPosition];
+	const currentReveal = rankingReveal(soundtrackChapter.id);
+	const revealSound = currentReveal ? revealAudio(currentReveal) : undefined;
+	const cue =
+		activeGenre?.cue ??
+		(revealSound
+			? revealSound.cue
+			: soundtrack.chapterCues[soundtrackPosition]);
 	const next = activeGenre
 		? undefined
-		: soundtrack
+		: (revealSound?.pending.find(({ cue: item }) => item && item !== cue)
+				?.cue ??
+			chapters
 				.slice(soundtrackPosition + 1)
-				.find((item) => item && item !== cue);
+				.map(({ id }, index) => {
+					const reveal = rankingReveal(id);
+					if (!reveal)
+						return soundtrack.chapterCues[soundtrackPosition + index + 1];
+					const audio = revealAudio(reveal);
+					return audio.cue ?? audio.pending.find(({ cue }) => cue)?.cue;
+				})
+				.find((item) => item && item !== cue));
 	const playingAudio = !mainPlaying;
 	const audio = useWrappedSound(
 		{
 			cue: enabled ? cue : undefined,
-			next: enabled ? next : undefined,
+			next: enabled && !waitingForOpening ? next : undefined,
 			position: soundtrackPosition,
-			playing: playingAudio,
+			playing: playingAudio && !waitingForOpening,
 			background: mainPlaying,
+			crossfadeSeconds:
+				currentReveal === "albums"
+					? 0.34
+					: currentReveal === "artists"
+						? 0.52
+						: undefined,
+			keepPrevious: soundtrackChapter.id === "artists",
 			seek: audioSeek,
 		},
 		preparedSoundtrack,
 		muted,
 		!preview,
 		snapshot.soundtrack,
+		openingCueKey,
 	);
+	useLayoutEffect(() => {
+		if (openingReady) return;
+		if (
+			!waitingForOpening ||
+			(audio.cueKey === openingCueKey &&
+				(audio.status === "ready" || audio.status === "unavailable"))
+		)
+			setOpeningReady(true);
+	}, [
+		audio.cueKey,
+		audio.status,
+		openingCueKey,
+		openingReady,
+		waitingForOpening,
+	]);
+	useLayoutEffect(() => {
+		if (waitingForOpening) return;
+		const viewport = story.current;
+		const reveal = viewport?.querySelector<HTMLElement>(
+			".wrapped-chapter-screen:not([inert]) [data-ranking-reveal]",
+		);
+		(reveal ?? viewport)?.focus({ preventScroll: true });
+	}, [story, waitingForOpening]);
 	const bufferingAudio =
 		playingAudio && (audio.status === "loading" || audio.status === "ready");
 	const waitingForSong =
@@ -304,14 +435,39 @@ function WrappedStory({
 	const SoundIcon = muted ? VolumeX : Volume2;
 	const soundLabel = muted ? "Unmute story" : "Mute story";
 	const controlsChapter = chapters[controlsPosition] ?? currentChapter;
-	const topCoverColor = wrappedSummaryCovers(snapshot.recap)
-		.map((source) => artworkColors.get(source)?.[0])
-		.find(Boolean);
+	const topCoverColor = wrappedCoverColor(
+		artworkColors,
+		...wrappedSummaryCovers(recap),
+	);
+	const songId = revealPreviews.songs?.id ?? soundtrack.reveals.songs?.[0]?.id;
+	const albumId =
+		revealPreviews.albums?.id ?? soundtrack.reveals.albums?.[0]?.id;
+	const revealSong = recap.songs.find(({ id }) => id === songId);
+	const revealAlbum = recap.albums.find(({ id }) => id === albumId);
+	const songColor = rankingReveal("songs")
+		? wrappedCoverColor(artworkColors, wrappedTrackCover(revealSong))
+		: undefined;
+	const albumColor =
+		revealAlbum && rankingReveal("albums")
+			? wrappedCoverColor(
+					artworkColors,
+					...wrappedAlbumSleeveCovers(
+						revealAlbum,
+						recap.songs.find(({ id }) => id === revealAlbum.favoriteId),
+					),
+				)
+			: undefined;
 	const chapterThemes = chapters.map((chapter) => {
 		if (chapter.rarity) return undefined;
-		const coverColor = wrappedChapterCovers(chapter)
-			.map((source) => artworkColors.get(source)?.[0])
-			.find(Boolean);
+		const revealColor =
+			chapter.id === "songs"
+				? songColor
+				: chapter.id === "albums"
+					? albumColor
+					: undefined;
+		const coverColor =
+			revealColor ??
+			wrappedCoverColor(artworkColors, ...wrappedChapterCovers(chapter));
 		return wrappedArtworkTheme(coverColor ?? topCoverColor);
 	});
 	const audioTrack = audio.trackId
@@ -329,21 +485,35 @@ function WrappedStory({
 		: undefined;
 	const playingSong = audio.status === "playing" ? audio.song : undefined;
 	const playingTitle = playingSong ? audioTitle : undefined;
-	const songLabel = playingSong?.artist
-		? `${playingTitle} · ${wrappedArtistCredit(playingSong.artist, titleMode)}`
-		: playingTitle;
+	const playingCredit = audioTrack?.credit || playingSong?.artist;
+	const songLabel =
+		playingTitle && playingCredit
+			? `${playingTitle} · ${artistCredit(playingCredit)}`
+			: playingTitle;
 	const previewGenreTrack = genreSelection?.cue.tracks[0];
 	const genreTitle = preview
 		? previewGenreTrack && wrappedTrackLabel(previewGenreTrack, titleMode)
 		: matchesGenreCue
 			? audioTitle
 			: undefined;
+	const genreCredit = preview
+		? previewGenreTrack?.credit?.trim()
+		: matchesGenreCue
+			? audio.song?.artist.trim() || audioTrack?.credit?.trim()
+			: undefined;
+	const genreSong = genreTitle
+		? {
+				title: genreTitle,
+				artist: genreCredit && artistCredit(genreCredit),
+			}
+		: undefined;
 
-	return (
+	const slides = (
 		<section
 			{...chapterThemes[0]}
 			aria-label={`${username}’s Wrapped story`}
 			className="wrapped-story-shell relative isolate flex min-h-0 flex-1 flex-col overflow-hidden outline-none"
+			data-compact={compactHeader || undefined}
 			data-palette={chapters[0].id}
 			data-tone={chapters[0].tone}
 			onKeyDown={(event) => {
@@ -370,7 +540,9 @@ function WrappedStory({
 				className="wrapped-story-header pointer-events-none absolute inset-x-0 top-0 z-10 mx-auto w-full max-w-[90rem]"
 				data-palette={controlsChapter.id}
 				data-rarity={controlsChapter.rarity?.scene}
-				data-tone={controlsChapter.tone}
+				data-tone={
+					controlsChapter.id === "songs" ? "night" : controlsChapter.tone
+				}
 				ref={controls}
 			>
 				<nav
@@ -389,7 +561,7 @@ function WrappedStory({
 								index === (transitionIndex ?? position) ? "step" : undefined
 							}
 							aria-label={`${index + 1}. ${label}`}
-							className="group/chapter flex h-9 min-w-0 flex-1 cursor-default items-center rounded-sm px-0.5 outline-ring focus-visible:outline-2 sm:h-8 sm:px-[3px]"
+							className="group/chapter flex h-6 min-w-0 flex-1 cursor-default items-start rounded-sm px-0.5 pt-2.5 outline-ring focus-visible:outline-2 sm:px-[3px]"
 							disabled={!canPlay}
 							key={id}
 							onClick={(event) => {
@@ -414,10 +586,15 @@ function WrappedStory({
 						</button>
 					))}
 				</nav>
-				<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+				<div
+					className={cn(
+						"flex items-center",
+						compactHeader ? "gap-2" : "flex-wrap gap-x-3 gap-y-1",
+					)}
+				>
 					{canPlay && (
 						<>
-							<div className="flex min-w-0 items-center gap-1 sm:gap-2">
+							<div className="flex shrink-0 items-center gap-1 sm:gap-2">
 								{audio.status === "blocked" && (
 									<Button
 										aria-label="Play soundtrack"
@@ -444,9 +621,11 @@ function WrappedStory({
 										/>
 									</Button>
 								)}
-								{!preview && <DeviceMenu container={menuContainer} />}
+								{!preview && !compactHeader && (
+									<DeviceMenu container={menuContainer} />
+								)}
 							</div>
-							<div className="order-last flex min-h-9 w-full flex-col items-center justify-center gap-0.5 text-center text-xs opacity-85 sm:order-none sm:w-auto sm:min-w-0 sm:flex-1">
+							<div className="flex min-h-9 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-center text-xs opacity-85">
 								<span className="shrink-0 font-medium">
 									{shownPosition + 1} of {chapters.length}
 								</span>
@@ -500,63 +679,103 @@ function WrappedStory({
 			</header>
 			<p aria-live="polite" className="sr-only">
 				{`Chapter ${position + 1} of ${chapters.length}. ${currentChapter.label}.`}
-				{currentChapter.headline !== currentChapter.label &&
+				{!rankingReveal(currentChapter.id) &&
+					currentChapter.headline !== currentChapter.label &&
 					` ${currentChapter.headline}.`}
 			</p>
 			<section
 				aria-label="Story screens"
-				className="wrapped-story-viewport relative min-h-0 flex-1 touch-pan-y overflow-x-hidden overflow-y-auto overscroll-contain outline-none"
+				className="wrapped-story-viewport relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain outline-none"
 				ref={story}
 				tabIndex={-1}
 			>
-				{chapters.map((screen, index) => (
-					<div
-						{...chapterThemes[index]}
-						className="wrapped-chapter-screen"
-						data-chapter={screen.id}
-						data-palette={screen.id}
-						data-rarity={screen.rarity?.scene}
-						data-tone={screen.tone}
-						inert={index !== position}
-						key={screen.id}
-					>
-						<ChapterBackdrop chapter={screen} />
-						{screen.id === "finale" ? (
-							<WrappedSummary
-								artworkColors={artworkColors}
-								preview={preview}
-								snapshot={snapshot}
-								titleMode={titleMode}
-								username={username}
-							/>
-						) : (
-							<ChapterStage
-								active={index === shownPosition}
-								activeGenre={genreSelection?.id}
-								chapter={screen}
-								genreAudioStatus={
-									preview
-										? undefined
-										: matchesGenreCue
-											? audio.status
-											: genreSelection && "loading"
-								}
-								genreCueKey={genreSelection?.cue.key}
-								genreSongTitle={genreTitle}
-								key={screen.rarity?.scene}
-								playGenre={playGenre}
-								range={range}
-								resetGenre={() => setGenreSelection(undefined)}
-							/>
-						)}
-					</div>
-				))}
+				{chapters.map((screen, index) => {
+					const reveal = rankingReveal(screen.id);
+					const Reveal = reveal && rankingReveals[reveal];
+					return (
+						<div
+							{...chapterThemes[index]}
+							className="wrapped-chapter-screen"
+							data-chapter={screen.id}
+							data-palette={screen.id}
+							data-ranking-revealed={
+								hasWrappedRankingReveal(screen.id)
+									? completedReveals[screen.id]
+									: undefined
+							}
+							data-rarity={screen.rarity?.scene}
+							data-tone={screen.id === "songs" ? "night" : screen.tone}
+							inert={index !== position}
+							key={screen.id}
+						>
+							<ChapterBackdrop chapter={screen} />
+							{screen.id === "finale" ? (
+								<WrappedSummary
+									artworkColors={artworkColors}
+									preview={preview}
+									snapshot={snapshot}
+									titleMode={titleMode}
+									username={username}
+								/>
+							) : (
+								<WrappedChapterBody>
+									{Reveal ? (
+										<Reveal
+											active={index === position}
+											artworkColors={artworkColors}
+											compact={compactHeader}
+											onComplete={() => finishReveal(reveal)}
+											onPreviewChange={(id, playing) =>
+												selectPreview(reveal, id, playing)
+											}
+											recap={recap}
+											titleMode={titleMode}
+										/>
+									) : (
+										<ChapterStage
+											active={index === shownPosition}
+											activeGenre={genreSelection?.id}
+											artworkColors={artworkColors}
+											chapter={screen}
+											genreAudioStatus={
+												preview
+													? undefined
+													: matchesGenreCue
+														? audio.status
+														: genreSelection && "loading"
+											}
+											genreCueKey={genreSelection?.cue.key}
+											genreSong={genreSong}
+											key={screen.rarity?.scene}
+											playGenre={playGenre}
+											range={range}
+										/>
+									)}
+								</WrappedChapterBody>
+							)}
+							{!reveal && (
+								<WrappedRankingShare
+									artworkColors={artworkColors}
+									chapter={screen}
+									range={range}
+									username={username}
+								/>
+							)}
+						</div>
+					);
+				})}
 				<WrappedOpeningRecord
 					chapter={chapters[0]}
 					range={range}
 					ref={openingRecord}
 				/>
 			</section>
+		</section>
+	);
+
+	return (
+		<>
+			{waitingForOpening ? loading : slides}
 			{/* Desktop media alternates between the active and preloaded preview. */}
 			<video className="hidden" playsInline preload="none" ref={audio.first}>
 				<track kind="captions" />
@@ -564,36 +783,23 @@ function WrappedStory({
 			<video className="hidden" playsInline preload="none" ref={audio.second}>
 				<track kind="captions" />
 			</video>
-		</section>
+		</>
 	);
 }
 
-const preparationSteps = {
-	artwork: "Loading cover art and artist images…",
-	audio: "Buffering the soundtrack…",
-};
-type PreparationStep = keyof typeof preparationSteps;
-
 function WrappedLoading({
-	loading,
 	loadingTitle,
 	detail,
 	issue,
-	steps,
-	completed,
 	retry,
 	close,
 }: {
-	loading: boolean;
 	loadingTitle?: string;
 	detail?: string;
 	issue?: string;
-	steps: PreparationStep[];
-	completed: PreparationStep[];
 	retry?: () => void;
 	close: RefObject<HTMLButtonElement | null>;
 }) {
-	const active = steps.filter((step) => !completed.includes(step));
 	return (
 		<div className="relative grid flex-1 place-items-center bg-wrapped-ink px-6 text-white">
 			<div className="w-full max-w-sm space-y-4">
@@ -614,26 +820,14 @@ function WrappedLoading({
 								className="size-5 shrink-0 motion-safe:animate-spin"
 							/>
 							<h2 className="text-lg font-semibold">
-								{loading
-									? (loadingTitle ?? "Loading saved Wrapped…")
-									: "Preparing your Wrapped…"}
+								{loadingTitle ?? "Loading saved Wrapped…"}
 							</h2>
 						</div>
-						{!loading && (
-							<progress
-								aria-label="Wrapped preparation progress"
-								className="h-1.5 w-full accent-white"
-								max={steps.length}
-								value={completed.length}
-							/>
+						{detail && (
+							<p aria-live="polite" className="text-sm text-white/75">
+								{detail}
+							</p>
 						)}
-						<div aria-live="polite" className="space-y-1 text-sm text-white/75">
-							{loading ? (
-								<p>{detail}</p>
-							) : (
-								active.map((step) => <p key={step}>{preparationSteps[step]}</p>)
-							)}
-						</div>
 					</>
 				)}
 			</div>
@@ -680,120 +874,133 @@ export function WrappedExperience({
 	const preparingClose = useRef<HTMLButtonElement>(null);
 	const [content, setContent] = useState<HTMLDivElement | null>(null);
 	const [position, setPosition] = useState(0);
-	const [completed, setCompleted] = useState<PreparationStep[]>([]);
-	const [prepareError, setPrepareError] = useState(false);
-	const [attempt, setAttempt] = useState(0);
 	const [prepared, setPrepared] = useState<{
+		source: WrappedSnapshot;
 		snapshot: WrappedSnapshot;
-		soundtrack: (WrappedCue | undefined)[];
+		soundtrack: ReturnType<typeof wrappedStorySoundtrack>;
 		audio: PreparedWrappedSoundtrack;
 		artwork: ReadonlyMap<string, HTMLImageElement>;
 		artworkColors: WrappedArtworkColors;
 	}>();
-	const storyReady = !!prepared;
-	const steps: PreparationStep[] = previewChapter
-		? ["artwork"]
-		: ["artwork", "audio"];
-	// biome-ignore lint/correctness/useExhaustiveDependencies: A retry starts a new preparation of the same snapshot.
 	useEffect(() => {
 		if (!snapshot) return;
 		const controller = new AbortController();
 		const { signal } = controller;
-		setPrepared(undefined);
-		setPosition(0);
-		setCompleted([]);
-		setPrepareError(false);
-		const track = <T,>(step: PreparationStep, work: Promise<T>) =>
-			work.finally(() => {
-				if (!signal.aborted) setCompleted((done) => [...done, step]);
-			});
-		const prepare = async () => {
-			const recap = wrappedRecapWithSoundtrackNames(
-				snapshot.recap,
-				snapshot.soundtrack,
-			);
-			const rankingArtwork = prepareWrappedRankingArtwork(
-				recap,
-				snapshot.sections,
-				signal,
-			);
-			const chapters = wrappedChapters(
-				username,
-				recap,
-				snapshot.insights,
-				snapshot.sections,
-				snapshot.range,
-			);
-			const soundtrack = previewChapter ? [] : wrappedSoundtrack(chapters);
-			const audio = previewChapter
-				? undefined
-				: startWrappedSoundtrack(soundtrack, signal, snapshot.soundtrack);
-			const covers = wrappedSummaryCovers(recap);
-			const summaryCovers = chapters.some(({ id }) => id === "finale")
-				? covers
-				: [];
-			const [[{ artwork, colors }, rankedArt]] = await Promise.all([
-				track(
-					"artwork",
-					Promise.all([
-						prepareWrappedArtwork(chapters, signal, summaryCovers, [
-							...chapters.flatMap(wrappedChapterCovers),
-							...covers.slice(0, 1),
-						]).catch(() => ({ artwork: new Map(), colors: new Map() })),
-						rankingArtwork,
-					]),
-				),
-				audio && track("audio", audio.ready),
-			]);
-			if (signal.aborted) return;
-			for (const [source, image] of rankedArt.artwork) {
-				artwork.set(source, image);
-				colors.set(source, readWrappedCoverColors(image));
-			}
-			const readySnapshot: WrappedSnapshot = {
-				...snapshot,
-				recap: {
-					...recap,
-					artists: recap.artists.map((artist) => {
-						const profile = rankedArt.portraits.get(artist.id);
-						return profile ? withWrappedArtistProfile(artist, profile) : artist;
-					}),
-					songs: recap.songs.map((song) => {
-						const cover = rankedArt.covers.get(song.id);
-						return cover ? { ...song, cover } : song;
-					}),
-				},
-			};
-			setPosition(
-				Math.max(
-					0,
-					chapters.findIndex(({ id }) => id === previewChapter),
-				),
-			);
-			setPrepared({
-				snapshot: readySnapshot,
-				soundtrack,
-				audio: audio?.prepared ?? new Map(),
-				artwork,
-				artworkColors: colors,
-			});
-		};
-		void prepare().catch(() => {
-			if (!signal.aborted) setPrepareError(true);
+		const recap = wrappedRecapWithSoundtrackNames(
+			snapshot.recap,
+			snapshot.soundtrack,
+		);
+		const chapters = wrappedChapters(
+			username,
+			recap,
+			snapshot.insights,
+			snapshot.sections,
+			snapshot.range,
+		);
+		const soundtrack = wrappedStorySoundtrack(chapters, recap);
+		const audio = previewChapter
+			? undefined
+			: startWrappedSoundtrack(soundtrack.cues, signal, snapshot.soundtrack);
+		const covers = wrappedSummaryCovers(recap);
+		const summaryCovers = chapters.some(({ id }) => id === "finale")
+			? covers
+			: [];
+		const songsById = new Map(recap.songs.map((song) => [song.id, song]));
+		const albumCovers = snapshot.sections.includes("albums")
+			? recap.albums
+					.slice(0, 5)
+					.flatMap((album) =>
+						wrappedAlbumSleeveCovers(
+							album,
+							album.favoriteId ? songsById.get(album.favoriteId) : undefined,
+						).filter((cover): cover is string => !!cover),
+					)
+			: [];
+		setPosition(
+			Math.max(
+				0,
+				chapters.findIndex(({ id }) => id === previewChapter),
+			),
+		);
+		setPrepared({
+			source: snapshot,
+			snapshot: { ...snapshot, recap },
+			soundtrack,
+			audio: audio?.prepared ?? new Map(),
+			artwork: new Map(),
+			artworkColors: new Map(),
 		});
+		function onImage(source: string, image: HTMLImageElement) {
+			if (signal.aborted) return;
+			const colors = readWrappedCoverColors(image);
+			setPrepared((current) => {
+				if (
+					!current ||
+					signal.aborted ||
+					current.source !== snapshot ||
+					current.artwork.has(source)
+				)
+					return current;
+				return {
+					...current,
+					artwork: new Map(current.artwork).set(source, image),
+					artworkColors: new Map(current.artworkColors).set(source, colors),
+				};
+			});
+		}
+		void prepareWrappedArtwork(
+			chapters,
+			signal,
+			summaryCovers,
+			[
+				...albumCovers,
+				...chapters.flatMap(wrappedChapterCovers),
+				...covers.slice(0, 1),
+			],
+			onImage,
+		).catch(() => undefined);
+		void prepareWrappedRankingArtwork(recap, signal, onImage, (update) => {
+			setPrepared((current) => {
+				if (signal.aborted || current?.source !== snapshot) return current;
+				const recap = current.snapshot.recap;
+				const updated =
+					"artistId" in update
+						? {
+								...recap,
+								artists: recap.artists.map((artist) =>
+									artist.id === update.artistId
+										? withWrappedArtistProfile(artist, update.profile)
+										: artist,
+								),
+							}
+						: {
+								...recap,
+								songs: recap.songs.map((song) =>
+									song.id === update.songId
+										? { ...song, cover: update.cover }
+										: song,
+								),
+							};
+				return {
+					...current,
+					snapshot: { ...current.snapshot, recap: updated },
+				};
+			});
+		}).catch(() => undefined);
 		return () => controller.abort();
-	}, [previewChapter, snapshot, username, attempt]);
+	}, [previewChapter, snapshot, username]);
+	const preparedSnapshot =
+		prepared?.source === snapshot ? prepared?.snapshot : undefined;
 	const presentation = useMemo(() => {
-		if (!snapshot || !prepared) return;
-		const { recap, insights, sections, range } = prepared.snapshot;
+		if (!preparedSnapshot) return;
+		const { recap, insights, sections, range } = preparedSnapshot;
 		const shownInsights = previewRarity
 			? { ...insights, rarity: previewRarity }
 			: insights;
 		return {
-			...prepared,
 			snapshot: previewRarity
-				? { ...prepared.snapshot, insights: shownInsights }
-				: prepared.snapshot,
+				? { ...preparedSnapshot, insights: shownInsights }
+				: preparedSnapshot,
 			chapters: wrappedChapters(
 				username,
 				recap,
@@ -803,10 +1010,7 @@ export function WrappedExperience({
 				titleMode,
 			),
 		};
-	}, [snapshot, prepared, previewRarity, username, titleMode]);
-	useLayoutEffect(() => {
-		if (storyReady) story.current?.focus({ preventScroll: true });
-	}, [storyReady]);
+	}, [preparedSnapshot, previewRarity, username, titleMode]);
 
 	return (
 		<Dialog.Root
@@ -828,20 +1032,26 @@ export function WrappedExperience({
 						className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
 						ref={setContent}
 					>
-						{presentation ? (
-							<WrappedArtwork value={presentation.artwork}>
+						{presentation && prepared ? (
+							<WrappedArtwork value={prepared.artwork}>
 								<WrappedStory
-									artworkColors={presentation.artworkColors}
+									artworkColors={prepared.artworkColors}
 									chapters={presentation.chapters}
+									loading={
+										<WrappedLoading
+											close={preparingClose}
+											loadingTitle="Preparing the opening preview…"
+										/>
+									}
 									menuContainer={content}
 									notice={notice}
 									position={position}
-									preparedSoundtrack={presentation.audio}
+									preparedSoundtrack={prepared.audio}
 									preview={preview !== undefined}
 									previewControls={preview?.controls}
 									setPosition={setPosition}
 									snapshot={presentation.snapshot}
-									soundtrack={presentation.soundtrack}
+									soundtrack={prepared.soundtrack}
 									story={story}
 									titleMode={titleMode}
 									username={username}
@@ -850,26 +1060,15 @@ export function WrappedExperience({
 						) : (
 							<WrappedLoading
 								close={preparingClose}
-								completed={completed}
 								detail={loadingDetail}
-								issue={
-									loadIssue ??
-									(prepareError
-										? "Could not prepare your Wrapped. Try again."
-										: undefined)
+								issue={loadIssue}
+								loadingTitle={
+									snapshot ? "Preparing your Wrapped…" : loadingTitle
 								}
-								loading={!snapshot}
-								loadingTitle={loadingTitle}
-								retry={
-									prepareError
-										? () => setAttempt((value) => value + 1)
-										: onRetry
-								}
-								steps={steps}
+								retry={onRetry}
 							/>
 						)}
 					</div>
-					<Toaster />
 				</Dialog.Popup>
 			</Dialog.Portal>
 		</Dialog.Root>

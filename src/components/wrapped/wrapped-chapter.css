@@ -47,9 +47,19 @@
 }
 
 .wrapped-chapter-backdrop {
+	/* Keep the gradient's geometry fixed as the angled edge recedes. */
+	--chapter-edge: calc(100% - var(--chapter-wipe-depth, 0px));
 	position: absolute;
 	inset: 0;
+	inset-block-end: calc(-1 * var(--chapter-wipe-depth, 0px));
 	overflow: hidden;
+	background: var(--background);
+	clip-path: polygon(
+		0 0,
+		100% 0,
+		100% calc(var(--chapter-edge) + var(--chapter-wipe, 0px) * 0.92),
+		0 calc(var(--chapter-edge) + var(--chapter-wipe, 0px) * 0.36)
+	);
 	pointer-events: none;
 }
 
@@ -88,23 +98,36 @@
 	transform: rotate(-9deg);
 }
 
+[data-chapter="albums"] .wrapped-chapter-backdrop {
+	background-color: color-mix(
+		in oklab,
+		#faf7fd 65%,
+		var(--story-cover-color, var(--story-paper-base))
+	);
+	color: color-mix(
+		in oklab,
+		var(--story-cover-color, var(--story-paper-base)) 47%,
+		transparent
+	);
+}
+
 [data-chapter="albums"] .wrapped-chapter-backdrop::before {
 	background:
 		linear-gradient(
 			151deg,
 			transparent 56%,
-			color-mix(in oklab, var(--story-mark) 14%, transparent) 56.15%,
+			color-mix(in oklab, currentColor 52%, transparent) 56.15%,
 			transparent 89%
 		),
-		radial-gradient(
-			ellipse at 74% 69%,
-			color-mix(
-				in oklab,
-				var(--story-cover-color, var(--story-mark)) 35%,
-				var(--story-paper)
-			),
-			transparent 62%
-		);
+		radial-gradient(ellipse at 74% 69%, currentColor, transparent 67%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	[data-chapter="albums"] .wrapped-chapter-backdrop {
+		transition:
+			background-color 360ms ease-out,
+			color 360ms ease-out;
+	}
 }
 
 .wrapped-story-playback {
@@ -551,6 +574,10 @@
 		var(--story-cover-color, #d385a6)
 	);
 	--sleeve-rest: translate3d(54%, -19%, -3.55rem) rotateZ(18deg);
+}
+
+.wrapped-album-sleeve[data-artwork-theme] {
+	--sleeve-face: color-mix(in oklab, var(--story-cover-color) 83%, #e8e8f4);
 }
 
 .wrapped-album-sleeve::after {

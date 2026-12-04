@@ -53,6 +53,159 @@ function preparedSong(id: string, title: string) {
 	};
 }
 
+test("the opening preview waits for its deck, then fades from silence at the current volume", async () => {
+	const selected = cue("Opening", "CaTiiF16iEs");
+	const media = mediaElement();
+	const mounted = Promise.withResolvers<void>();
+	const ready = Promise.withResolvers<void>();
+	const playing = Promise.withResolvers<void>();
+	const blocked = Promise.withResolvers<void>();
+	const mount = spyOn(PlaybackDeck.prototype, "mount").mockReturnValue(
+		mounted.promise,
+	);
+	const play = spyOn(media, "play").mockImplementationOnce(async () => {
+		throw new DOMException("Playback requires a gesture", "NotAllowedError");
+	});
+	const originalFrame = globalThis.requestAnimationFrame;
+	const originalCancel = globalThis.cancelAnimationFrame;
+	let frame: FrameRequestCallback | undefined;
+	globalThis.requestAnimationFrame = (callback) => {
+		frame = callback;
+		return 1;
+	};
+	globalThis.cancelAnimationFrame = () => {
+		frame = undefined;
+	};
+	const player = new WrappedPreviewPlayer(
+		[media as unknown as HTMLVideoElement],
+		0.6,
+		({ status }) => {
+			if (status === "ready") ready.resolve();
+			if (status === "blocked") blocked.resolve();
+			if (status === "playing") playing.resolve();
+		},
+		new Map([[selected.key, preparedSong("CaTiiF16iEs", "Opener")]]),
+		[],
+		selected.key,
+	);
+	const selection = {
+		cue: selected,
+		position: 0,
+		playing: false,
+		background: false,
+	};
+	try {
+		player.select(selection);
+		await Promise.resolve();
+		expect(mount).toHaveBeenCalledTimes(1);
+		expect(play).not.toHaveBeenCalled();
+		mounted.resolve();
+		await ready.promise;
+		expect(play).not.toHaveBeenCalled();
+
+		player.select({ ...selection, playing: true });
+		await blocked.promise;
+		expect(media.volume).toBe(0);
+		player.play();
+		await playing.promise;
+		expect(media.volume).toBe(0);
+		frame?.(0);
+		frame?.(325);
+		expect(media.volume).toBeCloseTo(0.3);
+		player.setVolume(0);
+		expect(media.volume).toBe(0);
+		player.setVolume(0.8);
+		expect(media.volume).toBeCloseTo(0.4);
+		frame?.(650);
+		expect(media.volume).toBe(0.8);
+	} finally {
+		player.dispose();
+		mount.mockRestore();
+		globalThis.requestAnimationFrame = originalFrame;
+		globalThis.cancelAnimationFrame = originalCancel;
+	}
+});
+
+test("an opening preview that never becomes playable reports unavailable", async () => {
+	jest.useFakeTimers();
+	const selected = cue("Opening", "CaTiiF16iEs");
+	const source = Promise.withResolvers<null>();
+	const unavailable = Promise.withResolvers<void>();
+	const media = mediaElement();
+	const play = spyOn(media, "play");
+	const player = new WrappedPreviewPlayer(
+		[media as unknown as HTMLVideoElement],
+		0.6,
+		({ status }) => {
+			if (status === "unavailable") unavailable.resolve();
+		},
+		new Map([[selected.key, source.promise]]),
+		[],
+		selected.key,
+	);
+	try {
+		player.select({
+			cue: selected,
+			position: 0,
+			playing: false,
+			background: false,
+		});
+		jest.advanceTimersByTime(15_000);
+		await unavailable.promise;
+		source.resolve(null);
+		expect(play).not.toHaveBeenCalled();
+	} finally {
+		player.dispose();
+		jest.useRealTimers();
+	}
+});
+
+test("the last audible artist preview stays on through a slow or unavailable replacement", async () => {
+	jest.useFakeTimers();
+	const first = cue("Artist 5", "CaTiiF16iEs");
+	const next = cue("Artist 4", "H6fSsLmIhW4");
+	const pending = Promise.withResolvers<null>();
+	const started = Promise.withResolvers<void>();
+	const media = [mediaElement(), mediaElement()];
+	const mount = spyOn(PlaybackDeck.prototype, "mount").mockResolvedValue(
+		undefined,
+	);
+	let reported: string | undefined;
+	const player = new WrappedPreviewPlayer(
+		media as unknown as HTMLVideoElement[],
+		0.5,
+		({ status, cueKey }) => {
+			reported = status === "playing" ? cueKey : undefined;
+			if (reported === first.key) started.resolve();
+		},
+		new Map<string, ReturnType<typeof preparedSong> | Promise<null>>([
+			[first.key, preparedSong("CaTiiF16iEs", "Artist 5 song")],
+			[next.key, pending.promise],
+		]),
+	);
+	const selection = { playing: true, background: false, keepPrevious: true };
+	try {
+		player.select({ ...selection, cue: first, next, position: 0 });
+		await started.promise;
+		player.select({ ...selection, cue: next, position: 1 });
+		jest.advanceTimersByTime(4_000);
+		expect(media[0].paused).toBe(false);
+		expect(reported).toBe(first.key);
+		pending.resolve(null);
+		await pending.promise;
+		await Promise.resolve();
+		expect(media[0].paused).toBe(false);
+		expect(reported).toBe(first.key);
+		player.setForeground(false);
+		expect(media[0].paused).toBe(true);
+	} finally {
+		pending.resolve(null);
+		player.dispose();
+		mount.mockRestore();
+		jest.useRealTimers();
+	}
+});
+
 test("the soundtrack switches after shared chapters when the next cue loads a different recording", async () => {
 	jest.useFakeTimers();
 	const opening = cue("Opening", "CaTiiF16iEs");
@@ -175,7 +328,11 @@ test.each(["stalls", "is interrupted"] as const)(
 	},
 );
 
-test.each(["normal handoff", "incoming song ending early"] as const)(
+test.each([
+	"normal handoff",
+	"incoming song ending early",
+	"short carousel handoff",
+] as const)(
 	"crossfade starts with valid gains and handles the %s",
 	async (handoff) => {
 		const first = cue("Opening", "CaTiiF16iEs");
@@ -222,9 +379,11 @@ test.each(["normal handoff", "incoming song ending early"] as const)(
 		);
 		try {
 			const playing = { playing: true, background: false };
+			const crossfadeSeconds =
+				handoff === "short carousel handoff" ? 0.34 : undefined;
 			player.select({ ...playing, cue: first, next, position: 0 });
 			await start.promise;
-			player.select({ ...playing, cue: next, position: 1 });
+			player.select({ ...playing, cue: next, position: 1, crossfadeSeconds });
 			const firstFrame = await requested.promise;
 			firstFrame(0);
 			expect(media[0].volume).toBe(0.5);
@@ -236,13 +395,18 @@ test.each(["normal handoff", "incoming song ending early"] as const)(
 				media[1].dispatchEvent(new Event("ended"));
 				expect(media[1].currentTime).toBe(0);
 				expect(media[1].paused).toBe(false);
+			} else if (crossfadeSeconds) {
+				frame?.(170);
+				expect(media[0].paused).toBe(false);
+				expect(media[1].volume).toBeCloseTo(0.5 * Math.SQRT1_2);
+				frame?.(340);
 			} else {
 				media[0].currentTime = 180;
 				media[0].ended = true;
 				media[0].pause();
 				media[0].dispatchEvent(new Event("ended"));
 				expect(media[0].currentTime).toBe(180);
-				frame?.(1_500);
+				frame?.(1_100);
 			}
 			expect(media[0].paused).toBe(true);
 			expect(media[1].volume).toBe(0.5);
@@ -299,6 +463,59 @@ test("resuming a cue during an interrupted play starts a fresh attempt", async (
 		delayedPlay.resolve();
 		player.dispose();
 		load.mockRestore();
+	}
+});
+
+test("the soundtrack pauses while hidden and resumes without moving its playhead", async () => {
+	const selected = cue("Opening", "CaTiiF16iEs");
+	const ready = Promise.withResolvers<void>();
+	const playing = Promise.withResolvers<void>();
+	const media = mediaElement();
+	const play = spyOn(media, "play");
+	const mount = spyOn(PlaybackDeck.prototype, "mount").mockResolvedValue(
+		undefined,
+	);
+	const player = new WrappedPreviewPlayer(
+		[media as unknown as HTMLVideoElement],
+		0.5,
+		({ status }) => {
+			if (status === "ready") ready.resolve();
+			if (status === "playing") playing.resolve();
+		},
+		new Map([[selected.key, preparedSong("CaTiiF16iEs", "Opening")]]),
+	);
+	const selection = {
+		cue: selected,
+		position: 0,
+		playing: true,
+		background: false,
+	};
+	try {
+		player.setForeground(false);
+		player.select(selection);
+		await ready.promise;
+		player.play();
+		expect(play).not.toHaveBeenCalled();
+		expect(media.paused).toBe(true);
+
+		player.setForeground(true);
+		await playing.promise;
+		media.currentTime = 27;
+		player.setForeground(false);
+		expect(media.paused).toBe(true);
+		player.setForeground(true);
+		expect(media.paused).toBe(false);
+		expect(media.currentTime).toBe(27);
+		expect(play).toHaveBeenCalledTimes(2);
+
+		player.setForeground(false);
+		player.select({ ...selection, playing: false });
+		player.setForeground(true);
+		expect(media.paused).toBe(true);
+		expect(play).toHaveBeenCalledTimes(2);
+	} finally {
+		player.dispose();
+		mount.mockRestore();
 	}
 });
 
@@ -376,7 +593,7 @@ test.each([0, 12.5])(
 	},
 );
 
-test.each(["pausing", "closing", "switching cues"] as const)(
+test.each(["pausing", "hiding", "closing", "switching cues"] as const)(
 	"a native preview orders the loop seek and does not restart after %s",
 	async (interrupt) => {
 		const selected = cue("Finale", "CaTiiF16iEs");
@@ -446,6 +663,7 @@ test.each(["pausing", "closing", "switching cues"] as const)(
 			expect(commands.filter(({ op }) => op === "seek")).toHaveLength(2);
 			if (interrupt === "pausing")
 				player.select({ ...selection, playing: false });
+			else if (interrupt === "hiding") player.setForeground(false);
 			else if (interrupt === "closing") player.dispose();
 			else player.select({ ...selection, cue: next, position: 1 });
 			abandoned.resolve();

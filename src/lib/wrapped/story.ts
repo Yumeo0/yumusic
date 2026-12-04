@@ -1,11 +1,13 @@
 import type { TitleMode } from "../utils/title";
 import { wrappedAlbumCover, wrappedTrackCover } from "./artwork";
 import {
-	wrappedArtistCredit,
 	wrappedArtistNames,
+	wrappedCreditFormatter,
 	wrappedListeningLabel,
 	wrappedNamesForMode,
+	wrappedTitleNames,
 	wrappedTrackNames,
+	wrappedTrackTitle,
 } from "./display";
 import {
 	GENRE_STOP_LIMIT,
@@ -71,7 +73,7 @@ const sectionTones: Record<WrappedSection, WrappedChapter["tone"]> = {
 	eras: "paper",
 };
 
-export const WRAPPED_FADE_SECONDS = 1.5;
+export const WRAPPED_FADE_SECONDS = 1.1;
 
 export type WrappedCue = {
 	key: string;
@@ -80,8 +82,24 @@ export type WrappedCue = {
 	avoidSongId?: string;
 };
 
+export const wrappedRevealLimits = { songs: 3, artists: 5, albums: 5 } as const;
+export type WrappedRankingReveal = keyof typeof wrappedRevealLimits;
+export type WrappedRevealCue = { id: string; cue?: WrappedCue };
+
+export function hasWrappedRankingReveal(
+	id: WrappedChapter["id"],
+): id is WrappedRankingReveal {
+	return Object.hasOwn(wrappedRevealLimits, id);
+}
+
 function trackKey(track: Track | undefined) {
 	return track?.videoId || track?.id;
+}
+
+function wrappedAlbumCredit(album: RankedEntity): WrappedAlbum | undefined {
+	if (album.label === "Unknown album") return;
+	const { id, label, credit, favorite } = album;
+	return { id, label, credit, favorite };
 }
 
 export function nextGenreCue(
@@ -128,6 +146,41 @@ export function wrappedSoundtrack(chapters: WrappedChapter[]) {
 	});
 }
 
+export function wrappedStorySoundtrack(
+	chapters: WrappedChapter[],
+	recap: WrappedRecap,
+) {
+	const chapterCues = wrappedSoundtrack(chapters);
+	const reveals: Partial<Record<WrappedRankingReveal, WrappedRevealCue[]>> = {};
+	const tracks = new Map(recap.songs.map((song) => [song.id, song]));
+	const sectionCueNames = { albums: "album", artists: "artist", songs: "song" };
+	const cues = chapters.flatMap(({ id }, chapterIndex) => {
+		const winner = chapterCues[chapterIndex];
+		if (!hasWrappedRankingReveal(id) || !recap[id].length) return [winner];
+		const entries = recap[id].slice(0, wrappedRevealLimits[id]).reverse();
+		const reveal = entries.map((entry, index) => {
+			if (index === entries.length - 1) return { id: entry.id, cue: winner };
+			const track =
+				"tracks" in entry ? tracks.get(entry.favoriteId ?? "") : entry;
+			const album =
+				id === "albums" && "tracks" in entry
+					? wrappedAlbumCredit(entry)
+					: undefined;
+			return {
+				id: entry.id,
+				cue: (track || album) && {
+					key: `${sectionCueNames[id]}-reveal:${entry.id}`,
+					tracks: track ? [track] : [],
+					album,
+				},
+			};
+		});
+		reveals[id] = reveal;
+		return reveal.map(({ cue }) => cue);
+	});
+	return { chapterCues, reveals, cues };
+}
+
 export function wrappedChapters(
 	username: string,
 	recap: WrappedRecap,
@@ -138,6 +191,7 @@ export function wrappedChapters(
 ): WrappedChapter[] {
 	const top = recap.songs[0];
 	const byId = new Map(recap.songs.map((track) => [track.id, track]));
+	const artistCredit = wrappedCreditFormatter(recap.artists, titleMode);
 	function tracksFor(ids: string[]) {
 		return ids.flatMap((id) => {
 			const song = byId.get(id);
@@ -170,28 +224,22 @@ export function wrappedChapters(
 			tone: sectionTones[section.id],
 		};
 		switch (section.id) {
-			case "overview":
+			case "overview": {
 				base.track = top;
-				base.headline = number.format(recap.total);
-				base.caption = recap.total === 1 ? "song played" : "songs played";
-				base.metrics = [
-					{
-						label: "Different songs",
-						value: number.format(recap.songs.length),
-					},
-					{
-						label: "Artists heard",
-						value: number.format(recap.artists.length),
-					},
-					{ label: "Listening days", value: number.format(recap.activeDays) },
-				];
+				const minutes = Math.round(recap.listeningSeconds / 60);
+				base.headline = recap.timedListens
+					? number.format(minutes)
+					: "Listening time unavailable";
+				if (recap.timedListens)
+					base.caption = minutes === 1 ? "minute listened" : "minutes listened";
 				break;
+			}
 			case "songs":
 				if (!top) break;
 				({ name: base.headline, alternate: base.alternateName } =
 					wrappedNamesForMode(wrappedTrackNames(top), titleMode));
 				base.caption = top.credit
-					? `${wrappedArtistCredit(top.credit, titleMode)} · ${plays(top.count)}`
+					? `${artistCredit(top.credit)} · ${plays(top.count)}`
 					: plays(top.count);
 				base.art = wrappedTrackCover(top);
 				base.track = top;
@@ -204,7 +252,7 @@ export function wrappedChapters(
 						...song,
 						label: name,
 						alternateName: alternate,
-						note: wrappedArtistCredit(song.credit, titleMode),
+						note: artistCredit(song.credit),
 						cover: wrappedTrackCover(song),
 					};
 				});
@@ -218,40 +266,35 @@ export function wrappedChapters(
 						"There was too little information to rank this section.";
 					break;
 				}
-				if (section.id === "artists") {
-					const { name, alternate } = wrappedNamesForMode(
-						wrappedArtistNames(winner),
+				const displayNames = (entry: RankedEntity) =>
+					wrappedNamesForMode(
+						section.id === "artists"
+							? wrappedArtistNames(entry)
+							: wrappedTitleNames(entry.label, entry.alternateName),
 						titleMode,
 					);
-					base.headline = name;
-					base.alternateName = alternate;
-				} else base.headline = winner.label;
+				({ name: base.headline, alternate: base.alternateName } =
+					displayNames(winner));
 				const time = wrappedListeningLabel(winner);
 				base.caption = winner.credit
-					? `${wrappedArtistCredit(winner.credit, titleMode)} · ${time}`
+					? `${artistCredit(winner.credit)} · ${time}`
 					: time;
 				const favorite = winner.favoriteId
 					? byId.get(winner.favoriteId)
 					: undefined;
 				base.track = favorite;
-				if (section.id === "albums" && winner.label !== "Unknown album") {
-					const { id, label, credit, favorite } = winner;
-					base.album = { id, label, credit, favorite };
-				}
+				if (section.id === "albums") base.album = wrappedAlbumCredit(winner);
 				base.art =
 					section.id === "artists"
 						? winner.cover
 						: (wrappedAlbumCover(winner) ?? wrappedTrackCover(favorite));
 				base.ranking = ranks.slice(1, 5).map((rank) => {
-					const { name, alternate } =
-						section.id === "artists"
-							? wrappedNamesForMode(wrappedArtistNames(rank), titleMode)
-							: { name: rank.label, alternate: undefined };
+					const { name, alternate } = displayNames(rank);
 					return {
 						...rank,
 						label: name,
 						alternateName: alternate,
-						note: rank.credit && wrappedArtistCredit(rank.credit, titleMode),
+						note: rank.credit && artistCredit(rank.credit),
 						cover:
 							section.id === "albums" ? wrappedAlbumCover(rank) : rank.cover,
 					};
@@ -291,13 +334,14 @@ export function wrappedChapters(
 								({ listeners }) => listeners < RARE_LISTENER_LIMIT,
 							)
 						: taste?.gems[0];
+				const track = gem && (byId.get(gem.track.id) ?? gem.track);
 				if (rating && taste?.share != null) {
 					base.headline = rating.title;
 					base.rarity = rating;
 					base.caption = `${percent.format(taste.share)} of matched plays went to songs with fewer than ${number.format(RARE_LISTENER_LIMIT)} ListenBrainz listeners.`;
-				} else if (gem) {
+				} else if (gem && track) {
 					const { name, alternate } = wrappedNamesForMode(
-						wrappedTrackNames(gem.track),
+						wrappedTrackNames(track),
 						titleMode,
 					);
 					base.headline = name;
@@ -308,8 +352,8 @@ export function wrappedChapters(
 					base.caption =
 						"There were too few listener counts to rate your taste.";
 				}
-				base.track = gem?.track;
-				base.art = gem?.track.cover;
+				base.track = track;
+				base.art = track?.cover;
 				break;
 			}
 			case "habits": {
@@ -361,7 +405,24 @@ export function wrappedChapters(
 				base.releaseEras = eras;
 				if (eras.age !== undefined) base.headline = `Listening Age ${eras.age}`;
 				base.caption = eras.caption;
-				withCues(base, details.trackIds);
+				const latest = details.newest;
+				let newest = byId.get(latest?.trackId ?? "");
+				// Earlier snapshots saved the displayed release title without its track ID.
+				if (!newest && typeof latest?.title === "string") {
+					const title = latest.title.normalize("NFC").trim().toLowerCase();
+					const matches = recap.songs.filter(
+						(track) =>
+							wrappedTrackTitle(track).normalize("NFC").trim().toLowerCase() ===
+							title,
+					);
+					if (matches.length === 1) newest = matches[0];
+				}
+				withCues(
+					base,
+					newest
+						? [newest.id, ...details.trackIds.filter((id) => id !== newest.id)]
+						: details.trackIds,
+				);
 				break;
 			}
 		}

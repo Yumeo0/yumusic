@@ -13,7 +13,7 @@ import { getYoutubeClient } from "../youtube/client-session";
 import { findYouTubeLink } from "../youtube/entity-links";
 import { wrappedTrackCover } from "./artwork";
 import { lookupWrappedArtistChannels } from "./catalog";
-import { wrappedArtistNames } from "./display";
+import { knownWrappedArtistProfile, wrappedArtistNames } from "./display";
 import { mbid } from "./history";
 import type { RankedEntity, Track, WrappedRecap } from "./recap";
 import { wrappedSongCandidates } from "./soundtrack";
@@ -245,6 +245,10 @@ export async function* wrappedRankedArtistProfiles(
 			: undefined);
 	signal.throwIfAborted();
 	if (english) yield { name: english };
+	if (artist.cover) yield { cover: artist.cover, name: english };
+	const known = knownWrappedArtistProfile(artist.label);
+	if (known && known.cover !== artist.cover)
+		yield { cover: known.cover, name: known.alternate };
 	const channel = id ? (await linked)?.get(id) : undefined;
 	yield* wrappedArtistPortraitCandidates(
 		english ?? artist.label,

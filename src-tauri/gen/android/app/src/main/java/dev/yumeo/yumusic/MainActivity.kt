@@ -1,13 +1,18 @@
 package dev.yumeo.yumusic
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Bundle
 import android.os.Build
+import android.os.PowerManager
 import android.view.HapticFeedbackConstants
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.Keep
+import androidx.core.content.ContextCompat
 import androidx.media3.common.util.UnstableApi
 import dev.yumeo.yumusic.audio.AudioBridge
 import java.security.KeyStore
@@ -18,6 +23,11 @@ import javax.net.ssl.X509TrustManager
 class MainActivity : TauriActivity() {
   private val poTokens by lazy { PoTokenWebView(this) }
   private var appWebView: WebView? = null
+  private val screenEvents = object : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+      AudioBridge.screenInteractive(intent.action == Intent.ACTION_SCREEN_ON)
+    }
+  }
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
@@ -64,6 +74,18 @@ class MainActivity : TauriActivity() {
   @Keep
   fun takePendingLinks(): String = IncomingLinks.takePending()
 
+  @Keep
+  fun shareWrappedImage(filename: String, bytes: ByteArray): Boolean =
+    WrappedImageShare.send(this, filename, bytes) { chooser ->
+      AudioBridge.setWrappedShareVisible(true)
+      try {
+        startActivity(chooser)
+      } catch (error: RuntimeException) {
+        AudioBridge.setWrappedShareVisible(false)
+        throw error
+      }
+    }
+
   private fun receiveLink(intent: Intent) {
     if (!IncomingLinks.accept(intent)) return
     // A configuration recreation must not replay an already queued intent.
@@ -89,6 +111,13 @@ class MainActivity : TauriActivity() {
     AudioBridge.hostResumed()
   }
 
+  override fun onStop() {
+    // A translucent chooser pauses this activity while leaving it visible.
+    // Once the activity is covered or minimized, Wrapped must become quiet.
+    AudioBridge.setWrappedShareVisible(false)
+    super.onStop()
+  }
+
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
@@ -106,6 +135,11 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    AudioBridge.screenInteractive(getSystemService(PowerManager::class.java).isInteractive)
+    ContextCompat.registerReceiver(this, screenEvents, IntentFilter().apply {
+      addAction(Intent.ACTION_SCREEN_OFF)
+      addAction(Intent.ACTION_SCREEN_ON)
+    }, ContextCompat.RECEIVER_NOT_EXPORTED)
     receiveLink(intent)
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() {
@@ -126,6 +160,7 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onDestroy() {
+    unregisterReceiver(screenEvents)
     DiscordPresence.shutdown()
     AudioBridge.detach(appWebView)
     poTokens.reset()

@@ -160,9 +160,10 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
         }
         if (!preview && (index == active || decks[active].id.isEmpty() || value.optBoolean("autoPlay"))) activate(index)
         deck.player.prepare()
-        deck.player.playWhenReady = value.optBoolean("autoPlay")
+        deck.player.playWhenReady = value.optBoolean("autoPlay") && (!preview || AudioBridge.wrappedForeground)
       }
       "play" -> {
+        if (preview && !AudioBridge.wrappedForeground) return
         if (!preview) activate(index)
         else deck.player.setAudioAttributes(deck.player.audioAttributes, true)
         deck.player.play()
@@ -203,6 +204,11 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
     if (op != "volume" && op != "rate") publish(index)
   }
 
+  fun pauseWrappedPreviews() {
+    crossfade?.takeIf { it.from in 2..3 }?.let { clearCrossfade(it.from) }
+    wrappedPreviews.values.forEach { it.player.pause() }
+  }
+
   private fun startCrossfade(index: Int, value: JSONObject) {
     val id = value.optString("id")
     val nextIndex = value.optInt("nextDeck", -1)
@@ -213,7 +219,8 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
     val outgoing = from.player
     val durationMs = (value.optDouble("seconds", -1.0) * 1000).toLong()
     // A zero-duration handover is only allowed at a natural track boundary.
-    if (crossfade != null || (!preview && index != active) || preview != (nextIndex in 2..3) || nextIndex == index ||
+    if (crossfade != null || (preview && !AudioBridge.wrappedForeground) ||
+      (!preview && index != active) || preview != (nextIndex in 2..3) || nextIndex == index ||
       id.isEmpty() || from.id != id || nextId.isEmpty() || next?.id != nextId ||
       !outgoing.playWhenReady || durationMs < 0 ||
       (durationMs == 0L && outgoing.playbackState != Player.STATE_ENDED)) {
@@ -335,7 +342,7 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
 
   private fun publish(index: Int) {
     if (!::decks.isInitialized) return
-    AudioBridge.playback(decks.any(::playingOrBuffering) || wrappedPreviews.values.any(::playingOrBuffering))
+    AudioBridge.playback(decks.any(::playingOrBuffering))
     val deck = deckAt(index) ?: return
     if (deck.id.isEmpty()) return
     val player = deck.player

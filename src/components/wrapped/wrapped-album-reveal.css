@@ -1,0 +1,493 @@
+.wrapped-story-frame.wrapped-album-reveal {
+	--sleeve-size: clamp(6.75rem, min(49vw, 35svh), 21rem);
+	--sleeve-title-space: clamp(5.5rem, 13svh, 7.5rem);
+	display: grid;
+	align-content: center;
+	gap: clamp(0.55rem, 2svh, 1.65rem);
+	max-width: 77rem;
+	touch-action: pan-y pinch-zoom;
+	user-select: none;
+}
+
+.wrapped-album-reveal-art {
+	position: relative;
+	isolation: isolate;
+	width: 100%;
+	min-width: 0;
+	height: calc(var(--sleeve-size) + var(--sleeve-title-space) + 1.15rem);
+}
+
+.wrapped-album-reveal-deck {
+	position: absolute;
+	inset: 0;
+}
+
+.wrapped-album-reveal-sleeve {
+	--sleeve-case-color: var(--story-cover-color, #8f99b2);
+	--sleeve-case-light: color-mix(
+		in oklab,
+		var(--sleeve-case-color) 68%,
+		#faf6f5
+	);
+	--sleeve-case-shadow: color-mix(
+		in oklab,
+		var(--sleeve-case-color) 62%,
+		#21192d
+	);
+	--sleeve-offset: calc(
+		var(--sleeve-index) -
+		var(--wrapped-reveal-position, 0)
+	);
+	--sleeve-distance: max(var(--sleeve-offset), calc(0 - var(--sleeve-offset)));
+	--sleeve-near: clamp(-1, var(--sleeve-offset), 1);
+	--sleeve-focus: max(0, calc(1 - var(--sleeve-distance) * 2));
+	--sleeve-scale: calc(
+		0.41 +
+		0.1 *
+		max(0, 1 - var(--sleeve-distance)) +
+		0.49 *
+		var(--sleeve-focus)
+	);
+	/* Separate the sleeves before their paint order crosses halfway through a swipe. */
+	--sleeve-x: calc(
+		var(--sleeve-near) *
+		28% +
+		(var(--sleeve-offset) - var(--sleeve-near)) *
+		4.1%
+	);
+	position: absolute;
+	z-index: calc(100 - var(--sleeve-distance) * 20);
+	inset-block-start: calc(
+		var(--sleeve-title-space) +
+		(1 - var(--sleeve-focus)) *
+		0.6rem
+	);
+	inset-inline-start: calc(50% + var(--sleeve-x));
+	width: var(--sleeve-size);
+	margin: 0;
+	transform: translateX(-50%) perspective(46rem)
+		rotateX(calc(5deg + (1 - var(--sleeve-focus)) * 8deg))
+		rotateY(calc(var(--sleeve-near) * -33deg))
+		rotateZ(calc(var(--sleeve-near) * 7deg)) scale(var(--sleeve-scale));
+}
+
+.wrapped-album-reveal-sleeve-face {
+	position: relative;
+}
+
+.wrapped-album-reveal-title {
+	position: absolute;
+	z-index: 1;
+	inset-block-end: calc(100% + clamp(0.65rem, 1.8svh, 1rem));
+	inset-inline: -28%;
+	display: grid;
+	justify-items: center;
+	gap: 0.25rem;
+	opacity: max(0, calc(1 - var(--sleeve-distance) * 2.2));
+	text-align: center;
+}
+
+.wrapped-album-reveal-place {
+	font-size: clamp(0.72rem, 1.7vw, 0.94rem);
+	font-weight: 780;
+	letter-spacing: 0.015em;
+	font-variant-numeric: tabular-nums;
+}
+
+.wrapped-album-reveal-title .wrapped-story-headline {
+	--chapter-headline-size: clamp(1.38rem, 6.35vw, 3.4rem);
+	display: -webkit-box;
+	overflow: hidden;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+}
+
+.wrapped-album-reveal-credit {
+	max-inline-size: 100%;
+	overflow: hidden;
+	font-size: clamp(0.8rem, 1.9vw, 1rem);
+	font-weight: 600;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.wrapped-album-reveal-cover {
+	position: relative;
+	display: grid;
+	aspect-ratio: 1;
+	place-items: center;
+	border: 1px solid var(--sleeve-case-light);
+	border-radius: 0.2rem;
+	background: linear-gradient(
+		142deg,
+		var(--sleeve-case-light),
+		var(--sleeve-case-color)
+	);
+	box-shadow:
+		0.19rem 0.22rem 0 var(--sleeve-case-light),
+		0.32rem 0.37rem 0 var(--sleeve-case-shadow),
+		0.15rem 0.82rem 1.6rem #23193445;
+}
+
+.wrapped-album-reveal-cover .wrapped-cover-image {
+	border-radius: inherit;
+}
+
+.wrapped-album-reveal-cover::after {
+	position: absolute;
+	inset: 0;
+	border-radius: inherit;
+	background:
+		linear-gradient(90deg, #0003, #fff4 0.8%, #fff1 2.1%, transparent 3.7%),
+		linear-gradient(156deg, #fff2, transparent 36%);
+	content: "";
+	pointer-events: none;
+}
+
+.wrapped-album-reveal-disc {
+	width: 58%;
+	height: auto;
+	color: color-mix(in oklab, var(--foreground) 70%, transparent);
+}
+
+.wrapped-album-reveal-effect {
+	--album-effect-edge: color-mix(
+		in oklab,
+		var(--sleeve-case-color) 78%,
+		var(--sleeve-case-shadow)
+	);
+	--album-effect-glint: color-mix(
+		in oklab,
+		var(--sleeve-case-light) 35%,
+		white
+	);
+	--album-halo-spread: -13%;
+	--album-halo-middle: transparent;
+	--album-halo-inner: transparent;
+	--album-glint-secondary: transparent;
+	--album-glint-extra: transparent;
+	--album-effect-duration: 545ms;
+	position: absolute;
+	inset: var(--album-halo-spread);
+	color: var(--album-effect-edge);
+	opacity: var(--sleeve-focus);
+	pointer-events: none;
+}
+
+[data-rank="2"] .wrapped-album-reveal-effect {
+	--album-halo-spread: -16%;
+	--album-halo-middle: #000c;
+	--album-glint-secondary: var(--album-effect-glint);
+	--album-effect-duration: 680ms;
+}
+
+[data-rank="1"] .wrapped-album-reveal-effect {
+	--album-halo-spread: -20%;
+	--album-halo-middle: #000;
+	--album-halo-inner: #000b;
+	--album-glint-secondary: var(--album-effect-glint);
+	--album-glint-extra: var(--album-effect-glint);
+	--album-effect-duration: 820ms;
+}
+
+.wrapped-album-reveal-effect::before,
+.wrapped-album-reveal-effect::after {
+	position: absolute;
+	inset: 0;
+	content: "";
+}
+
+/* Every podium sleeve uses the same foil halo, with another ring at each rank. */
+.wrapped-album-reveal-effect::before {
+	border-radius: 50%;
+	background: conic-gradient(
+		from -45deg,
+		var(--sleeve-case-light),
+		var(--album-effect-glint) 17%,
+		currentColor 30%,
+		var(--sleeve-case-light) 46%,
+		var(--album-effect-glint) 61%,
+		currentColor 77%,
+		var(--sleeve-case-light)
+	);
+	mask-image: radial-gradient(
+		circle closest-side,
+		transparent 69%,
+		var(--album-halo-inner) 70% 71%,
+		transparent 72% 79%,
+		var(--album-halo-middle) 80% 81.5%,
+		transparent 82.5% 90%,
+		#000 91% 92.5%,
+		transparent 93.5%
+	);
+}
+
+.wrapped-album-reveal-effect::after {
+	background:
+		radial-gradient(
+			circle at 8% 29%,
+			var(--album-glint-secondary) 0 0.08rem,
+			transparent 0.25rem
+		),
+		radial-gradient(
+			circle at 90% 21%,
+			var(--album-effect-glint) 0 0.13rem,
+			transparent 0.29rem
+		),
+		radial-gradient(
+			circle at 78% 92%,
+			var(--album-glint-extra) 0 0.07rem,
+			transparent 0.24rem
+		),
+		radial-gradient(
+			circle at 14% 83%,
+			var(--album-glint-extra) 0 0.09rem,
+			transparent 0.25rem
+		);
+}
+
+.wrapped-album-reveal-copy,
+.wrapped-album-reveal-detail,
+.wrapped-album-reveal-navigation {
+	display: grid;
+	min-width: 0;
+}
+
+.wrapped-album-reveal-copy {
+	gap: clamp(0.7rem, 2svh, 1.45rem);
+	max-width: 32rem;
+	width: 100%;
+	margin-inline: auto;
+}
+
+.wrapped-album-reveal-detail {
+	gap: clamp(0.5rem, 1.35svh, 0.9rem);
+}
+
+.wrapped-album-reveal-stats {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 0.27rem 0;
+	padding-block: 0.55rem;
+	border-block: 1px solid color-mix(in oklab, currentColor 25%, transparent);
+	font-size: clamp(0.76rem, 1.95vw, 0.95rem);
+	font-weight: 690;
+	font-variant-numeric: tabular-nums;
+}
+
+.wrapped-album-reveal-stats li {
+	display: inline-flex;
+	align-items: center;
+	padding-inline: clamp(0.42rem, 1.8vw, 0.8rem);
+}
+
+.wrapped-album-reveal-stats li + :where(li) {
+	border-inline-start: 1px solid
+		color-mix(in oklab, currentColor 25%, transparent);
+}
+
+.wrapped-album-reveal-songs {
+	min-width: 0;
+}
+
+.wrapped-album-reveal-songs h2 {
+	margin-block-end: 0.22rem;
+	font: 760 clamp(0.98rem, 2.9vw, 1.35rem) / 1.13 var(--story-display);
+}
+
+.wrapped-album-reveal-songs ol {
+	display: grid;
+	gap: 0.13rem;
+}
+
+.wrapped-album-reveal-songs li {
+	display: flex;
+	justify-content: space-between;
+	gap: 0.6rem;
+}
+
+.wrapped-album-reveal-songs :is(li, p) {
+	font-size: clamp(0.78rem, 1.75vw, 0.92rem);
+}
+
+.wrapped-album-reveal-songs :is(li > :first-child, p) {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.wrapped-album-reveal-songs li > :last-child {
+	flex-shrink: 0;
+	font-variant-numeric: tabular-nums;
+	opacity: 0.75;
+}
+
+.wrapped-album-reveal-navigation {
+	justify-items: center;
+	gap: 0.4rem;
+}
+
+.wrapped-album-reveal-positions {
+	display: flex;
+	gap: 0.28rem;
+	border-radius: 999px;
+}
+
+.wrapped-album-reveal:focus-visible .wrapped-album-reveal-positions {
+	outline: 1px solid currentColor;
+	outline-offset: 0.3rem;
+}
+
+.wrapped-album-reveal-positions span {
+	width: 0.4rem;
+	height: 0.23rem;
+	border-radius: 999px;
+	background: currentColor;
+	opacity: 0.28;
+}
+
+.wrapped-album-reveal-positions span[data-current] {
+	width: 1.15rem;
+	opacity: 0.86;
+}
+
+.wrapped-album-reveal-swipe-hint {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.35rem;
+	min-height: 1.3rem;
+	font-size: 0.82rem;
+	font-weight: 610;
+}
+
+.wrapped-album-reveal-swipe-hint svg {
+	width: 1rem;
+	height: 1rem;
+}
+
+.wrapped-album-reveal-actions {
+	display: flex;
+	gap: 0.45rem;
+}
+
+@media (min-width: 46rem), (orientation: landscape) and (max-height: 34rem) {
+	.wrapped-story-frame.wrapped-album-reveal {
+		--sleeve-size: clamp(5.6rem, min(27vw, 42svh), 23rem);
+		--sleeve-title-space: clamp(4.5rem, 15svh, 9.25rem);
+		grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+	}
+
+	.wrapped-album-reveal-copy {
+		margin-inline: 0;
+	}
+
+	.wrapped-album-reveal-stats,
+	.wrapped-album-reveal-navigation {
+		justify-content: start;
+		justify-items: start;
+	}
+
+	.wrapped-album-reveal-stats li:first-child {
+		padding-inline-start: 0;
+	}
+}
+
+@media (orientation: landscape) and (max-height: 34rem) {
+	.wrapped-story-frame.wrapped-album-reveal {
+		--sleeve-size: clamp(4.6rem, 36svh, 11rem);
+		--sleeve-title-space: clamp(3.35rem, 15svh, 5rem);
+	}
+
+	.wrapped-album-reveal-title {
+		inset-block-end: calc(100% + 0.35rem);
+		gap: 0.1rem;
+	}
+
+	.wrapped-album-reveal-title .wrapped-story-headline {
+		--chapter-headline-size: clamp(1.15rem, 4.8svh, 1.75rem);
+	}
+
+	.wrapped-album-reveal-credit {
+		font-size: 0.72rem;
+	}
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.wrapped-album-reveal-sleeve:not([aria-hidden])
+		.wrapped-album-reveal-effect::before {
+		animation: wrapped-album-pressing-in var(--album-effect-duration)
+			cubic-bezier(0.23, 0.75, 0.28, 1) both;
+	}
+
+	.wrapped-album-reveal-sleeve:not([aria-hidden])
+		.wrapped-album-reveal-effect::after {
+		animation: wrapped-album-pressing-in 610ms ease-out 160ms both;
+	}
+
+	.wrapped-album-reveal:not([data-entered])
+		:is(.wrapped-album-reveal-sleeve-face, .wrapped-album-reveal-copy) {
+		opacity: 0;
+	}
+
+	.wrapped-album-reveal[data-entered] .wrapped-album-reveal-sleeve-face {
+		animation: wrapped-sleeve-enter 470ms cubic-bezier(0.2, 0.8, 0.25, 1)
+			backwards;
+		animation-delay: calc(var(--sleeve-index) * 32ms);
+	}
+
+	.wrapped-album-reveal[data-entered] .wrapped-album-reveal-copy {
+		animation: wrapped-album-detail-in 255ms ease-out 105ms backwards;
+	}
+
+	.wrapped-album-reveal[data-entered] .wrapped-album-reveal-detail {
+		animation: wrapped-album-detail-in 235ms ease-out 35ms backwards;
+	}
+
+	.wrapped-album-reveal[data-leaving] .wrapped-album-reveal-deck {
+		animation: wrapped-sleeve-exit 260ms cubic-bezier(0.42, 0.04, 0.73, 0.65)
+			both;
+	}
+
+	.wrapped-album-reveal[data-leaving] .wrapped-album-reveal-copy {
+		animation: wrapped-album-detail-out 215ms ease-in both;
+	}
+
+	@keyframes wrapped-sleeve-enter {
+		from {
+			opacity: 0;
+			transform: translateY(28%) perspective(25rem) rotateX(-20deg) scale(0.88);
+		}
+	}
+
+	@keyframes wrapped-album-pressing-in {
+		from {
+			opacity: 0;
+			scale: 0.74;
+			rotate: -14deg;
+		}
+	}
+
+	@keyframes wrapped-album-detail-in {
+		from {
+			opacity: 0;
+			transform: translateY(0.4rem);
+		}
+	}
+
+	@keyframes wrapped-sleeve-exit {
+		to {
+			opacity: 0;
+			transform: translate(-13%, -0.75rem) perspective(46rem) rotateY(-12deg)
+				scale(0.93);
+		}
+	}
+
+	@keyframes wrapped-album-detail-out {
+		to {
+			opacity: 0;
+			transform: translateY(0.4rem);
+		}
+	}
+}

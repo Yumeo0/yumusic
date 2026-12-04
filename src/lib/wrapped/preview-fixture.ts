@@ -129,7 +129,11 @@ export function wrappedPreviewSnapshot(
 				],
 				trackIds: [trackIds[0], trackIds[2]],
 				oldest: { title: recap.songs[3].label, year: 1998 },
-				newest: { title: recap.songs[1].label, year: 2025 },
+				newest: {
+					title: recap.songs[1].label,
+					year: 2025,
+					trackId: trackIds[1],
+				},
 				unavailable: false,
 			},
 			rarity: {

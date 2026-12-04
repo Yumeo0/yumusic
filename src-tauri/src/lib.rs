@@ -15,6 +15,8 @@ mod sync_oauth;
 mod youtube_session;
 #[cfg(desktop)]
 mod wrapped_audio;
+#[cfg(target_os = "android")]
+mod wrapped_share;
 
 #[cfg(any(desktop, all(debug_assertions, feature = "mcp-bridge")))]
 use tauri::Manager;
@@ -138,6 +140,8 @@ pub fn run() {
 			wrapped_audio::cancel_wrapped_audio,
 			#[cfg(desktop)]
 			wrapped_audio::wrapped_audio_supported,
+			#[cfg(target_os = "android")]
+			wrapped_share::share_wrapped_image,
 			incoming_links::take_pending_links,
 			haptics::mobile_haptic,
 			sync_oauth::begin_sync_oauth,

@@ -273,7 +273,7 @@
 }
 
 .wrapped-story-header {
-	padding-top: calc(0.5rem + var(--safe-area-top));
+	padding-top: var(--safe-area-top);
 	padding-left: max(clamp(1.25rem, 4vw, 4rem), var(--safe-area-left));
 	padding-right: max(clamp(1.25rem, 4vw, 4rem), var(--safe-area-right));
 	text-shadow: 0 1px 2px var(--background);

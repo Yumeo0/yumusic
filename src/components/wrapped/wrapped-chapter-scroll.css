@@ -1,5 +1,6 @@
 .wrapped-story-viewport {
 	scroll-padding-block-start: var(--story-controls-height, 0px);
+	touch-action: pinch-zoom;
 }
 
 .wrapped-chapter-screen {
@@ -13,20 +14,171 @@
 	padding-block-end: var(--safe-area-bottom);
 }
 
-.wrapped-chapter-screen[data-chapter="opening"] {
+.wrapped-chapter-screen[data-wiping] {
 	z-index: 1;
 	overflow: visible;
 }
 
-[data-chapter="opening"] .wrapped-chapter-backdrop {
-	/* Keep the gradient's geometry fixed as the angled edge recedes. */
-	--opening-edge: calc(100% - var(--opening-wipe-depth, 0px));
-	inset-block-end: calc(-1 * var(--opening-wipe-depth, 0px));
-	background: var(--story-night);
-	clip-path: polygon(
-		0 0,
-		100% 0,
-		100% calc(var(--opening-edge) + var(--opening-wipe, 0px) * 0.92),
-		0 calc(var(--opening-edge) + var(--opening-wipe, 0px) * 0.36)
-	);
+.wrapped-chapter-body {
+	display: contents;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.wrapped-chapter-screen[data-ranking-revealed="true"]
+		:is(.wrapped-story-frame, .wrapped-summary-actions) {
+		animation: wrapped-ranking-arrive 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
+	}
+
+	.wrapped-chapter-screen[data-ranking-revealed="true"]
+		.wrapped-summary-actions {
+		animation-delay: 50ms;
+	}
+
+	@keyframes wrapped-ranking-arrive {
+		from {
+			opacity: 0;
+			translate: 0 0.8rem;
+		}
+		to {
+			opacity: 1;
+			translate: 0;
+		}
+	}
+}
+
+.wrapped-story-shell[data-compact] .wrapped-chapter-screen {
+	block-size: 100%;
+	min-block-size: 0;
+	padding-block-start: calc(var(--story-controls-height, 0px) + 1rem);
+}
+
+.wrapped-story-shell[data-compact] .wrapped-chapter-body {
+	display: grid;
+	min-block-size: 0;
+	flex: 1;
+	align-self: stretch;
+	grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+	place-items: center;
+}
+
+.wrapped-story-shell[data-compact] .wrapped-chapter-content {
+	display: block;
+	width: 100%;
+	margin-block: 0;
+	scale: var(--story-content-scale, none);
+}
+
+.wrapped-story-shell[data-compact] .wrapped-summary-display {
+	max-width: 36rem;
+}
+
+@media (max-height: 44rem) {
+	.wrapped-story-shell[data-compact] .wrapped-story-frame {
+		padding-block: 0.5rem;
+	}
+
+	.wrapped-story-shell[data-compact]
+		:is(.wrapped-stage-grid, .wrapped-genre-frame, .wrapped-genre-content) {
+		gap: 0.65rem;
+	}
+
+	.wrapped-story-shell[data-compact] .wrapped-story-copy {
+		gap: 0.4rem;
+	}
+
+	.wrapped-story-shell[data-compact] .wrapped-story-ranking-row {
+		padding-block: 0.3rem;
+	}
+
+	.wrapped-story-shell[data-compact] .wrapped-genre-title {
+		--chapter-headline-size: clamp(2.35rem, 9.5vw, 3.2rem);
+		max-width: none;
+	}
+
+	.wrapped-story-shell[data-compact] .wrapped-rarity-scene {
+		width: min(100%, 50svh);
+	}
+
+	.wrapped-story-shell[data-compact] .wrapped-listening-clock {
+		width: min(100%, 34svh);
+	}
+}
+
+@media (max-width: 47.99rem) and (max-height: 44rem) {
+	.wrapped-story-shell[data-compact]
+		:is([data-chapter="songs"], [data-chapter="albums"])
+		.wrapped-stage-grid {
+		grid-template: "copy visual" auto "ranking ranking" auto / minmax(0, 1fr) clamp(
+				4rem,
+				25vw,
+				7rem
+			);
+	}
+
+	.wrapped-story-shell[data-compact]
+		:is([data-chapter="songs"], [data-chapter="albums"])
+		.wrapped-story-copy {
+		grid-area: copy;
+	}
+
+	.wrapped-story-shell[data-compact]
+		:is([data-chapter="songs"], [data-chapter="albums"])
+		.wrapped-story-ranking {
+		grid-area: ranking;
+	}
+
+	.wrapped-story-shell[data-compact]
+		:is([data-chapter="songs"], [data-chapter="albums"])
+		:is(.wrapped-record-stage, .wrapped-albums-stage) {
+		grid-area: visual;
+		width: 100%;
+	}
+
+	.wrapped-story-shell[data-compact]
+		[data-chapter="artists"]
+		.wrapped-story-copy:has(.wrapped-rank-image[data-featured]) {
+		grid-template-columns: minmax(0, 1fr) auto;
+	}
+
+	.wrapped-story-shell[data-compact]
+		[data-chapter="artists"]
+		.wrapped-story-copy
+		> :not(.wrapped-rank-image) {
+		grid-column: 1;
+	}
+
+	.wrapped-story-shell[data-compact] .wrapped-rank-image[data-featured] {
+		grid-area: 1 / 2 / span 4;
+		align-self: center;
+		width: clamp(3.75rem, 18vw, 6rem);
+	}
+}
+
+@media (orientation: landscape) and (max-height: 34rem) {
+	.wrapped-story-shell[data-compact]
+		:is([data-chapter="songs"], [data-chapter="albums"])
+		.wrapped-stage-grid {
+		grid-template:
+			"copy ranking" auto "visual ranking" auto / minmax(0, 0.8fr)
+			minmax(0, 1fr);
+	}
+
+	.wrapped-story-shell[data-compact]
+		:is([data-chapter="songs"], [data-chapter="albums"])
+		:is(.wrapped-record-stage, .wrapped-albums-stage) {
+		width: min(100%, 26svh, 8rem);
+	}
+
+	.wrapped-story-shell[data-compact]
+		[data-chapter="artists"]
+		.wrapped-stage-grid {
+		grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+	}
+
+	.wrapped-story-shell[data-compact]
+		.wrapped-genre-frame:has(.wrapped-genre-tuner),
+	.wrapped-story-shell[data-compact]
+		.wrapped-eras-layout:has(.wrapped-era-shelf) {
+		grid-template-columns: minmax(0, 0.75fr) minmax(0, 1fr);
+	}
 }

@@ -1,11 +1,17 @@
-import { createContext, type ReactNode, useContext, useState } from "react";
-import { proxiedFetch } from "@/lib/utils/tauri";
+import { isTauri } from "@tauri-apps/api/core";
+import {
+	type CSSProperties,
+	createContext,
+	type ReactNode,
+	useContext,
+	useState,
+} from "react";
+import { proxiedImageUrl } from "@/lib/utils/tauri";
 import {
 	showsRecord,
 	wrappedCoverSources,
 	wrappedTrackCover,
 } from "@/lib/wrapped/artwork";
-import { readWrappedCoverColors } from "@/lib/wrapped/colors";
 import { mbid } from "@/lib/wrapped/history";
 import {
 	findWrappedSongCover,
@@ -14,13 +20,21 @@ import {
 	wrappedRankedArtistProfiles,
 } from "@/lib/wrapped/ranking-artwork";
 import type { WrappedRecap } from "@/lib/wrapped/recap";
-import type { WrappedSection } from "@/lib/wrapped/sections";
 import type { WrappedChapter } from "@/lib/wrapped/story";
 
 export const WrappedArtwork = createContext<ReadonlyMap<
 	string,
 	HTMLImageElement
 > | null>(null);
+
+function artworkRequestUrl(url: string, size = 512) {
+	return isTauri() ? proxiedImageUrl(url, size) : url;
+}
+
+type ArtworkImage = (source: string, image: HTMLImageElement) => void;
+type RankingArtwork =
+	| { artistId: string; profile: WrappedArtistProfile }
+	| { songId: string; cover: string };
 
 export async function loadWrappedCover(
 	source: string,
@@ -35,9 +49,7 @@ export async function loadWrappedCover(
 		]);
 		let release: (() => void) | undefined;
 		try {
-			const response = /^https?:/.test(url)
-				? await proxiedFetch(url, {}, { signal: request })
-				: await fetch(url, { signal: request });
+			const response = await fetch(artworkRequestUrl(url), { signal: request });
 			if (!response.ok) continue;
 			const blob = await response.blob();
 			request.throwIfAborted();
@@ -47,7 +59,7 @@ export async function loadWrappedCover(
 			const image = new Image();
 			image.src = objectUrl;
 			await image.decode();
-			signal.throwIfAborted();
+			request.throwIfAborted();
 			return image;
 		} catch {
 			if (release) {
@@ -64,6 +76,7 @@ export async function prepareWrappedArtwork(
 	signal: AbortSignal,
 	summaryCovers: string[],
 	colorCovers: string[],
+	onImage: ArtworkImage,
 ) {
 	const sources = [
 		...new Set(
@@ -78,7 +91,7 @@ export async function prepareWrappedArtwork(
 						return [
 							chapter.art,
 							wrappedTrackCover(chapter.track),
-							...(chapter.ranking?.slice(0, 2).map(({ cover }) => cover) ?? []),
+							...(chapter.ranking?.map(({ cover }) => cover) ?? []),
 						];
 					return chapter.id === "opening" || showsRecord(chapter)
 						? [chapter.art]
@@ -92,44 +105,34 @@ export async function prepareWrappedArtwork(
 	// shared deadline so they cannot make a slow connection hold up the story.
 	const artistPortrait = chapters.find(({ id }) => id === "artists")?.art;
 	const thumbnails = AbortSignal.any([signal, AbortSignal.timeout(3_500)]);
-	const [artwork, extra] = await Promise.all([
-		prepareWrappedCovers(sources, signal),
+	await Promise.all([
+		prepareWrappedCovers(sources, signal, onImage),
 		prepareWrappedCovers(
 			colorCovers.filter(
 				(source) => source !== artistPortrait && !sources.includes(source),
 			),
 			signal,
+			onImage,
 			thumbnails,
 		),
 	]);
-	signal.throwIfAborted();
-	const colors = new Map(
-		[...artwork, ...extra].map(([source, image]) => [
-			source,
-			readWrappedCoverColors(image),
-		]),
-	);
-	return { artwork, colors };
 }
 
 export async function prepareWrappedRankingArtwork(
 	recap: WrappedRecap,
-	sections: WrappedSection[],
 	signal: AbortSignal,
+	onImage: ArtworkImage,
+	onRanking: (artwork: RankingArtwork) => void,
 ) {
-	const artwork = new Map<string, HTMLImageElement>();
-	const portraits = new Map<string, WrappedArtistProfile>();
-	const covers = new Map<string, string>();
 	const budget = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
-	const artists = sections.includes("artists") ? recap.artists.slice(0, 5) : [];
+	// The recap includes these rankings even when their chapters are hidden.
+	const artists = recap.artists.slice(0, 5);
 	let linkedChannels: ReturnType<typeof loadWrappedArtistChannels> | undefined;
 	const jobs = [
 		...artists.map((artist) => ({
 			id: artist.id,
 			portrait: true,
 			async *lookup() {
-				if (artist.cover)
-					yield { cover: artist.cover, name: artist.alternateName };
 				const id = mbid(artist.id);
 				if (id && !budget.aborted) {
 					linkedChannels ??= loadWrappedArtistChannels(
@@ -140,19 +143,17 @@ export async function prepareWrappedRankingArtwork(
 				yield* wrappedRankedArtistProfiles(artist, budget, linkedChannels);
 			},
 		})),
-		...(sections.includes("songs")
-			? recap.songs
-					.slice(0, 5)
-					.filter((song) => !wrappedTrackCover(song))
-					.map((song) => ({
-						id: song.id,
-						portrait: false,
-						async *lookup() {
-							const cover = await findWrappedSongCover(song, budget);
-							if (cover) yield { cover, name: undefined };
-						},
-					}))
-			: []),
+		...recap.songs
+			.slice(0, 5)
+			.filter((song) => !wrappedTrackCover(song))
+			.map((song) => ({
+				id: song.id,
+				portrait: false,
+				async *lookup() {
+					const cover = await findWrappedSongCover(song, budget);
+					if (cover) yield { cover, name: undefined };
+				},
+			})),
 	];
 	if (jobs.length && !budget.aborted) {
 		const deadline = Promise.withResolvers<void>();
@@ -165,25 +166,29 @@ export async function prepareWrappedRankingArtwork(
 						while (!budget.aborted) {
 							const job = jobs.shift();
 							if (!job) return;
+							let name: string | undefined;
 							try {
 								for await (const profile of job.lookup()) {
 									const { cover } = profile;
 									if (budget.aborted) break;
-									const name = portraits.get(job.id)?.name ?? profile.name;
-									if (job.portrait && name) portraits.set(job.id, { name });
+									if (job.portrait && !name && profile.name) {
+										name = profile.name;
+										onRanking({ artistId: job.id, profile: { name } });
+									}
 									if (!cover) continue;
 									const request = job.portrait
 										? AbortSignal.any([budget, AbortSignal.timeout(2_500)])
 										: budget;
-									const image =
-										artwork.get(cover) ??
-										(await (job.portrait
-											? loadWrappedPortrait(cover, request)
-											: loadWrappedCover(cover, signal, request)));
-									if (!image || budget.aborted) continue;
-									artwork.set(cover, image);
-									if (job.portrait) portraits.set(job.id, { cover, name });
-									else covers.set(job.id, cover);
+									const image = await loadWrappedCover(cover, signal, request);
+									if (budget.aborted) break;
+									// Use a direct image if the source cannot be read as a canvas asset.
+									if (!image && !(await canDisplayImage(cover, budget)))
+										continue;
+									if (budget.aborted) break;
+									if (job.portrait)
+										onRanking({ artistId: job.id, profile: { cover, name } });
+									else onRanking({ songId: job.id, cover });
+									if (image) onImage(cover, image);
 									break;
 								}
 							} catch {
@@ -198,26 +203,25 @@ export async function prepareWrappedRankingArtwork(
 			budget.removeEventListener("abort", stop);
 		}
 	}
-	return { artwork, portraits, covers };
 }
 
-async function loadWrappedPortrait(source: string, signal: AbortSignal) {
+async function canDisplayImage(source: string, budget: AbortSignal) {
+	const signal = AbortSignal.any([budget, AbortSignal.timeout(2_000)]);
 	if (signal.aborted) return;
-	// Artist portraits use the same direct image path as the artist profile page.
 	const image = new Image();
 	image.referrerPolicy = "no-referrer";
-	const stopped = Promise.withResolvers<undefined>();
+	const stopped = Promise.withResolvers<boolean>();
 	const stop = () => {
 		image.removeAttribute("src");
-		stopped.resolve(undefined);
+		stopped.resolve(false);
 	};
 	signal.addEventListener("abort", stop, { once: true });
 	try {
 		image.src = source;
 		return await Promise.race([
 			image.decode().then(
-				() => image,
-				() => undefined,
+				() => true,
+				() => false,
 			),
 			stopped.promise,
 		]);
@@ -229,10 +233,10 @@ async function loadWrappedPortrait(source: string, signal: AbortSignal) {
 async function prepareWrappedCovers(
 	sources: string[],
 	signal: AbortSignal,
+	onImage: ArtworkImage,
 	thumbnailSignal?: AbortSignal,
 ) {
 	const pending = [...new Set(sources)];
-	const artwork = new Map<string, HTMLImageElement>();
 	const request = thumbnailSignal ?? signal;
 	await Promise.all(
 		Array.from(
@@ -244,48 +248,68 @@ async function prepareWrappedCovers(
 					source = pending.shift()
 				) {
 					const image = await loadWrappedCover(source, signal, thumbnailSignal);
-					if (image) artwork.set(source, image);
+					if (image && !request.aborted) onImage(source, image);
 				}
 			},
 		),
 	);
-	return artwork;
 }
 
-export function WrappedCover({
-	src,
-	className,
-	selected,
-	highResolution = true,
-	loading = "eager",
-	fallback,
-}: {
+type WrappedCoverProps = {
 	src: string;
 	className?: string;
 	selected?: boolean;
 	highResolution?: boolean;
 	loading?: "eager" | "lazy";
 	fallback?: ReactNode;
-}) {
+	style?: CSSProperties;
+};
+
+export function WrappedCover(props: WrappedCoverProps) {
 	const artwork = useContext(WrappedArtwork);
-	const [pixelRatio] = useState(() => globalThis.devicePixelRatio ?? 1);
-	const [attempt, setAttempt] = useState(0);
-	const [decoded, setDecoded] = useState<string>();
-	if (artwork) {
-		const image = artwork.get(src);
-		if (!image) return fallback ?? null;
+	const image = artwork?.get(props.src);
+	if (image) {
 		return (
 			<img
 				alt=""
-				className={className}
-				data-visible={selected}
+				className={props.className}
+				data-visible={props.selected}
 				src={image.src}
+				style={props.style}
 			/>
 		);
 	}
-	const url = (highResolution ? wrappedCoverSources(src, pixelRatio) : [src])[
-		attempt
+	return (
+		<WrappedCoverFallback
+			{...props}
+			key={`${props.src}:${props.highResolution}`}
+		/>
+	);
+}
+
+function WrappedCoverFallback({
+	src,
+	className,
+	selected,
+	highResolution = true,
+	loading = "lazy",
+	fallback,
+	style,
+}: WrappedCoverProps) {
+	const [pixelRatio] = useState(() => globalThis.devicePixelRatio ?? 1);
+	const [attempt, setAttempt] = useState(0);
+	const [decoded, setDecoded] = useState<string>();
+	const sizes = wrappedCoverSources(src, pixelRatio);
+	const candidates = highResolution ? sizes : [...sizes.slice(-1), src];
+	const urls = [
+		...new Set(
+			candidates.flatMap((source) => [
+				artworkRequestUrl(source, highResolution ? 512 : 192),
+				source,
+			]),
+		),
 	];
+	const url = urls[attempt];
 	if (!url) return fallback ?? null;
 
 	function tryNextSize() {
@@ -315,6 +339,7 @@ export function WrappedCover({
 			}}
 			referrerPolicy="no-referrer"
 			src={url}
+			style={style}
 		/>
 	);
 }

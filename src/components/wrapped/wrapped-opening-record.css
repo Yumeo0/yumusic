@@ -183,6 +183,7 @@
 	left: var(--opening-sleeve-x, 50%);
 	display: var(--opening-sleeve-display, none);
 	width: var(--opening-sleeve-size, 0px);
+	translate: var(--opening-sleeve-offset, 0px) 0;
 }
 
 .wrapped-opening-sleeve-back {

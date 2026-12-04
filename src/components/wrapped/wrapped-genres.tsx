@@ -1,6 +1,5 @@
 import { Play, Radio, SkipForward } from "lucide-react";
 import type { CSSProperties } from "react";
-import { Button } from "@/components/ui/button";
 import type { WrappedAudioState } from "@/lib/wrapped/preview-player";
 import type { WrappedChapter, WrappedGenreStop } from "@/lib/wrapped/story";
 import { percent } from "./wrapped-chart";
@@ -10,9 +9,8 @@ export type WrappedGenrePlayback = {
 	activeGenre?: string;
 	genreAudioStatus?: WrappedAudioState["status"];
 	genreCueKey?: string;
-	genreSongTitle?: string;
+	genreSong?: { title: string; artist?: string };
 	playGenre: (stop: WrappedGenreStop) => void;
-	resetGenre: () => void;
 };
 
 const ticks = [0, 25, 50, 75, 100];
@@ -23,9 +21,8 @@ export function WrappedGenres({
 	activeGenre,
 	genreAudioStatus,
 	genreCueKey,
-	genreSongTitle,
+	genreSong,
 	playGenre,
-	resetGenre,
 }: { chapter: WrappedChapter; active: boolean } & WrappedGenrePlayback) {
 	const route = chapter.genreRoute;
 	const selection = route?.stops.find(({ id }) => id === activeGenre);
@@ -34,11 +31,20 @@ export function WrappedGenres({
 	const usable =
 		route && tuned && Number.isFinite(route.classified) && route.classified > 0;
 	const song =
-		genreAudioStatus === "unavailable"
+		selection &&
+		genreAudioStatus !== "loading" &&
+		genreAudioStatus !== "unavailable"
+			? genreSong
+			: undefined;
+	const trackStatus = selection
+		? genreAudioStatus === "unavailable"
 			? "No preview available"
 			: genreAudioStatus === "loading"
 				? "Tuning in…"
-				: genreSongTitle;
+				: "Preview ready"
+		: playable
+			? "Choose a station to preview a song."
+			: "No songs could be matched to these genres.";
 	const stationShare = usable
 		? percent(tuned.count, route.classified)
 		: undefined;
@@ -80,14 +86,18 @@ export function WrappedGenres({
 								</div>
 							</div>
 							<div className="wrapped-genre-track">
-								<p aria-live="polite">
-									<span key={genreCueKey}>
-										{selection
-											? song || "Preview ready"
-											: playable
-												? "Choose a station to preview a song."
-												: "No songs could be matched to these genres."}
+								<p aria-atomic="true" aria-live="polite">
+									<span key={genreCueKey} title={song?.title}>
+										{song?.title ?? trackStatus}
 									</span>
+									{song?.artist && (
+										<>
+											<span aria-hidden="true" className="shrink-0">
+												·
+											</span>
+											<span title={song.artist}>{song.artist}</span>
+										</>
+									)}
 								</p>
 								{selection && (
 									<span
@@ -149,19 +159,10 @@ export function WrappedGenres({
 								);
 							})}
 						</ol>
-						{selection && (
-							<div className="wrapped-genre-foot">
-								<Button onClick={resetGenre} size="sm" variant="outline">
-									Back to soundtrack
-								</Button>
-							</div>
-						)}
 					</div>
 				)}
-				{chapter.caption && (
-					<p className="wrapped-story-caption wrapped-genre-caption">
-						{chapter.caption}
-					</p>
+				{!usable && chapter.caption && (
+					<p className="wrapped-story-caption">{chapter.caption}</p>
 				)}
 			</div>
 		</div>

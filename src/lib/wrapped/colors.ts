@@ -7,6 +7,16 @@ import {
 
 export type WrappedArtworkColors = ReadonlyMap<string, readonly ArtworkColor[]>;
 
+export function wrappedCoverColor(
+	colors: WrappedArtworkColors,
+	...sources: (string | undefined)[]
+) {
+	for (const source of sources) {
+		const color = source && colors.get(source)?.[0];
+		if (color) return color;
+	}
+}
+
 export function readWrappedCoverColors(image: HTMLImageElement) {
 	const size = 40;
 	const canvas = document.createElement("canvas");

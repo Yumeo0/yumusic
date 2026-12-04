@@ -60,6 +60,67 @@ class PlaybackServiceTest {
     } finally { controller.destroy() }
   }
 
+  @Test fun wrappedPlaybackRequiresTheActivityAndScreenWhileRegularPlaybackCanContinue() {
+    val players = mutableListOf<ExoPlayer>()
+    val controller = ServiceController.of(PlaybackService { context ->
+      ExoPlayer.Builder(context).build().also { players.add(it) }
+    }, null).create()
+    val service = controller.get()
+    fun load(deck: Int, autoPlay: Boolean = false) = service.command(JSONObject()
+      .put("op", "load").put("deck", deck).put("id", "track-$deck")
+      .put("mime", "audio/mp4").put("duration", 20).put("autoPlay", autoPlay))
+    fun play(deck: Int) = service.command(JSONObject()
+      .put("op", "play").put("deck", deck).put("id", "track-$deck"))
+    try {
+      load(2, autoPlay = true)
+      load(3)
+      service.command(JSONObject().put("op", "crossfade").put("deck", 2).put("id", "track-2")
+        .put("nextDeck", 3).put("nextId", "track-3").put("seconds", 1.0))
+      assertTrue(players[2].playWhenReady)
+      assertTrue(players[3].playWhenReady)
+
+      AudioBridge.hostPaused()
+      assertFalse(players[2].playWhenReady)
+      assertFalse(players[3].playWhenReady)
+      play(2)
+      assertFalse(players[2].playWhenReady)
+
+      AudioBridge.hostResumed()
+      AudioBridge.setWrappedShareVisible(true)
+      play(2)
+      AudioBridge.hostPaused()
+      assertTrue("The share sheet leaves Wrapped playing", players[2].playWhenReady)
+      AudioBridge.screenInteractive(false)
+      assertFalse("The screen turning off wins over the share sheet", players[2].playWhenReady)
+      AudioBridge.screenInteractive(true)
+      play(2)
+      assertTrue(players[2].playWhenReady)
+      AudioBridge.setWrappedShareVisible(false)
+      assertFalse("Leaving the share sheet's task stops Wrapped", players[2].playWhenReady)
+
+      AudioBridge.screenInteractive(false)
+      AudioBridge.hostResumed()
+      load(3, autoPlay = true)
+      play(2)
+      assertFalse(players[2].playWhenReady)
+      assertFalse(players[3].playWhenReady)
+
+      AudioBridge.screenInteractive(true)
+      play(3)
+      assertTrue(players[3].playWhenReady)
+      AudioBridge.screenInteractive(false)
+      assertFalse(players[3].playWhenReady)
+
+      load(0, autoPlay = true)
+      AudioBridge.hostPaused()
+      assertTrue(players[0].playWhenReady)
+    } finally {
+      controller.destroy()
+      AudioBridge.screenInteractive(true)
+      AudioBridge.hostResumed()
+    }
+  }
+
   @Test fun crossfadeWaitsForPlaybackAndKeepsTheOutgoingSessionThroughTheRamp() {
     val players = mutableListOf<ExoPlayer>()
     val renderers = RenderersFactory { _, _, _, _, _ -> arrayOf(FakeRenderer(C.TRACK_TYPE_AUDIO)) }

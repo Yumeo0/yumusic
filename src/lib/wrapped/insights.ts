@@ -373,13 +373,15 @@ function buildEras(
 ) {
 	let classified = 0;
 	let oldest: { year: number; title: string } | undefined;
-	let newest: typeof oldest;
+	let newest: { year: number; title: string; trackId?: string } | undefined;
+	let newestDate = "";
 	const decades = new Map<number, number>();
 	const years = new Map<number, number>();
 	for (const listen of listens) {
-		const year = releaseYear(
-			listen.recording ? metadata.get(listen.recording) : undefined,
-		);
+		const release = listen.recording
+			? metadata.get(listen.recording)
+			: undefined;
+		const year = releaseYear(release);
 		if (!year) continue;
 		classified++;
 		years.set(year, (years.get(year) ?? 0) + 1);
@@ -395,7 +397,14 @@ function buildEras(
 			listen.album ||
 			"Unknown recording";
 		if (!oldest || year < oldest.year) oldest = { year, title };
-		if (!newest || year > newest.year) newest = { year, title };
+		const firstRelease = release?.recording?.first_release_date;
+		const date = firstRelease?.startsWith(String(year))
+			? firstRelease
+			: String(year);
+		if (!newest || date > newestDate) {
+			newestDate = date;
+			newest = { year, title, trackId: trackOf(listen)?.id };
+		}
 	}
 	const ranked = Array.from(decades, ([year, count]) => ({
 		label: `${year}s`,

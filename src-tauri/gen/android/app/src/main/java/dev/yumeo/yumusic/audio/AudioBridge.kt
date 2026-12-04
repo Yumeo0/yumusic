@@ -20,6 +20,8 @@ object AudioBridge {
 
   private val main = Handler(Looper.getMainLooper())
   private var paused = false
+  private var screenInteractive = true
+  private var wrappedShareVisible = false
   private var playbackRequested = false
   private var playbackActive = false
   private var wakeLock: PowerManager.WakeLock? = null
@@ -42,11 +44,54 @@ object AudioBridge {
 
   private fun applyLifecycle() {
     val target = view.get() ?: return
-    (target as? BackgroundAudioWebView)?.setAudioActive(playbackActive)
-    if (!paused || playbackActive) target.onResume() else target.onPause()
+    val keepAudioActive = playbackActive || wrappedShareVisible && screenInteractive
+    (target as? BackgroundAudioWebView)?.setAudioActive(keepAudioActive)
+    if (!paused || keepAudioActive) target.onResume() else target.onPause()
   }
-  fun hostPaused() { paused = true; applyLifecycle() }
-  fun hostResumed() { paused = false; applyLifecycle() }
+  val wrappedForeground: Boolean get() = screenInteractive && (!paused || wrappedShareVisible)
+
+  private fun syncWrappedForeground() {
+    val foreground = wrappedForeground
+    val sharing = wrappedShareVisible && screenInteractive
+    val target = view.get()
+    target?.post {
+      if (view.get() === target) target.evaluateJavascript(
+        "window.__yumusicWrappedForeground = $foreground; " +
+          "window.__yumusicWrappedShareVisible = $sharing; " +
+          "window.dispatchEvent(new Event('yumusic-wrapped-foreground'))",
+        null
+      )
+    }
+    // Let JS see the visibility change before the native crossfade result.
+    if (!foreground) playbackService?.pauseWrappedPreviews()
+  }
+
+  fun hostPaused() {
+    paused = true
+    syncWrappedForeground()
+    applyLifecycle()
+  }
+
+  fun hostResumed() {
+    paused = false
+    wrappedShareVisible = false
+    applyLifecycle()
+    syncWrappedForeground()
+  }
+
+  fun setWrappedShareVisible(visible: Boolean) {
+    if (wrappedShareVisible == visible) return
+    wrappedShareVisible = visible
+    syncWrappedForeground()
+    applyLifecycle()
+  }
+
+  fun screenInteractive(interactive: Boolean) {
+    if (screenInteractive == interactive) return
+    screenInteractive = interactive
+    syncWrappedForeground()
+    applyLifecycle()
+  }
   fun playback(active: Boolean) {
     if (playbackRequested == active) return
     playbackRequested = active
@@ -63,6 +108,7 @@ object AudioBridge {
     view = WeakReference(webView)
     if (playbackActive) keepAwake()
     applyLifecycle()
+    syncWrappedForeground()
   }
   fun detach(webView: WebView?) {
     if (view.get() === webView) {

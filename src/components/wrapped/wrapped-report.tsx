@@ -5,10 +5,11 @@ import { useSettings } from "@/lib/stores/settings";
 import type { TitleMode } from "@/lib/utils/title";
 import { cn } from "@/lib/utils/utils";
 import {
-	wrappedArtistCredit,
 	wrappedArtistLabel,
+	wrappedCreditFormatter,
 	wrappedListeningLabel,
 	wrappedRecapWithSoundtrackNames,
+	wrappedTitleLabel,
 	wrappedTrackLabel,
 } from "@/lib/wrapped/display";
 import type { SavedWrappedCue } from "@/lib/wrapped/highlights";
@@ -182,11 +183,14 @@ function creditDetails(
 	row: RankedEntity,
 	tracks: Track[],
 	titleMode: TitleMode,
+	artistCredit: (label: string) => string,
 ) {
 	const favorite =
 		row.favoriteId && tracks.find(({ id }) => id === row.favoriteId);
-	const title = favorite && wrappedTrackLabel(favorite, titleMode);
-	const credit = row.credit && wrappedArtistCredit(row.credit, titleMode);
+	const title = favorite
+		? wrappedTrackLabel(favorite, titleMode)
+		: row.favorite && wrappedTitleLabel(row.favorite, titleMode);
+	const credit = row.credit && artistCredit(row.credit);
 	return `${credit ? `${credit} · ` : ""}${whole.format(row.tracks)} ${row.tracks === 1 ? "song" : "songs"}${title ? ` · Top track ${title}` : ""}`;
 }
 
@@ -203,15 +207,20 @@ function Highlights({
 }): { title: string; subtitle: string; cover?: string } | undefined {
 	if (section === "songs" && recap.songs[0]) {
 		const song = recap.songs[0];
+		const artistCredit = wrappedCreditFormatter(recap.artists, titleMode);
 		return {
 			title: wrappedTrackLabel(song, titleMode),
-			subtitle: `${song.credit ? `${wrappedArtistCredit(song.credit, titleMode)} · ` : ""}${whole.format(song.count)} plays of your top song`,
+			subtitle: `${song.credit ? `${artistCredit(song.credit)} · ` : ""}${whole.format(song.count)} plays of your top song`,
 			cover: song.cover,
 		};
 	}
 	if (section === "albums" && recap.albums[0])
 		return {
-			title: recap.albums[0].label,
+			title: wrappedTitleLabel(
+				recap.albums[0].label,
+				titleMode,
+				recap.albums[0].alternateName,
+			),
 			subtitle: wrappedListeningLabel(recap.albums[0]),
 			cover: recap.albums[0].cover,
 		};
@@ -332,6 +341,10 @@ function ReportSection({
 	titleMode: TitleMode;
 }) {
 	const { total } = recap;
+	const artistCredit = useMemo(
+		() => wrappedCreditFormatter(recap.artists, titleMode),
+		[recap.artists, titleMode],
+	);
 	if (section === "overview")
 		return (
 			<Facts
@@ -355,7 +368,7 @@ function ReportSection({
 			<Ranking
 				detail={(row) => (
 					<>
-						{row.credit && `${wrappedArtistCredit(row.credit, titleMode)} · `}
+						{row.credit && `${artistCredit(row.credit)} · `}
 						{percent(row.count, total)} of plays
 						<span className="block">{trackDates(row, timezone)}</span>
 					</>
@@ -372,7 +385,9 @@ function ReportSection({
 					collaboration.
 				</Note>
 				<Ranking
-					detail={(row) => creditDetails(row, recap.songs, titleMode)}
+					detail={(row) =>
+						creditDetails(row, recap.songs, titleMode, artistCredit)
+					}
 					rows={recap.artists}
 					statistic={wrappedListeningLabel}
 					title={(artist) => wrappedArtistLabel(artist, titleMode)}
@@ -387,9 +402,14 @@ function ReportSection({
 					MusicBrainz groups known editions of the same album.
 				</Note>
 				<Ranking
-					detail={(row) => creditDetails(row, recap.songs, titleMode)}
+					detail={(row) =>
+						creditDetails(row, recap.songs, titleMode, artistCredit)
+					}
 					rows={recap.albums}
 					statistic={wrappedListeningLabel}
+					title={(album) =>
+						wrappedTitleLabel(album.label, titleMode, album.alternateName)
+					}
 				/>
 			</>
 		);
@@ -423,9 +443,8 @@ function ReportSection({
 										{formatPeriod(month)}
 									</span>
 									{wrappedTrackLabel(track, titleMode)}
-									{track.credit &&
-										` · ${wrappedArtistCredit(track.credit, titleMode)}`}{" "}
-									({whole.format(count)} plays)
+									{track.credit && ` · ${artistCredit(track.credit)}`} (
+									{whole.format(count)} plays)
 								</li>
 							))}
 						</ul>
@@ -520,8 +539,7 @@ function ReportSection({
 						<Ranking
 							detail={(row) => (
 								<>
-									{row.credit &&
-										`${wrappedArtistCredit(row.credit, titleMode)} · `}
+									{row.credit && `${artistCredit(row.credit)} · `}
 									{whole.format(row.listeners)} ListenBrainz{" "}
 									{row.listeners === 1 ? "listener" : "listeners"}
 								</>
@@ -530,7 +548,12 @@ function ReportSection({
 								...track,
 								listeners,
 							}))}
-							title={(track) => wrappedTrackLabel(track, titleMode)}
+							title={(track) =>
+								wrappedTrackLabel(
+									recap.songs.find(({ id }) => id === track.id) ?? track,
+									titleMode,
+								)
+							}
 						/>
 					</div>
 				)}

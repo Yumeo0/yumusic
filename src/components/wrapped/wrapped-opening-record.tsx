@@ -191,6 +191,7 @@ export function WrappedOpeningRecord({
 								<WrappedCover
 									className="wrapped-opening-cover"
 									key={cover}
+									loading="eager"
 									selected
 									src={cover}
 								/>
@@ -261,6 +262,7 @@ export function WrappedOpeningRecord({
 					<WrappedCover
 						className="wrapped-opening-cover"
 						key={cover}
+						loading="eager"
 						selected
 						src={cover}
 					/>

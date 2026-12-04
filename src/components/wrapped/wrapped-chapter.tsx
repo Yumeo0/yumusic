@@ -2,6 +2,11 @@ import { Disc3, UserRound } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils/utils";
 import { showsRecord, wrappedTrackCover } from "@/lib/wrapped/artwork";
+import {
+	type WrappedArtworkColors,
+	wrappedArtworkTheme,
+	wrappedCoverColor,
+} from "@/lib/wrapped/colors";
 import { wrappedListeningLabel } from "@/lib/wrapped/display";
 import { type WrappedSnapshot, wrappedYear } from "@/lib/wrapped/saved";
 import type { WrappedChapter } from "@/lib/wrapped/story";
@@ -35,7 +40,13 @@ function RecordArtwork({ cover }: { cover?: string }) {
 	);
 }
 
-function AlbumStack({ chapter }: { chapter: WrappedChapter }) {
+function AlbumStack({
+	artworkColors,
+	chapter,
+}: {
+	artworkColors: WrappedArtworkColors;
+	chapter: WrappedChapter;
+}) {
 	const favoriteCover = wrappedTrackCover(chapter.track);
 	const sleeves = [
 		{ id: chapter.id, label: chapter.headline, cover: chapter.art },
@@ -46,6 +57,13 @@ function AlbumStack({ chapter }: { chapter: WrappedChapter }) {
 			<div className="wrapped-albums-fan">
 				{[...sleeves].reverse().map(({ id, label, cover }, index) => (
 					<div
+						{...wrappedArtworkTheme(
+							wrappedCoverColor(
+								artworkColors,
+								cover,
+								id === chapter.id ? favoriteCover : undefined,
+							),
+						)}
 						className="wrapped-album-sleeve"
 						data-rank={sleeves.length - index}
 						key={id}
@@ -193,11 +211,13 @@ export function ChapterBackdrop({ chapter }: { chapter: WrappedChapter }) {
 
 export function ChapterStage({
 	active,
+	artworkColors,
 	chapter,
 	range,
 	...genrePlayback
 }: {
 	active: boolean;
+	artworkColors: WrappedArtworkColors;
 	chapter: WrappedChapter;
 	range: WrappedSnapshot["range"];
 } & WrappedGenrePlayback) {
@@ -230,7 +250,9 @@ export function ChapterStage({
 					data-long-title={chapter.headline.length > 36 || undefined}
 					key={chapter.id}
 				>
-					<p className="text-sm font-semibold opacity-80">{chapter.label}</p>
+					{chapter.id !== "overview" && (
+						<p className="text-sm font-semibold opacity-80">{chapter.label}</p>
+					)}
 					{artistRanking && (
 						<RankingArtwork cover={chapter.art} featured photo />
 					)}
@@ -263,7 +285,7 @@ export function ChapterStage({
 				{chapter.rarity && <WrappedRarityScene scene={chapter.rarity.scene} />}
 				{showsRecord(chapter) && <RecordArtwork cover={chapter.art} />}
 				{chapter.id === "albums" && chapter.ranking && (
-					<AlbumStack chapter={chapter} />
+					<AlbumStack artworkColors={artworkColors} chapter={chapter} />
 				)}
 				{!!chapter.ranking?.length && (
 					<ol

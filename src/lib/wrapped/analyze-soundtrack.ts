@@ -15,7 +15,7 @@ import type { WrappedListen, WrappedProgress } from "./history";
 import { type Track, wrappedTrackIds } from "./recap";
 import type { WrappedSnapshot } from "./saved";
 import { matchWrappedSongs, resolveWrappedCue } from "./soundtrack";
-import { nextGenreCue, wrappedChapters, wrappedSoundtrack } from "./story";
+import { nextGenreCue, wrappedChapters, wrappedStorySoundtrack } from "./story";
 
 type AnalyzedSong = {
 	song: Song;
@@ -39,9 +39,13 @@ export async function analyzeWrappedSoundtrack(
 		snapshot.sections,
 		snapshot.range,
 	);
-	const cues = [
-		...new Set(wrappedSoundtrack(chapters).filter((cue) => cue !== undefined)),
-	];
+	const soundtrack = wrappedStorySoundtrack(chapters, snapshot.recap);
+	const cues = [...new Set(soundtrack.cues.filter((cue) => cue !== undefined))];
+	const bonusCues = new Set(
+		Object.values(soundtrack.reveals).flatMap((reveal) =>
+			reveal.slice(0, -1).map(({ cue }) => cue),
+		),
+	);
 	// Each genre stop offers an optional preview alongside the chapter soundtrack.
 	for (const stop of chapters.flatMap(
 		(chapter) => chapter.genreRoute?.stops ?? [],
@@ -213,7 +217,7 @@ export async function analyzeWrappedSoundtrack(
 				return result;
 			},
 		);
-		if (!resolved?.highlight && failedSong)
+		if (!resolved?.highlight && failedSong && !bonusCues.has(cue))
 			throw new Error(`Could not finish analyzing ${failedSong}. Try again.`);
 		if (!resolved) continue;
 		const { song, publicSong, trackId, highlight } = resolved;

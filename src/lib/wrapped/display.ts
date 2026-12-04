@@ -5,6 +5,7 @@ import {
 	type TitleMode,
 	translatedArtistName,
 } from "../utils/title";
+import { wrappedTrackCover } from "./artwork";
 import type { SavedWrappedCue } from "./highlights";
 import type { RankedEntity, Track, WrappedRecap } from "./recap";
 
@@ -30,6 +31,25 @@ export function wrappedTrackTitle({
 type Names = { name: string; alternate?: string };
 const nameKey = (name: string) => name.normalize("NFKC").trim().toLowerCase();
 
+// MusicBrainz artist 130d679a-9a92-4373-8348-0800b6b93a30 and the
+// official YouTube channel UCJwGWV914kBlV4dKRn7AEFA. Older listens can
+// credit her by name alone, without a MusicBrainz ID or channel link.
+const hatsuneMiku = {
+	name: "初音ミク",
+	alternate: "Hatsune Miku",
+	cover:
+		"https://yt3.googleusercontent.com/orC7eecctNr-i6oC7piMxlwWGPrdB8UWLVuSo1ccFTe0pVjbFGR6j-NT8bNF4UR1hMVD63Yf=s384-c-k-c0x00ffffff-no-rj",
+};
+
+export function knownWrappedArtistProfile(label: string) {
+	const key = nameKey(formatArtistName(label));
+	if (
+		key === nameKey(hatsuneMiku.name) ||
+		key === nameKey(hatsuneMiku.alternate)
+	)
+		return hatsuneMiku;
+}
+
 function otherName(name: string, candidate: string) {
 	const split = splitDualTitle(candidate);
 	if (split) {
@@ -41,6 +61,14 @@ function otherName(name: string, candidate: string) {
 	if (splitDualTitle(`${candidate} // ${name}`, true)) return candidate;
 }
 
+function distinctLatinName(name: string, candidate: string) {
+	return /\p{Script=Latin}/u.test(candidate) &&
+		/^[\p{Script=Latin}\p{M}\p{N}\p{P}\p{S}\s]+$/u.test(candidate) &&
+		nameKey(name) !== nameKey(candidate)
+		? candidate
+		: undefined;
+}
+
 export function wrappedTrackNames(track: Track): Names {
 	const name = wrappedTrackTitle(track);
 	const dual = splitDualTitle(name);
@@ -49,6 +77,16 @@ export function wrappedTrackNames(track: Track): Names {
 		if (!raw) continue;
 		const cleaned = displayTitle(raw, "both", true, track.credit);
 		const alternate = otherName(name, cleaned);
+		if (alternate) return { name, alternate };
+	}
+	if (track.alternateTitle) {
+		const candidate = displayTitle(
+			track.alternateTitle,
+			"translation",
+			true,
+			track.credit,
+		);
+		const alternate = distinctLatinName(name, candidate);
 		if (alternate) return { name, alternate };
 	}
 	return { name };
@@ -65,12 +103,25 @@ export function wrappedArtistNames({
 	if (alternateName) {
 		const candidate = formatArtistName(alternateName);
 		const other = translatedArtistName(alternateName);
-		return {
-			name,
-			alternate: otherName(name, candidate) ?? otherName(name, other),
-		};
+		const alternate =
+			otherName(name, candidate) ??
+			otherName(name, other) ??
+			distinctLatinName(name, other);
+		if (alternate) return { name, alternate };
 	}
-	return { name };
+	const known = knownWrappedArtistProfile(label);
+	return known ? { name: known.name, alternate: known.alternate } : { name };
+}
+
+export function wrappedTitleNames(title: string, alternate?: string): Names {
+	const dual = splitDualTitle(title);
+	if (dual) return { name: dual.original, alternate: dual.translation };
+	return {
+		name: title,
+		alternate:
+			alternate &&
+			(otherName(title, alternate) ?? distinctLatinName(title, alternate)),
+	};
 }
 
 export function wrappedNamesForMode(names: Names, mode: TitleMode): Names {
@@ -91,6 +142,14 @@ function wrappedDisplayLabel(names: Names, mode: TitleMode) {
 	return alternate ? `${name} / ${alternate}` : name;
 }
 
+export function wrappedTitleLabel(
+	title: string,
+	mode: TitleMode,
+	alternate?: string,
+) {
+	return wrappedDisplayLabel(wrappedTitleNames(title, alternate), mode);
+}
+
 export function wrappedTrackLabel(track: Track, mode: TitleMode) {
 	return wrappedDisplayLabel(wrappedTrackNames(track), mode);
 }
@@ -102,9 +161,44 @@ export function wrappedArtistLabel(
 	return wrappedDisplayLabel(wrappedArtistNames(artist), mode);
 }
 
-export function wrappedArtistCredit(label: string, mode: TitleMode) {
-	const names = wrappedArtistNames({ label });
-	return names.alternate ? wrappedDisplayLabel(names, mode) : label;
+export function wrappedCreditFormatter(
+	artists: RankedEntity[],
+	mode: TitleMode,
+) {
+	const aliases = new Map<string, Names>();
+	for (const artist of artists) {
+		const names = wrappedArtistNames(artist);
+		if (!names.alternate) continue;
+		for (const name of [names.name, names.alternate]) {
+			const key = nameKey(name);
+			const existing = aliases.get(key);
+			if (!existing) aliases.set(key, names);
+			else if (
+				existing.name !== names.name ||
+				existing.alternate !== names.alternate
+			)
+				aliases.set(key, { name });
+		}
+	}
+	function namesFor(label: string) {
+		const parsed = wrappedArtistNames({ label });
+		return parsed.alternate
+			? parsed
+			: (aliases.get(nameKey(parsed.name)) ?? parsed);
+	}
+	return (label: string) => {
+		const parts = label.split(/(,\s+|，\s*|\s+(?:&|＆|×|feat\.?)\s+)/iu);
+		const names = namesFor(label);
+		if (parts.length === 1 || aliases.has(nameKey(label)))
+			return names.alternate ? wrappedDisplayLabel(names, mode) : label;
+		return parts
+			.map((part, index) => {
+				if (index % 2 !== 0) return part;
+				const names = namesFor(part);
+				return names.alternate ? wrappedDisplayLabel(names, mode) : part;
+			})
+			.join("");
+	};
 }
 
 export function wrappedRecapWithSoundtrackNames(
@@ -114,17 +208,26 @@ export function wrappedRecapWithSoundtrackNames(
 	const matched = new Map<string, SavedWrappedCue["song"]>();
 	for (const { trackId, song } of soundtrack)
 		if (trackId && !matched.has(trackId)) matched.set(trackId, song);
-	const addTitle = (track: Track) => {
-		const title = matched.get(track.id)?.title;
-		return title && !track.alternateTitle
-			? { ...track, alternateTitle: title }
-			: track;
+	const addMetadata = (track: Track) => {
+		const song = matched.get(track.id);
+		if (!song) return track;
+		const cover =
+			track.cover ||
+			song.thumbnail ||
+			wrappedTrackCover({ ...track, videoId: song.id });
+		return {
+			...track,
+			cover,
+			alternateTitle: track.alternateTitle ?? song.title,
+		};
 	};
 	const byId = new Map(recap.songs.map((track) => [track.id, track]));
 	return {
 		...recap,
-		songs: recap.songs.map(addTitle),
+		songs: recap.songs.map(addMetadata),
 		artists: recap.artists.map((artist) => {
+			const known = knownWrappedArtistProfile(artist.label);
+			if (known && !artist.cover) artist = { ...artist, cover: known.cover };
 			if (!artist.favoriteId || wrappedArtistNames(artist).alternate)
 				return artist;
 			const name = nameKey(formatArtistName(artist.label));
@@ -144,11 +247,11 @@ export function wrappedRecapWithSoundtrackNames(
 		}),
 		replay: recap.replay && {
 			...recap.replay,
-			track: addTitle(recap.replay.track),
+			track: addMetadata(recap.replay.track),
 		},
 		monthlyFavorites: recap.monthlyFavorites.map((row) => ({
 			...row,
-			track: addTitle(row.track),
+			track: addMetadata(row.track),
 		})),
 	};
 }

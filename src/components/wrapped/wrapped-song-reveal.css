@@ -1,0 +1,279 @@
+.wrapped-chapter-screen[data-chapter="songs"],
+.wrapped-story-header[data-palette="songs"] {
+	--song-color: var(--story-cover-color, #a18ace);
+	--song-ink: color-mix(in oklab, var(--song-color) 45%, #15131f);
+	--song-light: color-mix(in oklab, var(--song-color) 38%, #fff8f1);
+	--story-night: var(--song-ink);
+}
+
+.wrapped-song-reveal {
+	--song-top: calc(var(--story-controls-height, 0px) + 0.6rem);
+	--song-bottom: calc(var(--safe-area-bottom) + 3.65rem);
+	position: absolute;
+	inset: 0;
+	color: #fff8f5;
+	text-align: center;
+	user-select: none;
+}
+
+.wrapped-chapter-screen[data-chapter="songs"]
+	> .wrapped-chapter-backdrop::before {
+	background:
+		radial-gradient(ellipse at 34% 28%, #ffebff0d, #100e1a70 82%),
+		linear-gradient(161deg, #0d0b160a 16%, #0c0a15c4 100%);
+}
+
+.wrapped-song-intro,
+.wrapped-song-cover-grid,
+.wrapped-song-focus {
+	position: absolute;
+	inset-block: var(--song-top) var(--song-bottom);
+	inset-inline: max(0.35rem, var(--safe-area-left))
+		max(0.35rem, var(--safe-area-right));
+	pointer-events: none;
+}
+
+.wrapped-song-intro {
+	display: grid;
+	place-items: center;
+	visibility: hidden;
+	padding-inline: clamp(0.7rem, 3.5vw, 2rem);
+	opacity: 0;
+}
+
+.wrapped-song-intro .wrapped-story-headline {
+	--chapter-headline-size: clamp(1.9rem, min(8.5vw, 10svh), 4.4rem);
+	max-inline-size: 19ch;
+	line-height: 1.04;
+}
+
+.wrapped-song-reveal[data-intro] .wrapped-song-intro {
+	visibility: visible;
+	opacity: 1;
+}
+
+.wrapped-song-cover-grid {
+	display: grid;
+	grid-template-columns: repeat(var(--song-columns), minmax(0, 1fr));
+	grid-template-rows: repeat(var(--song-rows), minmax(0, 1fr));
+}
+
+.wrapped-song-reveal[data-intro] .wrapped-song-cover-grid {
+	opacity: 0;
+}
+
+.wrapped-song-cover-cell {
+	display: grid;
+	place-items: center;
+	overflow: clip;
+}
+
+.wrapped-song-cover-tile,
+.wrapped-song-focus-cover {
+	display: grid;
+	aspect-ratio: 1;
+	place-items: center;
+	overflow: hidden;
+	background: #d7c6ec2b;
+}
+
+.wrapped-song-cover-tile {
+	width: var(--song-tile-size);
+	border-radius: 0.22rem;
+	opacity: 0.5;
+	transform: scale(0.35);
+}
+
+.wrapped-song-cover-tile img,
+.wrapped-song-focus-cover img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+.wrapped-song-reveal[data-detail] .wrapped-song-cover-grid,
+.wrapped-song-reveal[data-detail] .wrapped-song-cover-tile[data-target] {
+	visibility: hidden;
+}
+
+.wrapped-song-focus {
+	--song-focus-width: min(91vw, 57rem);
+	--song-focus-gap: clamp(0.7rem, 3vmin, 1.65rem);
+	display: grid;
+	width: var(--song-focus-width);
+	margin-inline: auto;
+	grid-template-rows: minmax(0, 1fr) auto;
+	justify-items: center;
+	gap: var(--song-focus-gap);
+	padding-block: clamp(0.4rem, 2svh, 1rem);
+	opacity: 0;
+}
+
+.wrapped-song-focus[data-visible] {
+	opacity: 1;
+}
+
+.wrapped-song-focus-cover {
+	block-size: min(100%, var(--song-focus-width), 42svh, 26rem);
+	max-inline-size: 100%;
+	align-self: center;
+	border-radius: clamp(0.4rem, 2vmin, 0.95rem);
+	background: linear-gradient(158deg, var(--song-color), var(--song-ink));
+	box-shadow: 0 0.85rem 2.4rem #08070d80;
+}
+
+.wrapped-song-focus-icon {
+	width: 60%;
+	height: auto;
+	color: var(--song-light);
+}
+
+.wrapped-song-focus-info {
+	display: grid;
+	min-width: 0;
+	width: 100%;
+	justify-items: center;
+	gap: clamp(0.26rem, 1.1vmin, 0.6rem);
+}
+
+.wrapped-song-focus-rank,
+.wrapped-song-focus-plays {
+	color: var(--song-light);
+	font-size: clamp(0.78rem, 2.75vmin, 1.05rem);
+}
+
+.wrapped-song-focus-rank {
+	font-weight: 750;
+}
+
+.wrapped-song-focus-info .wrapped-story-headline {
+	--chapter-headline-size: clamp(1.75rem, 8.3vmin, 4.65rem);
+	display: -webkit-box;
+	overflow: hidden;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+}
+
+.wrapped-song-focus-alternate,
+.wrapped-song-focus-credit {
+	display: -webkit-box;
+	overflow: hidden;
+	font-size: clamp(0.82rem, 3vmin, 1.16rem);
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 1;
+}
+
+.wrapped-song-advance {
+	position: absolute;
+	inset: var(--song-top) 0 0;
+	display: grid;
+	justify-items: center;
+	align-items: end;
+	padding-block-end: calc(var(--safe-area-bottom) + 0.7rem);
+	cursor: pointer;
+	touch-action: manipulation;
+}
+
+.wrapped-song-advance[aria-disabled="true"] {
+	cursor: default;
+	opacity: 0;
+	pointer-events: none;
+}
+
+.wrapped-song-advance-label {
+	display: inline-flex;
+	min-height: 2.5rem;
+	align-items: center;
+	gap: 0.5rem;
+	padding-inline: 0.9rem;
+	border-radius: 2rem;
+	background: #130f26a6;
+	font-size: 0.83rem;
+	font-weight: 600;
+}
+
+.wrapped-song-advance:focus-visible {
+	outline: none;
+}
+
+.wrapped-song-advance:focus-visible .wrapped-song-advance-label {
+	outline: 2px solid currentColor;
+	outline-offset: 3px;
+}
+
+.wrapped-song-advance:active .wrapped-song-advance-label {
+	scale: 0.96;
+}
+
+.wrapped-song-advance-label svg {
+	width: 1rem;
+	height: 1rem;
+}
+
+@media (min-width: 48rem), (orientation: landscape) and (max-height: 34rem) {
+	.wrapped-song-focus {
+		grid-template: minmax(0, 1fr) / repeat(2, minmax(0, 1fr));
+		align-items: center;
+		text-align: start;
+	}
+
+	.wrapped-song-focus-cover {
+		block-size: min(
+			100%,
+			calc((var(--song-focus-width) - var(--song-focus-gap)) / 2),
+			58svh,
+			26rem
+		);
+	}
+
+	.wrapped-song-focus-info {
+		justify-items: start;
+	}
+
+	.wrapped-song-focus-info .wrapped-story-headline {
+		--chapter-headline-size: clamp(1.45rem, 7.2vmin, 4.65rem);
+	}
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.wrapped-chapter-screen[data-chapter="songs"],
+	.wrapped-chapter-screen[data-chapter="songs"] > .wrapped-chapter-backdrop {
+		transition: background-color 680ms ease;
+	}
+
+	.wrapped-song-cover-grid,
+	.wrapped-song-focus {
+		transition: opacity 210ms ease-out;
+	}
+
+	.wrapped-song-intro {
+		transition:
+			opacity 210ms ease-out,
+			visibility 0s 210ms;
+	}
+
+	.wrapped-song-reveal[data-detail] .wrapped-song-cover-grid {
+		visibility: visible;
+		opacity: 0;
+	}
+
+	.wrapped-song-focus[data-visible] .wrapped-song-focus-info {
+		animation: wrapped-song-copy-in 395ms 130ms cubic-bezier(0.18, 0.7, 0.2, 1)
+			both;
+	}
+
+	.wrapped-song-reveal[data-exit] .wrapped-song-focus {
+		opacity: 0;
+		translate: 0 -0.5rem;
+		transition:
+			opacity var(--song-exit-duration) ease-in,
+			translate var(--song-exit-duration) ease-in;
+	}
+
+	@keyframes wrapped-song-copy-in {
+		from {
+			opacity: 0;
+			translate: 0 0.55rem;
+		}
+	}
+}

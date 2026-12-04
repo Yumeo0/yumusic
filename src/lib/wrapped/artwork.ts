@@ -39,6 +39,18 @@ export function wrappedAlbumCover({
 		return `https://coverartarchive.org/${kind === "group" ? "release-group" : "release"}/${entity}/front-250.jpg`;
 }
 
+export function wrappedAlbumSleeveCovers(
+	album: RankedEntity,
+	favorite?: Track,
+) {
+	const cover = wrappedAlbumCover(album);
+	const fallback = wrappedTrackCover(favorite);
+	return [
+		cover ?? fallback,
+		cover && cover !== fallback ? fallback : undefined,
+	] as const;
+}
+
 export function wrappedChapterCovers({
 	id,
 	art,

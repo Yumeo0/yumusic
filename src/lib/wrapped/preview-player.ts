@@ -9,6 +9,8 @@ import { WRAPPED_FADE_SECONDS, type WrappedCue } from "./story";
 
 const HANDOFF_WAIT_MS = 1_500;
 const CROSSFADE_TIMEOUT_MS = 3_500;
+const OPENING_LOAD_TIMEOUT_MS = 15_000;
+const OPENING_FADE_MS = 650;
 
 type Status =
 	| "loading"
@@ -40,17 +42,21 @@ export type WrappedAudioSelection = {
 	position: number;
 	playing: boolean;
 	background: boolean;
+	crossfadeSeconds?: number;
+	keepPrevious?: boolean;
 	seek?: number;
 };
 type Fade = {
 	from: Slot;
 	to: Slot;
+	fromGain: number;
 	frame: number;
 	progress: number;
 	native: boolean;
 	finish: (status: Status) => void;
 	timeout?: ReturnType<typeof setTimeout>;
 };
+type OpeningFade = { slot: Slot; gain: number; frame?: number };
 
 export class WrappedPreviewPlayer {
 	private readonly slots: Slot[];
@@ -62,7 +68,10 @@ export class WrappedPreviewPlayer {
 	};
 	private active?: Slot;
 	private fade?: Fade;
+	private openingFade?: OpeningFade;
+	private openingFadeComplete = false;
 	private handoff?: { job: Job; timer: ReturnType<typeof setTimeout> };
+	private foreground = true;
 	private volume: number;
 
 	constructor(
@@ -71,6 +80,7 @@ export class WrappedPreviewPlayer {
 		private readonly report: (state: WrappedAudioState) => void,
 		private readonly prepared?: PreparedWrappedSoundtrack,
 		private readonly clips: SavedWrappedCue[] = [],
+		private readonly openingCueKey?: string,
 	) {
 		this.volume = volume;
 		this.slots = media.map((element) => ({
@@ -102,7 +112,23 @@ export class WrappedPreviewPlayer {
 	setVolume(volume: number) {
 		this.volume = volume;
 		if (this.fade && !this.fade.native) this.setFadeLevels(this.fade);
-		else for (const { media } of this.slots) media.volume = volume;
+		else {
+			for (const slot of this.slots) {
+				const gain =
+					slot === this.openingFade?.slot
+						? this.openingFade.gain
+						: slot === this.fade?.from
+							? this.fade.fromGain
+							: 1;
+				slot.media.volume = volume * gain;
+			}
+		}
+	}
+
+	setForeground(foreground: boolean) {
+		if (this.foreground === foreground) return;
+		this.foreground = foreground;
+		this.sync();
 	}
 
 	play() {
@@ -128,13 +154,24 @@ export class WrappedPreviewPlayer {
 			: undefined;
 	}
 
+	private get shouldPlay() {
+		return this.foreground && this.selection.playing;
+	}
+
 	private emit() {
 		const cue = this.selection.cue;
-		const job = this.find(cue)?.job;
+		const audible = this.active?.job;
+		const job =
+			this.selection.keepPrevious &&
+			this.shouldPlay &&
+			!this.fade &&
+			audible?.status === "playing"
+				? audible
+				: this.find(cue)?.job;
 		this.report({
 			status: job?.status ?? (cue ? "loading" : null),
 			song: job?.song,
-			cueKey: cue?.key,
+			cueKey: job?.cue.key ?? cue?.key,
 			trackId: job?.trackId,
 		});
 	}
@@ -144,10 +181,12 @@ export class WrappedPreviewPlayer {
 		if (!job || (job.status !== "playing" && !job.starting)) return;
 		job.starting = undefined;
 		slot.media.pause();
+		this.cancelOpeningFade(slot);
 		if (job.status === "playing") job.status = "ready";
 	}
 
 	private release(slot: Slot) {
+		this.cancelOpeningFade(slot);
 		const job = slot.job;
 		slot.job = undefined;
 		job?.controller.abort();
@@ -170,13 +209,14 @@ export class WrappedPreviewPlayer {
 	}
 
 	private sync(keepOutgoingWhileLoading = true) {
-		const { cue, next, playing } = this.selection;
+		const { cue, next } = this.selection;
+		const playing = this.shouldPlay;
+		const keepPrevious = playing && this.selection.keepPrevious;
 		let wanted = this.find(cue);
 		if (this.fade && (this.fade.to !== wanted || !playing)) {
 			const keepPlaying =
 				playing &&
-				cue &&
-				this.prepared?.get(cue.key) &&
+				(keepPrevious || (cue && this.prepared?.get(cue.key))) &&
 				this.fade.from.job?.status === "playing";
 			this.cancelFade(keepPlaying ? this.fade.from : wanted, !!keepPlaying);
 		}
@@ -184,6 +224,14 @@ export class WrappedPreviewPlayer {
 
 		const outgoing = this.active;
 		if (outgoing && outgoing !== wanted) {
+			const outgoingStatus = outgoing.job?.status;
+			const keepOutgoing =
+				keepPrevious &&
+				(outgoingStatus === "playing" || outgoingStatus === "ended");
+			if (!cue && keepOutgoing) {
+				if (outgoingStatus === "ended") this.start(outgoing);
+				return this.emit();
+			}
 			const prepared = cue && this.prepared?.get(cue.key);
 			// A queued cue's preferred ID can differ from the recording that actually loads.
 			const track =
@@ -208,15 +256,20 @@ export class WrappedPreviewPlayer {
 				outgoing.job.cue = cue;
 				wanted = outgoing;
 			} else {
-				if (cue && playing && outgoing.job?.status === "playing") {
+				if (cue && playing && (outgoingStatus === "playing" || keepOutgoing)) {
 					if (!wanted) {
 						const other = this.slots.find((slot) => slot !== outgoing);
 						if (other) this.release(other);
 						wanted = this.prepare(cue);
 					}
-					if (wanted?.job?.status === "ready") {
+					if (wanted?.job?.status === "ready" && outgoingStatus === "playing") {
 						this.clearHandoff();
 						this.crossfade(outgoing, wanted);
+						return this.emit();
+					}
+					if (keepOutgoing && wanted?.job?.status !== "ready") {
+						this.clearHandoff();
+						if (outgoingStatus === "ended") this.start(outgoing);
 						return this.emit();
 					}
 					if (keepOutgoingWhileLoading && wanted?.job?.status === "loading") {
@@ -255,10 +308,25 @@ export class WrappedPreviewPlayer {
 		};
 		slot.job = job;
 		const { signal } = job.controller;
+		const opening =
+			this.selection.position === 0 && cue.key === this.openingCueKey;
+		// If startup fails, let the story open even if the source or decoder hangs.
+		const timeout = opening
+			? setTimeout(() => {
+					job.status = "unavailable";
+					job.controller.abort();
+					slot.deck.reset();
+					this.sync();
+				}, OPENING_LOAD_TIMEOUT_MS)
+			: undefined;
+		signal.addEventListener("abort", () => clearTimeout(timeout), {
+			once: true,
+		});
 		slot.media.addEventListener(
 			"ended",
 			() => {
 				if (!slot.media.ended) return;
+				this.cancelOpeningFade(slot);
 				job.starting = undefined;
 				job.status = "ended";
 				if (this.fade?.to === slot && !this.fade.native) {
@@ -280,7 +348,8 @@ export class WrappedPreviewPlayer {
 				if (signal.aborted) return;
 				job.status = "unavailable";
 				this.sync();
-			});
+			})
+			.finally(() => clearTimeout(timeout));
 		return slot;
 	}
 
@@ -288,6 +357,7 @@ export class WrappedPreviewPlayer {
 		const { signal } = job.controller;
 		const onPlaybackError = () => {
 			if (signal.aborted) return;
+			this.cancelOpeningFade(slot);
 			job.status = "unavailable";
 			this.sync();
 		};
@@ -362,7 +432,14 @@ export class WrappedPreviewPlayer {
 		const attempt = {};
 		job.starting = attempt;
 		const current = () => slot.job === job && job.starting === attempt;
-		slot.media.volume = this.volume;
+		const fade =
+			!this.openingFadeComplete &&
+			this.selection.position === 0 &&
+			job.cue.key === this.openingCueKey
+				? { slot, gain: 0 }
+				: undefined;
+		this.openingFade = fade;
+		slot.media.volume = fade ? 0 : this.volume;
 		const start = async () => {
 			if (rewind) {
 				const startAt = job.startAt ?? 0;
@@ -372,7 +449,7 @@ export class WrappedPreviewPlayer {
 			}
 			if (job.rewinding) {
 				await job.rewinding;
-				if (!current() || !this.selection.playing || this.active !== slot)
+				if (!current() || !this.shouldPlay || this.active !== slot)
 					return false;
 				job.rewinding = undefined;
 			}
@@ -380,13 +457,17 @@ export class WrappedPreviewPlayer {
 		};
 		void start()
 			.then((started) => {
-				if (!current() || !this.selection.playing || this.active !== slot)
-					return;
+				if (!current() || !this.shouldPlay || this.active !== slot) return;
 				job.status = started ? "playing" : "blocked";
+				if (fade) {
+					if (started) this.fadeInOpening(fade);
+					else this.cancelOpeningFade(slot);
+				}
 				this.emit();
 			})
 			.catch(() => {
 				if (!current()) return;
+				this.cancelOpeningFade(slot);
 				job.status = "unavailable";
 				this.emit();
 			})
@@ -396,16 +477,42 @@ export class WrappedPreviewPlayer {
 				if (
 					slot.job === job &&
 					this.active === slot &&
-					this.selection.playing &&
+					this.shouldPlay &&
 					job.status === "ready"
 				)
 					this.start(slot);
 			});
 	}
 
+	private fadeInOpening(fade: OpeningFade) {
+		let begin: number | undefined;
+		const animate = (now: number) => {
+			if (this.openingFade !== fade) return;
+			begin ??= now;
+			const progress = Math.min(1, (now - begin) / OPENING_FADE_MS);
+			fade.gain = progress * progress * (3 - 2 * progress);
+			fade.slot.media.volume = this.volume * fade.gain;
+			if (progress < 1) fade.frame = requestAnimationFrame(animate);
+			else {
+				this.openingFade = undefined;
+				this.openingFadeComplete = true;
+			}
+		};
+		fade.frame = requestAnimationFrame(animate);
+	}
+
+	private cancelOpeningFade(slot: Slot) {
+		const fade = this.openingFade;
+		if (!fade || fade.slot !== slot) return 1;
+		if (fade.frame !== undefined) cancelAnimationFrame(fade.frame);
+		this.openingFade = undefined;
+		return fade.gain;
+	}
+
 	private crossfade(from: Slot, to: Slot) {
 		const incoming = to.job;
 		if (!incoming) return;
+		const seconds = this.selection.crossfadeSeconds ?? WRAPPED_FADE_SECONDS;
 		const media = from.media;
 		const next = to.media;
 		const finish = (status: Status) => {
@@ -423,6 +530,7 @@ export class WrappedPreviewPlayer {
 		const fade: Fade = {
 			from,
 			to,
+			fromGain: this.cancelOpeningFade(from),
 			frame: 0,
 			progress: 0,
 			native:
@@ -437,7 +545,7 @@ export class WrappedPreviewPlayer {
 		) {
 			incoming.status = "playing";
 			fade.timeout = setTimeout(() => finish("ready"), CROSSFADE_TIMEOUT_MS);
-			media.crossfadeTo(next, WRAPPED_FADE_SECONDS, (completed) =>
+			media.crossfadeTo(next, seconds, (completed) =>
 				finish(completed ? "playing" : "ready"),
 			);
 			return;
@@ -459,10 +567,7 @@ export class WrappedPreviewPlayer {
 					begin ??= now;
 					fade.progress = Math.min(
 						1,
-						Math.max(
-							fade.progress,
-							(now - begin) / (WRAPPED_FADE_SECONDS * 1000),
-						),
+						Math.max(fade.progress, (now - begin) / (seconds * 1000)),
 					);
 					this.setFadeLevels(fade);
 					if (fade.progress === 1) finish("playing");
@@ -473,9 +578,9 @@ export class WrappedPreviewPlayer {
 			.catch(() => finish("unavailable"));
 	}
 
-	private setFadeLevels({ from, to, progress }: Fade) {
+	private setFadeLevels({ from, to, fromGain, progress }: Fade) {
 		const angle = (progress * Math.PI) / 2;
-		from.media.volume = this.volume * Math.cos(angle);
+		from.media.volume = this.volume * fromGain * Math.cos(angle);
 		to.media.volume = this.volume * Math.sin(angle);
 	}
 
