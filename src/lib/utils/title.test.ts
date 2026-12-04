@@ -973,6 +973,32 @@ describe("VTuber cover title shapes", () => {
 		expect(parts.coverArtists).toEqual(["神楽めあ", "湊あくあ"]);
 	});
 
+	test("a cover artist and their channel label render as a single linked credit", () => {
+		const title = "❥ バッドエンドメーカー／香椎モイミ【Covered by 月乃】";
+		const channel = "月乃 / Tsukino Channel";
+		const id = "UCkyKFiCLAsZL-TLk7psDggQ";
+		const parts = formatTitleParts(title, "both", true, channel, true);
+		expect(parts.coverArtists).toEqual(["月乃"]);
+		expect(
+			mergeArtistNames(
+				[{ name: "月乃" }, { name: channel, id }],
+				parts.coverArtists,
+			),
+		).toEqual([{ name: "月乃", id }]);
+		expect(
+			mergeArtistNames(
+				[
+					{ name: channel, id },
+					{ name: "月乃", id: "another-channel" },
+				],
+				parts.coverArtists,
+			),
+		).toEqual([
+			{ name: "月乃", id },
+			{ name: "月乃", id: "another-channel" },
+		]);
+	});
+
 	test("flavor tag brackets and trailing 歌ってみた marker", () => {
 		expect(main("【可愛く】きゅうくらりん／湊あくあ【歌ってみた】")).toBe(
 			"きゅうくらりん",

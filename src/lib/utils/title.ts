@@ -184,7 +184,8 @@ function channelDecoratedPair(a: string, b: string): string | null {
 
 /**
  * Merges a song's artists with the cover performers parsed from the title.
- * Names are normalized first ("Shion Ch. 紫咲シオン" → "紫咲シオン"). Entries
+ * Names are normalized first ("Shion Ch. 紫咲シオン" → "紫咲シオン"). Duplicate
+ * credits with compatible channel IDs collapse before the positional merge. Entries
  * at the same position are the same credit when they match case-insensitively
  * or only differ in script ("Minato Aqua" / "湊あくあ") — the original-script
  * name then wins and keeps the channel link when there is one. Remaining
@@ -195,12 +196,24 @@ export function mergeArtistNames(
 	artists: Array<{ name: string; id?: string }>,
 	covers: string[],
 ): Array<{ name: string; id?: string }> {
+	const primary: typeof artists = [];
+	for (const { name, id } of artists) {
+		const cleanName = formatArtistName(name);
+		const key = artistKey(cleanName);
+		const existing = primary.find(
+			(credit) =>
+				artistKey(credit.name) === key &&
+				(!credit.id || !id || credit.id === id),
+		);
+		if (existing) existing.id ??= id;
+		else primary.push({ name: cleanName, id });
+	}
 	const names = covers.map(formatArtistName);
 	const consumed = names.map(() => false);
 	const merged: Array<{ name: string; id?: string }> = [];
-	for (let i = 0; i < artists.length; i++) {
-		const artist = artists[i];
-		const artistName = formatArtistName(artist.name);
+	for (let i = 0; i < primary.length; i++) {
+		const artist = primary[i];
+		const artistName = artist.name;
 		const coverName = names[i];
 		if (coverName && artistKey(artistName) === artistKey(coverName)) {
 			consumed[i] = true;
