@@ -212,7 +212,7 @@ function CatalogBrowser({ owner }: { owner: string }) {
 
 	return (
 		<Tabs
-			className="min-w-0 gap-0"
+			className="w-full min-w-0 gap-0"
 			onValueChange={switchSection}
 			value={section}
 		>
