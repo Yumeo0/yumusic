@@ -478,6 +478,7 @@ export async function getCatalogArtist(
 }
 
 const submitted = new LruCache<string, number>(256);
+const recordingHintRetryMs = 4_000;
 let contributionsPausedUntil = 0;
 type ContributionStatus =
 	| "accepted"
@@ -488,7 +489,11 @@ type ContributionStatus =
 	| "artist_pending";
 export type CatalogBrowseTarget = { videoId: string } | { channelId: string };
 type Contribution =
-	| { videoId: string; highlight?: WrappedHighlight & { analyzer: string } }
+	| {
+			videoId: string;
+			highlight?: WrappedHighlight & { analyzer: string };
+			recordingHint?: string;
+	  }
 	| { channelId: string };
 
 async function contribute(
@@ -510,7 +515,7 @@ async function contribute(
 	const token = syncSessionToken(owner ?? session.user.id, session);
 	const key =
 		"videoId" in body
-			? `${session.user.id}:video:${body.videoId}:${body.highlight?.analyzer ?? "metadata"}`
+			? `${session.user.id}:video:${body.videoId}:${body.recordingHint ? "recording" : (body.highlight?.analyzer ?? "metadata")}`
 			: `${session.user.id}:artist:${body.channelId}`;
 	if ((submitted.get(key) ?? 0) > Date.now()) return;
 	submitted.set(key, Date.now() + missMs);
@@ -547,6 +552,11 @@ async function contribute(
 		if ("videoId" in body) {
 			const cached = tracks.get(body.videoId);
 			if (cached) cached.expires = 0;
+			if (
+				body.recordingHint &&
+				(data.status === "pending" || data.status === "recording_pending")
+			)
+				submitted.set(key, Date.now() + recordingHintRetryMs);
 		} else artists.delete(body.channelId);
 		if (data.status === "unavailable") submitted.set(key, Date.now() + hitMs);
 		return data.status;
@@ -571,6 +581,27 @@ export async function contributeCatalogVideo(
 		await contribute({ videoId, highlight }, signal, owner).catch(
 			() => undefined,
 		);
+}
+
+export async function contributeCatalogRecording(
+	videoId: string,
+	recordingId: string,
+) {
+	const recordingHint = mbid(recordingId);
+	if (!isVideoId(videoId) || !recordingHint) return;
+	const account = getYouTubeSyncAccount();
+	const track = cachedCatalogTrack(videoId);
+	if (track?.recording || track?.editedAt || account.status !== "ready") return;
+	const publish = () =>
+		contribute({ videoId, recordingHint }).catch(() => undefined);
+	let status = await publish();
+	// A playback lookup or a temporary provider failure can delay verification.
+	for (const delay of [recordingHintRetryMs, 2 * recordingHintRetryMs]) {
+		if (status !== "pending" && status !== "recording_pending") break;
+		await new Promise((resolve) => setTimeout(resolve, delay));
+		if (getYouTubeSyncAccount() !== account) return;
+		status = await publish();
+	}
 }
 
 export async function contributeCatalogArtist(

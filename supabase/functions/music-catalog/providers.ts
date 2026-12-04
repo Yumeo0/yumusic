@@ -335,6 +335,7 @@ export async function findPublicRecording(
 	get: MusicBrainzGet,
 	videoId: string,
 	song: SourceSong,
+	recordingHint?: string,
 ): Promise<RecordingResolution> {
 	const linked = await get<{ relations?: Relationship[] }>(
 		"url",
@@ -369,8 +370,22 @@ export async function findPublicRecording(
 	);
 	if (!Array.isArray(result?.recordings))
 		throw new Error("MusicBrainz returned an invalid recording search");
+	const candidates = result.recordings.filter(({ id }) => mbid(id));
+	// The client search can surface a recording the catalog query missed. Load
+	// it from MusicBrainz and check it alongside the catalog's own candidates.
+	if (
+		recordingHint &&
+		!candidates.some(({ id }) => mbid(id) === recordingHint)
+	) {
+		const hinted = await get<MusicBrainzRecording>(
+			`recording/${recordingHint}`,
+			{ inc: "artist-credits+aliases" },
+			true,
+		);
+		if (hinted && mbid(hinted.id) === recordingHint) candidates.push(hinted);
+	}
 	const matches = matchingRecordings(
-		result.recordings.filter(({ id }) => mbid(id)),
+		candidates,
 		song.searchTitle,
 		song.sourceTitle,
 		song.durationMs,

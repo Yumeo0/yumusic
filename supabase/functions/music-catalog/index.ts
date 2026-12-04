@@ -4,6 +4,7 @@ import {
 	CATALOG_METADATA_VERSION,
 	shouldCheckCatalogMatch,
 } from "../../../src/lib/music/catalog-policy.ts";
+import { mbid } from "../../../src/lib/music/musicbrainz.ts";
 import { readSongTitleMetadata } from "../../../src/lib/music/song-title-metadata.ts";
 import type { Database } from "../../../src/lib/sync/database.types.ts";
 import { isCatalogAdmin } from "../_shared/catalog-admin.ts";
@@ -81,6 +82,7 @@ async function submitVideo(
 	key: string,
 	timing?: Timing,
 	catalogAdmin = false,
+	recordingHint?: string,
 ) {
 	const result = await admin
 		.from("music_catalog_songs")
@@ -102,7 +104,8 @@ async function submitVideo(
 		!existing?.edited_at &&
 		(!existing?.recording_checked_at ||
 			(!existing.recording_mbid &&
-				shouldCheckCatalogMatch(existing.recording_checked_at)));
+				(!!recordingHint ||
+					shouldCheckCatalogMatch(existing.recording_checked_at))));
 	if (timing) {
 		const published = await admin
 			.from("music_catalog_highlights")
@@ -140,7 +143,12 @@ async function submitVideo(
 	let resolution: Awaited<ReturnType<typeof findPublicRecording>> | undefined;
 	if (needsRecording) {
 		try {
-			resolution = await findPublicRecording(musicBrainz, id, song);
+			resolution = await findPublicRecording(
+				musicBrainz,
+				id,
+				song,
+				recordingHint,
+			);
 		} catch {
 			// Store the YouTube metadata even when the MusicBrainz check will retry.
 		}
@@ -260,21 +268,34 @@ async function submitArtist(id: string, userId: string, key: string) {
 
 function parseRequest(input: unknown) {
 	if (!input || typeof input !== "object") return;
-	const { videoId, channelId, highlight } = input as Record<string, unknown>;
+	const { videoId, channelId, highlight, recordingHint } = input as Record<
+		string,
+		unknown
+	>;
 	if (
 		typeof videoId === "string" &&
 		videoIdPattern.test(videoId) &&
 		channelId === undefined
 	) {
 		const timing = readTiming(highlight);
-		if (highlight === undefined || timing)
-			return { kind: "video" as const, id: videoId, timing };
+		const hint = mbid(recordingHint);
+		if (
+			(highlight === undefined || timing) &&
+			(recordingHint === undefined || hint)
+		)
+			return {
+				kind: "video" as const,
+				id: videoId,
+				timing,
+				recordingHint: hint,
+			};
 	}
 	if (
 		typeof channelId === "string" &&
 		channelIdPattern.test(channelId) &&
 		videoId === undefined &&
-		highlight === undefined
+		highlight === undefined &&
+		recordingHint === undefined
 	)
 		return { kind: "artist" as const, id: channelId };
 }
@@ -320,6 +341,7 @@ Deno.serve(async (request: Request) => {
 					apiKey,
 					input.timing,
 					!!input.timing && (await isCatalogAdmin(user)),
+					input.recordingHint,
 				)
 			: await submitArtist(input.id, user.id, apiKey);
 	} catch (error) {

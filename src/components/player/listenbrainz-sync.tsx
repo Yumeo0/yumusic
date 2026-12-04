@@ -25,11 +25,12 @@ export function ListenBrainzSync() {
 
 	useEffect(() => {
 		if (!enabled || !currentSong) return;
+		const videoId = playingVideoId ?? currentSong.id;
 		const originalTitle = currentTrackMeta?.originalTitle ?? currentSong.title;
 		const saved = currentSong.titleMetadata;
 		const title = currentSong.catalogEditedAt
 			? { main: currentSong.title, feats: [], trackName: currentSong.title }
-			: saved && currentSong.id === (playingVideoId ?? currentSong.id)
+			: saved && currentSong.id === videoId
 				? {
 						main: saved.titles.original,
 						feats: saved.featuredArtists,
@@ -44,8 +45,7 @@ export function ListenBrainzSync() {
 			? currentSong.artist
 			: (currentTrackMeta?.originalArtist ?? currentSong.artist);
 		const artistName =
-			currentSong.catalogEditedAt ||
-			(saved && currentSong.id === (playingVideoId ?? currentSong.id))
+			currentSong.catalogEditedAt || (saved && currentSong.id === videoId)
 				? formatArtistName(currentSong.artists?.[0]?.name ?? currentSong.artist)
 				: (creditedVideoArtist({ ...currentSong, title: originalTitle })
 						?.name ?? formatArtistName(artist));
@@ -61,7 +61,7 @@ export function ListenBrainzSync() {
 				artistName,
 				recordingDuration,
 				title.feats,
-				playingVideoId ?? undefined,
+				videoId,
 			)
 				// The MBID improves matching and cover art. A lookup failure still counts as a listen.
 				.catch(() => null)
@@ -71,7 +71,7 @@ export function ListenBrainzSync() {
 						trackName: title.trackName,
 						artistName,
 						album: currentTrackMeta?.album?.name,
-						videoId: playingVideoId ?? currentSong.id,
+						videoId,
 						durationSeconds: recordingDuration,
 						mbids,
 						listenedAt: event === "scrobbled" ? startedAt : undefined,

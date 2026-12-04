@@ -278,6 +278,35 @@ test("metadata matching rejects different versions and records ambiguity for rev
 	});
 });
 
+test("a scrobble candidate missing from search can be independently verified", async () => {
+	const resolve = (hinted: unknown, search: unknown[] = []) =>
+		findPublicRecording(
+			provider((path) => {
+				if (path === "recording") return { recordings: search };
+				if (path === `recording/${recordingId}`) return hinted;
+			}),
+			videoId,
+			song,
+			recordingId,
+		);
+	expect(await resolve(recording)).toEqual({
+		status: "matched",
+		source: "metadata",
+		recording,
+	});
+	expect(await resolve({ ...recording, disambiguation: "live" })).toEqual({
+		status: "no_match",
+	});
+	expect(await resolve({ ...recording, id: anotherId })).toEqual({
+		status: "no_match",
+	});
+	expect(await resolve(recording, [{ ...recording, id: anotherId }])).toEqual({
+		status: "ambiguous",
+		source: "metadata",
+		candidates: [anotherId, recordingId],
+	});
+});
+
 test("artist matching accepts a verified channel handle relationship without name guessing", async () => {
 	const result = await findPublicArtist(
 		provider((_, params) =>

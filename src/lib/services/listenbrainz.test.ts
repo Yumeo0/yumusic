@@ -53,6 +53,53 @@ afterEach(() => {
 });
 
 describe("findRecording artist resolution", () => {
+	test("an uncached or cached scrobble match reaches the catalog for verification", async () => {
+		const videoId = "lQJQvEsVfZ0";
+		const recording = "6e4d1d8c-9ec0-477e-bfa5-edcfdbe5303b";
+		const title = "1% Battery Girl";
+		const artist = "Sān-Z";
+		const lookup = spyOn(catalog, "getCatalogTrack").mockResolvedValue({
+			videoId,
+			title,
+			artistCredit: artist,
+			credits: [],
+			recordingCheckedAt: new Date().toISOString(),
+		});
+		const contribute = spyOn(
+			catalog,
+			"contributeCatalogRecording",
+		).mockResolvedValue(undefined);
+		stubMusicBrainz((url) =>
+			url.pathname.endsWith("/artist")
+				? { artists: [{ name: artist }] }
+				: {
+						recordings: [
+							{
+								id: recording,
+								title,
+								length: 208546,
+								"artist-credit": [{ name: artist }],
+							},
+						],
+					},
+		);
+		try {
+			expect(
+				await findRecording(title, artist, 209, ["ChiliChill"], videoId),
+			).toMatchObject({ recording });
+			expect(contribute).toHaveBeenLastCalledWith(videoId, recording);
+			const firstRequestCount = requests.length;
+			expect(
+				await findRecording(title, artist, 209, ["ChiliChill"], videoId),
+			).toMatchObject({ recording });
+			expect(requests).toHaveLength(firstRequestCount);
+			expect(contribute).toHaveBeenCalledTimes(2);
+		} finally {
+			lookup.mockRestore();
+			contribute.mockRestore();
+		}
+	});
+
 	test("scrobbling prefers the catalog IDs for the exact playing video", async () => {
 		const recording = "1415eedb-4249-44f4-8651-7f38cb46577f";
 		const artist = "c902f8a9-d4a7-4e31-b764-34b8edc108e4";

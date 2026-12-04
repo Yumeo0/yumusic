@@ -9,6 +9,7 @@
 
 import packageJson from "../../../package.json";
 import {
+	contributeCatalogRecording,
 	contributeCatalogVideo,
 	getCatalogTrack,
 	shouldCheckCatalogMatch,
@@ -314,10 +315,14 @@ export async function findRecording(
 		`${artistName}::${trackName}::${[...featuringArtists].sort().join(",")}`.toLowerCase();
 	const memory = memoryCache.get(key);
 	const stored = readCache<RecordingMbids>(MBID_CACHE_KEY)[key];
-	if (isVideoId(videoId)) {
-		const linked = await getCatalogTrack(videoId).catch(() => null);
+	const catalogVideoId = isVideoId(videoId) ? videoId : undefined;
+	const linked = catalogVideoId
+		? await getCatalogTrack(catalogVideoId).catch(() => null)
+		: null;
+	if (catalogVideoId) {
 		if (linked?.recording) {
-			if (!linked.recordingCheckedAt) void contributeCatalogVideo(videoId);
+			if (!linked.recordingCheckedAt)
+				void contributeCatalogVideo(catalogVideoId);
 			const local = memory ?? stored;
 			const sameRecording =
 				local?.recording === linked.recording ? local : undefined;
@@ -339,17 +344,39 @@ export async function findRecording(
 			};
 		}
 		if (linked?.editedAt) return null;
-		if (!shouldCheckCatalogMatch(linked?.recordingCheckedAt))
-			return memory ?? stored ?? null;
-		void contributeCatalogVideo(videoId);
-	}
-	if (memory !== undefined) return memory;
-	if (failedLookups.has(key)) return null;
-	if (stored) {
-		memoryCache.set(key, stored);
-		return stored;
 	}
 
+	let local = memory;
+	if (local === undefined) {
+		if (failedLookups.has(key)) local = null;
+		else if (stored) {
+			memoryCache.set(key, stored);
+			local = stored;
+		} else {
+			local = await lookupLocalRecording(
+				key,
+				trackName,
+				artistName,
+				durationSec,
+				featuringArtists,
+			);
+		}
+	}
+	if (catalogVideoId) {
+		if (local) void contributeCatalogRecording(catalogVideoId, local.recording);
+		else if (shouldCheckCatalogMatch(linked?.recordingCheckedAt))
+			void contributeCatalogVideo(catalogVideoId);
+	}
+	return local;
+}
+
+async function lookupLocalRecording(
+	key: string,
+	trackName: string,
+	artistName: string,
+	durationSec: number,
+	featuringArtists: string[],
+): Promise<RecordingMbids | null> {
 	const featsLower = featuringArtists.map((f) => f.toLowerCase());
 
 	try {
