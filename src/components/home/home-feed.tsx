@@ -167,6 +167,7 @@ function FeedCard({ item, onClick }: { item: FeedItem; onClick: () => void }) {
 						<SongTitle
 							artist={item.song.artist}
 							keepTitle={item.song.upload}
+							song={item.song}
 							title={item.song.title}
 						/>
 					) : (
@@ -289,6 +290,7 @@ function FeedRow({
 						<SongTitle
 							artist={item.song.artist}
 							keepTitle={item.song.upload}
+							song={item.song}
 							title={item.song.title}
 						/>
 					) : (

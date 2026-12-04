@@ -66,7 +66,6 @@ export async function generateWrapped({
 	const soundtrack = await analyzeWrappedSoundtrack(
 		{ range, sections, recap: timedRecap, insights },
 		username,
-		reportListens,
 		owner,
 		progress,
 		signal,

@@ -716,6 +716,7 @@ const PlaylistTrackRow = memo(function PlaylistTrackRow({
 									<SongTitle
 										artist={displaySong.artist}
 										keepTitle={displaySong.upload}
+										song={displaySong}
 										title={displaySong.title}
 									/>
 								</h3>

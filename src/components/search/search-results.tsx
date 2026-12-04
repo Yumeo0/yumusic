@@ -651,6 +651,7 @@ function TopResultCard({
 								<SongTitle
 									artist={entry.song.artist}
 									keepTitle={entry.song.upload}
+									song={entry.song}
 									title={entry.song.title}
 								/>
 							) : (
@@ -788,6 +789,7 @@ function PlayableRow({
 							<SongTitle
 								artist={song.artist}
 								keepTitle={song.upload}
+								song={song}
 								title={song.title}
 							/>
 						</h3>

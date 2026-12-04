@@ -1,5 +1,14 @@
+import {
+	CATALOG_METADATA_VERSION,
+	contributeCatalogVideo,
+	lookupCatalogTracks,
+} from "@/lib/music/catalog";
 import type { Song } from "@/lib/music/song";
-import type { SongEnrichment } from "@/lib/music/song-enrichment";
+import {
+	applySongEnrichment,
+	catalogSongEnrichment,
+	type SongEnrichment,
+} from "@/lib/music/song-enrichment";
 import { titleNeedsDescription } from "@/lib/utils/description";
 import { LruCache } from "@/lib/utils/lru-cache";
 import {
@@ -27,8 +36,16 @@ const inFlight = new Map<string, Promise<string | null>>();
 async function fetchDescription(videoId: string): Promise<string | null> {
 	try {
 		const client = await getYoutubeClient();
-		const info = await client.getBasicInfo(videoId);
-		return info.basic_info.short_description?.trim() || null;
+		const { basic_info: info } = await client.getBasicInfo(videoId);
+		const description = info.short_description?.trim();
+		if (
+			description &&
+			info.id === videoId &&
+			info.is_unlisted === false &&
+			!info.is_private
+		)
+			void contributeCatalogVideo(videoId).catch(() => undefined);
+		return description || null;
 	} catch (error) {
 		console.warn("[descriptions] could not fetch description:", videoId, error);
 		return null;
@@ -76,6 +93,7 @@ export function needsUploadCheck(song: Song): boolean {
 
 const CONCURRENCY = 2;
 const REQUEST_GAP_MS = 250;
+const CATALOG_LOOKUP_MS = 1_500;
 
 type DeliverEnrichment = (videoId: string, enrichment: SongEnrichment) => void;
 
@@ -128,40 +146,81 @@ function createEnrichmentQueue(
 
 /** Each provider keeps its own request budget across progressive page loads. */
 export function createSongRowEnrichment(deliver: DeliverEnrichment) {
+	const controller = new AbortController();
+	const requested = new Map<string, SongEnrichment | undefined>();
+	const publish: DeliverEnrichment = (videoId, enrichment) => {
+		requested.set(videoId, { ...requested.get(videoId), ...enrichment });
+		deliver(videoId, enrichment);
+	};
 	const descriptions = createEnrichmentQueue(async (videoId) => {
 		const description = await fetchSongDescription(videoId);
 		return description ? { description } : null;
-	}, deliver);
+	}, publish);
 	const uploads = createEnrichmentQueue(async (videoId) => {
 		const meta = await getTrackQueueMeta(videoId);
-		return meta && !meta.album ? { upload: true } : null;
-	}, deliver);
+		return meta ? { upload: !meta.album } : null;
+	}, publish);
+
+	async function enrichBatch(batch: Song[], playingId?: string) {
+		const signal = AbortSignal.any([
+			controller.signal,
+			AbortSignal.timeout(CATALOG_LOOKUP_MS),
+		]);
+		const tracks = await lookupCatalogTracks(
+			{ videoIds: batch.map(({ id }) => id) },
+			signal,
+		).catch(() => []);
+		if (controller.signal.aborted) return;
+		const byId = new Map(tracks.map((track) => [track.videoId, track]));
+		for (const original of batch) {
+			if (controller.signal.aborted) return;
+			const catalog = catalogSongEnrichment(byId.get(original.id));
+			const song = catalog ? applySongEnrichment(original, catalog) : original;
+			if (catalog) publish(song.id, catalog);
+			// Playback supplies the current track's description on a catalog miss.
+			if (
+				song.id !== playingId &&
+				song.catalogMetadataVersion !== CATALOG_METADATA_VERSION
+			) {
+				if (
+					song.description &&
+					(splitNumberedTrackTitle(song.title) ||
+						soundtrackTrackTitle(song.title))
+				) {
+					if (!resolved.has(song.id))
+						rememberSongDescription(song.id, song.description);
+					descriptions.add(song.id);
+				} else if (
+					!song.description &&
+					(titleNeedsDescription(song) || resolved.has(song.id))
+				) {
+					descriptions.add(song.id);
+				}
+			}
+			if (needsUploadCheck(song)) uploads.add(song.id);
+		}
+	}
 
 	return {
 		add(songs: Song[], playingId?: string) {
+			if (controller.signal.aborted) return;
+			const batch: Song[] = [];
+			const replay = new Map<string, SongEnrichment>();
 			for (const song of songs) {
 				if (!isVideoId(song.id)) continue;
-				// Playback supplies its own description for the current song.
-				if (song.id !== playingId) {
-					if (
-						song.description &&
-						(splitNumberedTrackTitle(song.title) ||
-							soundtrackTrackTitle(song.title))
-					) {
-						if (!resolved.has(song.id))
-							rememberSongDescription(song.id, song.description);
-						descriptions.add(song.id);
-					} else if (
-						!song.description &&
-						(titleNeedsDescription(song) || resolved.has(song.id))
-					) {
-						descriptions.add(song.id);
-					}
+				const previous = requested.get(song.id);
+				if (previous) replay.set(song.id, previous);
+				if (!requested.has(song.id)) {
+					requested.set(song.id, undefined);
+					batch.push(song);
 				}
-				if (needsUploadCheck(song)) uploads.add(song.id);
 			}
+			for (const [id, enrichment] of replay) deliver(id, enrichment);
+			if (batch.length) void enrichBatch(batch, playingId);
 		},
 		cancel() {
+			controller.abort();
+			requested.clear();
 			descriptions.cancel();
 			uploads.cancel();
 		},

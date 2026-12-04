@@ -1,0 +1,36 @@
+name: Deploy Supabase
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.forgejo/workflows/supabase.yml'
+      - 'supabase/**'
+      - 'src/lib/music/catalog-policy.ts'
+      - 'src/lib/music/musicbrainz.ts'
+      - 'src/lib/music/recording-match.ts'
+      - 'src/lib/utils/description.ts'
+      - 'src/lib/utils/title.ts'
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      SUPABASE_PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF || 'cousozghjxwjwnnnlnjd' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: Apply migrations and deploy Edge Functions
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${SUPABASE_ACCESS_TOKEN:?Set the SUPABASE_ACCESS_TOKEN repository secret}"
+          if [[ -z "$SUPABASE_DB_PASSWORD" ]]; then unset SUPABASE_DB_PASSWORD; fi
+          bunx --bun supabase@3.5.0 db push --remote="$SUPABASE_PROJECT_REF" --skip-vault --yes
+          bunx --bun supabase@3.5.0 functions deploy --remote="$SUPABASE_PROJECT_REF" --use-api --yes

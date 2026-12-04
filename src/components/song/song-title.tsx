@@ -1,3 +1,6 @@
+import { Badge } from "@/components/ui/badge";
+import type { Song } from "@/lib/music/song";
+import { useCatalogEdit } from "@/lib/music/use-catalog-edit";
 import {
 	detectTitleTags,
 	joinArtists,
@@ -29,13 +32,25 @@ export function SongTitle({
 	title,
 	artist,
 	keepTitle,
+	song,
 }: {
 	title: string;
 	artist?: string;
 	/** Preserve ambiguous artist-title pairs on uploader videos. */
 	keepTitle?: boolean;
+	song?: Song;
 }) {
 	const formatTitle = useFormatTitle();
+	const edit = useCatalogEdit(song?.id);
+	if (edit || song?.catalogEditedAt)
+		return (
+			<>
+				{edit?.title ?? title}{" "}
+				<Badge data-motion-fixed variant="outline">
+					Edited
+				</Badge>
+			</>
+		);
 	const { main, credits } = formatTitle(title, artist, keepTitle);
 	const remix = joinArtists(remixAuthors(credits));
 	const generic = detectTitleTags(title).filter(

@@ -23,7 +23,7 @@ export async function getSongVersion(
 export interface TrackMeta {
 	album?: { name: string; id?: string };
 	artists: { name: string; id?: string }[];
-	/** Uploader's original title, from the public oEmbed endpoint. */
+	/** Locale-independent title from the shared catalog or public oEmbed. */
 	originalTitle?: string;
 	/** Primary artist credit, in the session's fetch language. */
 	originalArtist?: string;
@@ -54,15 +54,15 @@ export function getTrackQueueMeta(videoId: string): Promise<QueueMeta | null> {
 	return request;
 }
 
-/**
- * Album and artist metadata for a track, taken from the selected entry of the
- * "Up next" queue (fetched in the app's current language). The original title
- * comes from oEmbed, which is locale-independent. Queue-derived playback
- * decisions share the same queue result and can proceed while oEmbed loads.
- */
-export async function getTrackMeta(videoId: string): Promise<TrackMeta | null> {
+/** Queue album and artists with a locale-independent title for scrobbling. */
+export async function getTrackMeta(
+	videoId: string,
+	catalogTitle?: Promise<string | undefined>,
+): Promise<TrackMeta | null> {
 	const meta = await getTrackQueueMeta(videoId);
 	if (!meta) return null;
+	const title = await catalogTitle;
+	if (title) return { ...meta, originalTitle: title };
 	const oembed = await getOembedMetadata(videoId, youtubeFetch);
 	return { ...meta, originalTitle: oembed?.title ?? undefined };
 }

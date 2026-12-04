@@ -1,60 +1,413 @@
 import { supabase } from "../sync/client";
+import {
+	getYouTubeSyncAccount,
+	syncSessionToken,
+} from "../sync/youtube-account";
 import { LruCache } from "../utils/lru-cache";
+import type { WrappedHighlight } from "../wrapped/highlights";
 import { isVideoId } from "../youtube/youtube.utils";
 import { mbid } from "./musicbrainz";
 
-type CatalogTrack = {
-	recording?: string;
-	artist?: { name: string; youtubeId?: string; musicbrainzId?: string };
+export {
+	CATALOG_METADATA_VERSION,
+	shouldCheckCatalogMatch,
+} from "./catalog-policy";
+
+export type CatalogCredit = {
+	name: string;
+	youtubeId?: string;
+	musicbrainzId?: string;
 };
 
-const tracks = new LruCache<
-	string,
-	{ track: CatalogTrack | null; expires: number }
->(256);
-const pending = new Map<string, Promise<CatalogTrack | null>>();
-const CACHE_MS = 5 * 60_000;
+export type CatalogTrack = {
+	videoId: string;
+	title: string;
+	artistCredit: string;
+	metadataVersion?: number;
+	upload?: boolean;
+	recording?: string;
+	recordingCheckedAt?: string;
+	editedAt?: string;
+	artist?: CatalogCredit;
+	credits: CatalogCredit[];
+	highlight?: WrappedHighlight;
+};
 
-/** Reuse the identifiers for this video. A recording may have several distinct videos. */
+type CatalogArtist = {
+	channelId: string;
+	name?: string;
+	musicbrainzId?: string;
+	checkedAt?: string;
+};
+
+type ArtistRow = { name: string; musicbrainz_id: string | null };
+type ChannelRow = {
+	youtube_id: string;
+	name: string;
+	checked_at: string | null;
+	music_catalog_artists: ArtistRow | null;
+};
+type TrackRow = {
+	youtube_id: string;
+	title: string;
+	artist_credit: string;
+	metadata_version: number | null;
+	upload: boolean | null;
+	recording_mbid: string | null;
+	recording_checked_at: string | null;
+	edited_at: string | null;
+	music_catalog_artists: (ArtistRow & { youtube_id: string | null }) | null;
+	music_catalog_song_credits: Array<{
+		position: number;
+		credited_name: string;
+		channel_id: string | null;
+		music_catalog_artists: ArtistRow | null;
+	}>;
+	music_catalog_highlights?: Array<{
+		duration_ms: number;
+		start_ms: number;
+		end_ms: number;
+		label: WrappedHighlight["label"];
+	}>;
+};
+
+const trackColumns =
+	"youtube_id,title,artist_credit,metadata_version,upload,recording_mbid,recording_checked_at,edited_at,music_catalog_artists(name,youtube_id,musicbrainz_id),music_catalog_song_credits(position,credited_name,channel_id,music_catalog_artists(name,musicbrainz_id))";
+const highlightColumns =
+	"music_catalog_highlights(duration_ms,start_ms,end_ms,label)";
+const channelColumns =
+	"youtube_id,name,checked_at,music_catalog_artists(name,musicbrainz_id)";
+const channelIdPattern = /^UC[A-Za-z0-9_-]{22}$/;
+const batchSize = 60;
+const hitMs = 5 * 60_000;
+const missMs = 30_000;
+
+function isChannelId(value: string | null | undefined): value is string {
+	return !!value && channelIdPattern.test(value);
+}
+
+function batches(values: string[]) {
+	const unique = [...new Set(values)];
+	const result: string[][] = [];
+	for (let index = 0; index < unique.length; index += batchSize)
+		result.push(unique.slice(index, index + batchSize));
+	return result;
+}
+
+function readTrack(row: TrackRow): CatalogTrack {
+	const primary = row.music_catalog_artists;
+	const legacyArtist = primary && {
+		name: primary.name,
+		youtubeId: isChannelId(primary.youtube_id) ? primary.youtube_id : undefined,
+		musicbrainzId: mbid(primary.musicbrainz_id),
+	};
+	const credits = [...row.music_catalog_song_credits]
+		.sort((a, b) => a.position - b.position)
+		.map(({ credited_name, channel_id, music_catalog_artists: artist }) => ({
+			name: credited_name,
+			youtubeId: isChannelId(channel_id) ? channel_id : undefined,
+			musicbrainzId: mbid(artist?.musicbrainz_id),
+		}));
+	const highlight = row.music_catalog_highlights?.[0];
+	return {
+		videoId: row.youtube_id,
+		title: row.title,
+		artistCredit: row.artist_credit,
+		metadataVersion: row.metadata_version ?? undefined,
+		upload: row.upload ?? undefined,
+		recording: mbid(row.recording_mbid),
+		recordingCheckedAt: row.recording_checked_at ?? undefined,
+		editedAt: row.edited_at ?? undefined,
+		artist: credits[0] ?? legacyArtist ?? undefined,
+		credits: credits.length ? credits : legacyArtist ? [legacyArtist] : [],
+		highlight: highlight && {
+			startMs: highlight.start_ms,
+			endMs: highlight.end_ms,
+			durationMs: highlight.duration_ms,
+			label: highlight.label,
+		},
+	};
+}
+
+type Cached<T> = { value: T | null; expires: number };
+const tracks = new LruCache<string, Cached<CatalogTrack>>(512);
+const artists = new LruCache<string, Cached<CatalogArtist>>(256);
+const pendingTracks = new Map<string, Promise<CatalogTrack | null>>();
+const pendingArtists = new Map<string, Promise<CatalogArtist | null>>();
+const editListeners = new Map<string, Set<() => void>>();
+
+export function catalogEdit(videoId: string): CatalogTrack | undefined {
+	const track = tracks.get(videoId)?.value;
+	return track?.editedAt ? track : undefined;
+}
+
+export function watchCatalogEdit(videoId: string, listener: () => void) {
+	const listeners = editListeners.get(videoId) ?? new Set();
+	listeners.add(listener);
+	editListeners.set(videoId, listeners);
+	return () => {
+		listeners.delete(listener);
+		if (!listeners.size) editListeners.delete(videoId);
+	};
+}
+
+function rememberTrack(videoId: string, track: CatalogTrack | null) {
+	const prior = catalogEdit(videoId);
+	if (prior?.editedAt && track?.editedAt && prior.editedAt > track.editedAt)
+		return;
+	const edit = track?.editedAt ? track : undefined;
+	if (prior?.editedAt && prior.editedAt === edit?.editedAt) {
+		remember(tracks, videoId, prior);
+		return;
+	}
+	remember(tracks, videoId, track);
+	if (prior || edit)
+		for (const listener of editListeners.get(videoId) ?? []) listener();
+}
+
+export async function refreshCatalogTrack(videoId: string) {
+	if (!isVideoId(videoId)) return;
+	await queryTracks("youtube_id", [videoId], AbortSignal.timeout(3_000)).catch(
+		() => undefined,
+	);
+}
+
+function remember<T>(
+	cache: LruCache<string, Cached<T>>,
+	key: string,
+	value: T | null,
+) {
+	cache.set(key, { value, expires: Date.now() + (value ? hitMs : missMs) });
+}
+
+async function queryTracks(
+	column: "youtube_id" | "recording_mbid",
+	ids: string[],
+	signal: AbortSignal,
+	analyzer?: string,
+) {
+	let query = supabase
+		.from("music_catalog_songs")
+		.select(analyzer ? `${trackColumns},${highlightColumns}` : trackColumns)
+		.in(column, ids);
+	if (analyzer) query = query.eq("music_catalog_highlights.analyzer", analyzer);
+	const { data, error } = await query
+		.abortSignal(signal)
+		.overrideTypes<TrackRow[], { merge: false }>();
+	if (error) throw error;
+	const found = (data ?? [])
+		.filter(({ youtube_id }) => isVideoId(youtube_id))
+		.map(readTrack);
+	const foundIds = new Set(found.map(({ videoId }) => videoId));
+	for (const track of found)
+		rememberTrack(track.videoId, { ...track, highlight: undefined });
+	if (column === "youtube_id") {
+		for (const id of ids) if (!foundIds.has(id)) rememberTrack(id, null);
+	}
+	return found;
+}
+
+export async function lookupCatalogTracks(
+	{
+		videoIds = [],
+		recordingIds = [],
+		analyzer,
+	}: {
+		videoIds?: string[];
+		recordingIds?: string[];
+		analyzer?: string;
+	},
+	signal?: AbortSignal,
+): Promise<CatalogTrack[]> {
+	const timeout = AbortSignal.timeout(analyzer ? 6_000 : 1_500);
+	const budget = signal ? AbortSignal.any([signal, timeout]) : timeout;
+	const found = new Map<string, CatalogTrack>();
+	const uncached = videoIds.filter(isVideoId).filter((id) => {
+		if (analyzer) return true;
+		const cached = tracks.get(id);
+		if (!cached || cached.expires <= Date.now()) return true;
+		if (cached.value) found.set(id, cached.value);
+		return false;
+	});
+	const results = await Promise.allSettled([
+		...batches(uncached).map((ids) =>
+			queryTracks("youtube_id", ids, budget, analyzer),
+		),
+		...batches(recordingIds.flatMap((id) => mbid(id) ?? [])).map((ids) =>
+			queryTracks("recording_mbid", ids, budget, analyzer),
+		),
+	]);
+	signal?.throwIfAborted();
+	for (const result of results) {
+		if (result.status === "fulfilled") {
+			for (const track of result.value) found.set(track.videoId, track);
+		}
+	}
+	return [...found.values()];
+}
+
+/** A recording may have several distinct videos. Resolve the exact video here. */
 export async function getCatalogTrack(
 	videoId: string,
 ): Promise<CatalogTrack | null> {
 	if (!isVideoId(videoId)) return null;
 	const cached = tracks.get(videoId);
-	if (cached && cached.expires > Date.now()) return cached.track;
-	const inFlight = pending.get(videoId);
+	if (cached && cached.expires > Date.now()) return cached.value;
+	const inFlight = pendingTracks.get(videoId);
 	if (inFlight) return inFlight;
-
-	const request = Promise.resolve(
-		supabase
-			.from("music_catalog_songs")
-			.select(
-				"recording_mbid, music_catalog_artists(name, youtube_id, musicbrainz_id)",
-			)
-			.eq("youtube_id", videoId)
-			.abortSignal(AbortSignal.timeout(1_500))
-			.maybeSingle(),
+	const request = queryTracks(
+		"youtube_id",
+		[videoId],
+		AbortSignal.timeout(1_500),
 	)
-		.then(({ data, error }) => {
-			if (error) return null;
-			const artist = data?.music_catalog_artists;
-			const track = data && {
-				recording: mbid(data.recording_mbid),
-				artist: artist
-					? {
-							name: artist.name,
-							youtubeId: /^UC[A-Za-z0-9_-]{22}$/.test(artist.youtube_id ?? "")
-								? (artist.youtube_id ?? undefined)
-								: undefined,
-							musicbrainzId: mbid(artist.musicbrainz_id),
-						}
-					: undefined,
-			};
-			tracks.set(videoId, { track, expires: Date.now() + CACHE_MS });
-			return track;
-		})
-		.catch(() => null)
-		.finally(() => pending.delete(videoId));
-	pending.set(videoId, request);
+		.then(
+			([track]) => track ?? null,
+			() => null,
+		)
+		.finally(() => pendingTracks.delete(videoId));
+	pendingTracks.set(videoId, request);
 	return request;
+}
+
+async function queryArtists(
+	column: "youtube_id" | "music_catalog_artists.musicbrainz_id",
+	ids: string[],
+	signal: AbortSignal,
+) {
+	const { data, error } = await supabase
+		.from("music_catalog_artist_channels")
+		.select(
+			column === "youtube_id"
+				? channelColumns
+				: "youtube_id,name,checked_at,music_catalog_artists!inner(name,musicbrainz_id)",
+		)
+		.in(column, ids)
+		.abortSignal(signal)
+		.overrideTypes<ChannelRow[], { merge: false }>();
+	if (error) throw error;
+	const found = (data ?? [])
+		.filter(({ youtube_id }) => isChannelId(youtube_id))
+		.map((row) => ({
+			channelId: row.youtube_id,
+			name: row.music_catalog_artists?.name ?? row.name,
+			musicbrainzId: mbid(row.music_catalog_artists?.musicbrainz_id),
+			checkedAt: row.checked_at ?? undefined,
+		}));
+	const foundIds = new Set(found.map(({ channelId }) => channelId));
+	for (const artist of found) remember(artists, artist.channelId, artist);
+	if (column === "youtube_id") {
+		for (const id of ids) if (!foundIds.has(id)) remember(artists, id, null);
+	}
+	return found;
+}
+
+export async function lookupCatalogArtists(
+	{
+		channelIds = [],
+		musicbrainzIds = [],
+	}: { channelIds?: string[]; musicbrainzIds?: string[] },
+	signal?: AbortSignal,
+): Promise<CatalogArtist[]> {
+	const timeout = AbortSignal.timeout(2_000);
+	const budget = signal ? AbortSignal.any([signal, timeout]) : timeout;
+	const found = new Map<string, CatalogArtist>();
+	const uncached = channelIds.filter(isChannelId).filter((id) => {
+		const cached = artists.get(id);
+		if (!cached || cached.expires <= Date.now()) return true;
+		if (cached.value) found.set(id, cached.value);
+		return false;
+	});
+	const results = await Promise.allSettled([
+		...batches(uncached).map((ids) => queryArtists("youtube_id", ids, budget)),
+		...batches(musicbrainzIds.flatMap((id) => mbid(id) ?? [])).map((ids) =>
+			queryArtists("music_catalog_artists.musicbrainz_id", ids, budget),
+		),
+	]);
+	signal?.throwIfAborted();
+	for (const result of results) {
+		if (result.status === "fulfilled") {
+			for (const artist of result.value) found.set(artist.channelId, artist);
+		}
+	}
+	return [...found.values()];
+}
+
+export async function getCatalogArtist(
+	channelId: string,
+): Promise<CatalogArtist | null> {
+	if (!isChannelId(channelId)) return null;
+	const cached = artists.get(channelId);
+	if (cached && cached.expires > Date.now()) return cached.value;
+	const inFlight = pendingArtists.get(channelId);
+	if (inFlight) return inFlight;
+	const request = queryArtists(
+		"youtube_id",
+		[channelId],
+		AbortSignal.timeout(2_000),
+	)
+		.then(
+			([artist]) => artist ?? null,
+			() => null,
+		)
+		.finally(() => pendingArtists.delete(channelId));
+	pendingArtists.set(channelId, request);
+	return request;
+}
+
+const submitted = new LruCache<string, number>(256);
+type Contribution =
+	| { videoId: string; highlight?: WrappedHighlight & { analyzer: string } }
+	| { channelId: string };
+
+async function contribute(
+	body: Contribution,
+	signal?: AbortSignal,
+	owner?: string,
+) {
+	if (getYouTubeSyncAccount().status !== "ready" || signal?.aborted) return;
+	const {
+		data: { session },
+		error,
+	} = await supabase.auth.getSession();
+	if (error || !session) return;
+	const token = syncSessionToken(owner ?? session.user.id, session);
+	const key =
+		"videoId" in body
+			? `${session.user.id}:video:${body.videoId}:${body.highlight?.analyzer ?? "metadata"}`
+			: `${session.user.id}:artist:${body.channelId}`;
+	if ((submitted.get(key) ?? 0) > Date.now()) return;
+	submitted.set(key, Date.now() + missMs);
+	const { error: contributionError } = await supabase.functions.invoke(
+		"music-catalog",
+		{
+			body,
+			headers: { Authorization: `Bearer ${token}` },
+			timeout: 18_000,
+			signal,
+		},
+	);
+	if (!contributionError) {
+		if ("videoId" in body) {
+			if (!catalogEdit(body.videoId)) tracks.delete(body.videoId);
+		} else artists.delete(body.channelId);
+	}
+}
+
+export async function contributeCatalogVideo(
+	videoId: string,
+	highlight?: WrappedHighlight & { analyzer: string },
+	signal?: AbortSignal,
+	owner?: string,
+): Promise<void> {
+	if (isVideoId(videoId))
+		await contribute({ videoId, highlight }, signal, owner).catch(
+			() => undefined,
+		);
+}
+
+export async function contributeCatalogArtist(
+	channelId: string,
+): Promise<void> {
+	if (isChannelId(channelId))
+		await contribute({ channelId }).catch(() => undefined);
 }

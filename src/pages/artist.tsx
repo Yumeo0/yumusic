@@ -1,3 +1,5 @@
+import { isTauri } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
 	ArrowLeftIcon,
 	ArrowUpRight,
@@ -23,6 +25,11 @@ import { SongTitle } from "@/components/song/song-title";
 import { Alert, AlertAction, AlertTitle } from "@/components/ui/alert";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { usePlayer, usePlayerControls } from "@/contexts/player-context";
+import {
+	contributeCatalogArtist,
+	getCatalogArtist,
+	shouldCheckCatalogMatch,
+} from "@/lib/music/catalog";
 import type { Song } from "@/lib/music/song";
 import { shuffleFrom } from "@/lib/player/shuffle";
 import { shareLink } from "@/lib/services/share";
@@ -57,7 +64,9 @@ function ArtistDetails({ id }: { id: string }) {
 	const [loading, setLoading] = useState(artist === null);
 	const [error, setError] = useState<string | null>(null);
 	const [mixPending, setMixPending] = useState(false);
+	const [musicbrainzId, setMusicbrainzId] = useState<string>();
 	const artistName = artist?.name;
+	const hasArtist = artist !== null;
 
 	const requestId = useRef(0);
 	const fetchArtist = async (force = false) => {
@@ -84,6 +93,29 @@ function ArtistDetails({ id }: { id: string }) {
 			requestId.current++;
 		};
 	}, [id]);
+
+	useEffect(() => {
+		let cancelled = false;
+		async function loadMusicBrainzLink() {
+			let link = await getCatalogArtist(id);
+			if (cancelled) return;
+			setMusicbrainzId(link?.musicbrainzId);
+			if (
+				hasArtist &&
+				(!link?.musicbrainzId || !link.checkedAt) &&
+				shouldCheckCatalogMatch(link?.checkedAt)
+			) {
+				await contributeCatalogArtist(id);
+				if (cancelled) return;
+				link = await getCatalogArtist(id);
+				if (!cancelled) setMusicbrainzId(link?.musicbrainzId);
+			}
+		}
+		void loadMusicBrainzLink().catch(() => undefined);
+		return () => {
+			cancelled = true;
+		};
+	}, [id, hasArtist]);
 
 	const onBack = () => navigate(-1);
 
@@ -133,6 +165,9 @@ function ArtistDetails({ id }: { id: string }) {
 		);
 	}
 
+	const musicbrainzUrl = musicbrainzId
+		? `https://musicbrainz.org/artist/${musicbrainzId}`
+		: undefined;
 	return (
 		<div className="mx-auto w-full max-w-5xl px-6 pt-10 pb-8 sm:px-10">
 			<div className="flex items-center justify-between">
@@ -186,7 +221,7 @@ function ArtistDetails({ id }: { id: string }) {
 							{artist.description}
 						</p>
 					)}
-					{(artist.songs.length > 0 || artist.mix) && (
+					{(artist.songs.length > 0 || artist.mix || musicbrainzUrl) && (
 						<div className="mt-4 flex flex-wrap items-center gap-2.5">
 							{artist.songs.length > 0 && (
 								<button
@@ -227,6 +262,24 @@ function ArtistDetails({ id }: { id: string }) {
 									)}
 									Mix
 								</button>
+							)}
+							{musicbrainzUrl && (
+								<a
+									className="flex h-10 items-center gap-2 rounded-full border border-foreground/12 px-5 text-sm font-medium transition-colors duration-200 hover:border-primary/40 hover:text-primary active:scale-95"
+									href={musicbrainzUrl}
+									onClick={(event) => {
+										if (!isTauri()) return;
+										event.preventDefault();
+										void openUrl(musicbrainzUrl).catch(() =>
+											showToast("Could not open MusicBrainz"),
+										);
+									}}
+									rel="noopener noreferrer"
+									target="_blank"
+								>
+									MusicBrainz
+									<ArrowUpRight aria-hidden="true" className="size-4" />
+								</a>
 							)}
 						</div>
 					)}
@@ -539,6 +592,7 @@ function ArtistSongRows({
 										<SongTitle
 											artist={song.artist}
 											keepTitle={song.upload}
+											song={song}
 											title={song.title}
 										/>
 									</h3>
@@ -654,6 +708,7 @@ function ArtistShelfCards({
 							<SongTitle
 								artist={item.song?.artist}
 								keepTitle={item.song?.upload}
+								song={item.song}
 								title={item.title}
 							/>
 						</h3>

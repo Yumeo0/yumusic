@@ -1,6 +1,7 @@
 import { Fragment } from "react";
 import { useNavigate } from "react-router-dom";
 import type { Song } from "@/lib/music/song";
+import { useCatalogEdit } from "@/lib/music/use-catalog-edit";
 import { closeNowPlaying } from "@/lib/player/player-ui";
 import {
 	creditedVideoArtist,
@@ -79,6 +80,27 @@ export function ArtistLinks({
 	interactive?: boolean;
 }) {
 	const formatTitle = useFormatTitle();
+	const edit = useCatalogEdit(song.id);
+	const corrected =
+		edit?.credits.map(({ name, youtubeId: id }) => ({ name, id })) ??
+		(song.catalogEditedAt ? song.artists : undefined);
+	if (corrected?.length)
+		return (
+			<>
+				{showType && "Song · "}
+				{corrected.map((credit, index) => (
+					// biome-ignore lint/suspicious/noArrayIndexKey: ordered credits can repeat
+					<Fragment key={`${credit.id ?? credit.name}-${index}`}>
+						{index > 0 && ", "}
+						<ArtistLink
+							{...credit}
+							className={className}
+							interactive={interactive}
+						/>
+					</Fragment>
+				))}
+			</>
+		);
 	const cleanCredit = (artist: { name: string; id?: string }) => ({
 		...artist,
 		name: artist.id ? artist.name : artistSubtitle(artist.name),

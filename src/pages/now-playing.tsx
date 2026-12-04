@@ -738,6 +738,7 @@ function TrackHeading({
 							<SongTitle
 								artist={song.artist}
 								keepTitle={song.upload}
+								song={song}
 								title={song.title}
 							/>
 						</span>
@@ -1020,6 +1021,7 @@ function QueueRow({
 						<SongTitle
 							artist={song.artist}
 							keepTitle={song.upload}
+							song={song}
 							title={song.title}
 						/>
 					</p>

@@ -74,6 +74,7 @@ const PlaylistDetails = lazy(() =>
 );
 const SettingsPage = lazy(loadSettings);
 const WrappedPage = lazy(loadWrapped);
+const CatalogAdminPage = lazy(() => import("./pages/catalog-admin"));
 const WrappedPreviewPage = import.meta.env.DEV
 	? lazy(() => import("./pages/wrapped-preview"))
 	: null;
@@ -262,6 +263,10 @@ function AppShell({
 											path="/settings"
 										/>
 										<Route element={<WrappedPage />} path={WRAPPED_PATH} />
+										<Route
+											element={<CatalogAdminPage />}
+											path="/settings/catalog"
+										/>
 										{WrappedPreviewPage && (
 											<Route
 												element={<WrappedPreviewPage />}

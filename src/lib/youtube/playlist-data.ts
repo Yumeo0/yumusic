@@ -78,6 +78,8 @@ function sameSong(a: PlaylistTrack, b: PlaylistTrack): boolean {
 		a.duration === b.duration &&
 		a.description === b.description &&
 		a.upload === b.upload &&
+		a.catalogMetadataVersion === b.catalogMetadataVersion &&
+		a.catalogEditedAt === b.catalogEditedAt &&
 		a.addedBy === b.addedBy &&
 		sameArtists(a.creditIds, b.creditIds) &&
 		sameArtists(a.artists, b.artists)
@@ -122,7 +124,8 @@ export function createPlaylistPageMerge(previous: PlaylistTrack[]) {
 				const candidate = previous[index];
 				const enriched = applySongEnrichment(song, {
 					description: candidate.description,
-					upload: candidate.upload || undefined,
+					upload: candidate.upload,
+					catalog: candidate,
 				});
 				fetched.push(sameSong(candidate, enriched) ? candidate : enriched);
 			}

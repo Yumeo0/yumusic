@@ -1,5 +1,6 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { YTNodes } from "youtubei.js/web";
+import { contributeCatalogArtist } from "../music/catalog";
 import { musicBrainzEnglishArtistName } from "../services/listenbrainz";
 import { listenBrainzRequest } from "../services/listenbrainz-api";
 import { formatArtistName, translatedArtistName } from "../utils/title";
@@ -38,6 +39,7 @@ export async function loadWrappedArtistChannels(
 		);
 		signal.throwIfAborted();
 		for (const { musicbrainzId, youtubeId } of cached) {
+			if (!ids.has(musicbrainzId)) continue;
 			const link = findYouTubeLink(
 				`https://www.youtube.com/channel/${youtubeId}`,
 			);
@@ -78,7 +80,9 @@ export async function loadWrappedArtistChannels(
 		const url = artist.rels?.youtube;
 		if (!id || !ids.has(id) || typeof url !== "string") continue;
 		const link = findYouTubeLink(url);
-		if (link?.kind === "channel") channels.set(id, link);
+		if (link?.kind !== "channel") continue;
+		channels.set(id, link);
+		if (link.id) void contributeCatalogArtist(link.id);
 	}
 	return channels;
 }

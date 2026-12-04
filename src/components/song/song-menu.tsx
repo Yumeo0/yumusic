@@ -12,6 +12,7 @@ import {
 	ListStart,
 	type LucideIcon,
 	MicVocal,
+	PencilLine,
 	Share2,
 	Trash2,
 } from "lucide-react";
@@ -40,7 +41,9 @@ import {
 } from "@/lib/utils/title";
 import { cn, formatDuration, parseDuration } from "@/lib/utils/utils";
 import { fetchSongDescription } from "@/lib/youtube/song-description";
+import { isVideoId } from "@/lib/youtube/youtube.utils";
 import { AddToPlaylistDialog } from "./add-to-playlist-dialog";
+import { CatalogEditDialog } from "./catalog-edit-dialog";
 
 /** Copies text to the clipboard and reports the result as a toast. */
 async function copyText(text: string, label: string) {
@@ -162,6 +165,7 @@ export function SongContextMenu({
 	const downloadEntry = useDownloadEntry(song?.id);
 	const downloadStatus = useDownloadStatus(song?.id);
 	const [playlistSong, setPlaylistSong] = useState<Song | null>(null);
+	const [correctionSong, setCorrectionSong] = useState<Song | null>(null);
 	const navigate = useNavigate();
 
 	if (!song) return <>{children}</>;
@@ -239,6 +243,13 @@ export function SongContextMenu({
 								label="Share song"
 								onClick={() => void shareSong(song)}
 							/>
+							{isVideoId(song.id) && (
+								<MenuItem
+									icon={PencilLine}
+									label="Fix song details"
+									onClick={() => setCorrectionSong(song)}
+								/>
+							)}
 							{(onRemove || queueIndex !== undefined) && (
 								<ContextMenu.Separator className="my-1 h-px bg-foreground/8" />
 							)}
@@ -321,6 +332,13 @@ export function SongContextMenu({
 				open={playlistSong !== null}
 				song={playlistSong}
 			/>
+			{correctionSong && (
+				<CatalogEditDialog
+					key={correctionSong.id}
+					onClose={() => setCorrectionSong(null)}
+					song={correctionSong}
+				/>
+			)}
 		</>
 	);
 }

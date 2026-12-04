@@ -251,6 +251,7 @@ export function LinkPreviewDialog() {
 											<SongTitle
 												artist={song.artist}
 												keepTitle={song.upload}
+												song={song}
 												title={song.title}
 											/>
 										</Dialog.Title>

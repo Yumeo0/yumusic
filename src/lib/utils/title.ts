@@ -1,4 +1,4 @@
-import type { Song } from "@/lib/music/song";
+import type { Song } from "../music/song.ts";
 
 export type TitleMode = "both" | "original" | "translation";
 

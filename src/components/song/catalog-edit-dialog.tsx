@@ -1,0 +1,352 @@
+import { Dialog } from "@base-ui/react/dialog";
+import { Plus, X } from "lucide-react";
+import { type FormEvent, useEffect, useId, useState } from "react";
+import { Button } from "@/components/ui/button";
+import {
+	Field,
+	FieldDescription,
+	FieldGroup,
+	FieldLabel,
+	FieldLegend,
+	FieldSet,
+} from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { getCatalogTrack, refreshCatalogTrack } from "@/lib/music/catalog";
+import {
+	type CorrectionCredit,
+	catalogMusicBrainzInput,
+	type SongCatalogSnapshot,
+	submitSongCorrection,
+} from "@/lib/music/catalog-moderation";
+import type { Song } from "@/lib/music/song";
+import { showToast } from "@/lib/stores/toast";
+
+type EditorCredit = CorrectionCredit & { key: string };
+const newCredit = (credit: CorrectionCredit): EditorCredit => ({
+	...credit,
+	key: crypto.randomUUID(),
+});
+
+export function CatalogEditDialog({
+	song,
+	initial,
+	candidate,
+	onClose,
+	onSaved,
+}: {
+	song: Song;
+	initial?: SongCatalogSnapshot;
+	candidate?: string;
+	onClose: () => void;
+	onSaved?: () => void;
+}) {
+	const id = useId();
+	const [title, setTitle] = useState(initial?.title ?? song.title);
+	const [credits, setCredits] = useState(() => {
+		const source = initial?.credits.length
+			? initial.credits
+			: song.artists?.length
+				? song.artists.map(({ name, id: channelId }) => ({ name, channelId }))
+				: [{ name: song.artist, channelId: song.artistId }];
+		return source.map(newCredit);
+	});
+	const [recording, setRecording] = useState(
+		candidate ?? initial?.recordingMbid ?? "",
+	);
+	const [editedAt, setEditedAt] = useState(
+		initial?.editedAt ?? song.catalogEditedAt ?? null,
+	);
+	const [reason, setReason] = useState("");
+	const [loading, setLoading] = useState(!initial);
+	const [saving, setSaving] = useState(false);
+	const [error, setError] = useState("");
+
+	useEffect(() => {
+		if (initial) return;
+		let active = true;
+		void getCatalogTrack(song.id).then((track) => {
+			if (!active) return;
+			if (track?.metadataVersion || track?.editedAt) {
+				setTitle(track.title);
+				if (track.credits.length)
+					setCredits(
+						track.credits.map((credit) =>
+							newCredit({
+								name: credit.name,
+								channelId: credit.youtubeId,
+								artistMbid: credit.musicbrainzId,
+							}),
+						),
+					);
+			}
+			setRecording(track?.recording ?? "");
+			if (track) setEditedAt(track.editedAt ?? null);
+			setLoading(false);
+		});
+		return () => {
+			active = false;
+		};
+	}, [initial, song.id]);
+
+	function updateCredit(key: string, patch: Partial<CorrectionCredit>) {
+		setCredits((items) =>
+			items.map((credit) =>
+				credit.key === key ? { ...credit, ...patch } : credit,
+			),
+		);
+	}
+
+	async function save(event: FormEvent<HTMLFormElement>) {
+		event.preventDefault();
+		if (saving || loading) return;
+		setSaving(true);
+		setError("");
+		try {
+			const proposed = {
+				title: title.trim(),
+				reason: reason.trim(),
+				recordingMbid: catalogMusicBrainzInput(recording, "recording"),
+				credits: credits.map(({ name, channelId, artistMbid }) => ({
+					name: name.trim(),
+					channelId:
+						channelId
+							?.trim()
+							.replace(/^https?:\/\/(?:www\.)?youtube\.com\/channel\//i, "")
+							.replace(/\/$/, "") || undefined,
+					artistMbid:
+						catalogMusicBrainzInput(artistMbid ?? "", "artist") ?? undefined,
+				})),
+			};
+			const { status } = await submitSongCorrection(
+				song.id,
+				editedAt,
+				proposed,
+			);
+			if (status === "published") await refreshCatalogTrack(song.id);
+			showToast(
+				status === "published"
+					? "Song correction published"
+					: status === "unchanged"
+						? "Song details are already up to date"
+						: "Song correction sent for review",
+			);
+			onSaved?.();
+			onClose();
+		} catch (error) {
+			setError(
+				error instanceof Error
+					? error.message
+					: "Could not save the correction.",
+			);
+		} finally {
+			setSaving(false);
+		}
+	}
+
+	return (
+		<Dialog.Root
+			onOpenChange={(open) => {
+				if (!open && !saving) onClose();
+			}}
+			open
+		>
+			<Dialog.Portal>
+				<Dialog.Backdrop className="ui-backdrop fixed inset-0 z-100 bg-black/50 backdrop-blur-xs" />
+				<Dialog.Popup className="ui-popup fixed top-1/2 left-1/2 z-100 flex max-h-[85dvh] w-[min(34rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-border bg-popover shadow-2xl outline-none">
+					<header className="flex items-start justify-between gap-4 border-b border-border p-4 sm:px-5">
+						<div className="min-w-0">
+							<Dialog.Title className="text-base font-semibold">
+								Fix song details
+							</Dialog.Title>
+							<Dialog.Description className="mt-1 text-sm text-muted-foreground">
+								Published corrections appear with an Edited tag. Your changes
+								are saved in the catalog’s review history.
+							</Dialog.Description>
+						</div>
+						<Dialog.Close
+							render={
+								<Button
+									aria-label="Close"
+									disabled={saving}
+									size="icon-sm"
+									variant="ghost"
+								/>
+							}
+						>
+							<X />
+						</Dialog.Close>
+					</header>
+					<form className="flex min-h-0 flex-col" onSubmit={save}>
+						<div className="min-h-0 overflow-y-auto p-4 sm:px-5">
+							<FieldGroup className="gap-5">
+								<Field>
+									<FieldLabel htmlFor={`${id}-title`}>Song title</FieldLabel>
+									<Input
+										disabled={loading || saving}
+										id={`${id}-title`}
+										maxLength={512}
+										onChange={(e) => setTitle(e.target.value)}
+										required
+										value={title}
+									/>
+								</Field>
+								<FieldSet>
+									<FieldLegend>Artist credits</FieldLegend>
+									{credits.map((credit, index) => (
+										<div
+											className="flex flex-col gap-2 rounded-lg border border-border p-3"
+											key={credit.key}
+										>
+											<Field>
+												<FieldLabel htmlFor={`${credit.key}-name`}>
+													{index === 0 ? "Primary artist" : "Additional artist"}
+												</FieldLabel>
+												<div className="flex gap-2">
+													<Input
+														disabled={loading || saving}
+														id={`${credit.key}-name`}
+														maxLength={512}
+														onChange={(e) =>
+															updateCredit(credit.key, { name: e.target.value })
+														}
+														required
+														value={credit.name}
+													/>
+													{credits.length > 1 && (
+														<Button
+															aria-label={`Remove ${credit.name || "artist"}`}
+															disabled={loading || saving}
+															onClick={() =>
+																setCredits((items) =>
+																	items.filter(
+																		(item) => item.key !== credit.key,
+																	),
+																)
+															}
+															size="icon"
+															type="button"
+															variant="ghost"
+														>
+															<X />
+														</Button>
+													)}
+												</div>
+											</Field>
+											<div className="grid gap-2 sm:grid-cols-2">
+												<Field>
+													<FieldLabel htmlFor={`${credit.key}-channel`}>
+														YouTube channel (optional)
+													</FieldLabel>
+													<Input
+														disabled={loading || saving}
+														id={`${credit.key}-channel`}
+														maxLength={120}
+														onChange={(e) =>
+															updateCredit(credit.key, {
+																channelId: e.target.value,
+															})
+														}
+														placeholder="Channel ID or link"
+														value={credit.channelId ?? ""}
+													/>
+												</Field>
+												<Field>
+													<FieldLabel htmlFor={`${credit.key}-mbid`}>
+														MusicBrainz artist (optional)
+													</FieldLabel>
+													<Input
+														disabled={loading || saving}
+														id={`${credit.key}-mbid`}
+														maxLength={160}
+														onChange={(e) =>
+															updateCredit(credit.key, {
+																artistMbid: e.target.value,
+															})
+														}
+														placeholder="Artist ID or link"
+														value={credit.artistMbid ?? ""}
+													/>
+												</Field>
+											</div>
+										</div>
+									))}
+									<Button
+										className="self-start"
+										disabled={loading || saving || credits.length >= 32}
+										onClick={() =>
+											setCredits((items) => [...items, newCredit({ name: "" })])
+										}
+										size="sm"
+										type="button"
+										variant="outline"
+									>
+										<Plus data-icon="inline-start" />
+										Add artist
+									</Button>
+								</FieldSet>
+								<Field>
+									<FieldLabel htmlFor={`${id}-recording`}>
+										MusicBrainz recording (optional)
+									</FieldLabel>
+									<Input
+										disabled={loading || saving}
+										id={`${id}-recording`}
+										maxLength={160}
+										onChange={(e) => setRecording(e.target.value)}
+										placeholder="Recording ID or link"
+										value={recording}
+									/>
+									<FieldDescription>
+										Use the recording for this version of the song.
+									</FieldDescription>
+								</Field>
+								<Field>
+									<FieldLabel htmlFor={`${id}-reason`}>
+										Note for reviewers (optional)
+									</FieldLabel>
+									<Input
+										disabled={loading || saving}
+										id={`${id}-reason`}
+										maxLength={1000}
+										onChange={(e) => setReason(e.target.value)}
+										placeholder="What did the app get wrong?"
+										value={reason}
+									/>
+								</Field>
+							</FieldGroup>
+						</div>
+						<footer className="flex flex-wrap items-center justify-end gap-2 border-t border-border p-4 sm:px-5">
+							{error && (
+								<p
+									className="mr-auto text-sm text-destructive wrap-break-word"
+									role="alert"
+								>
+									{error}
+								</p>
+							)}
+							<Button
+								disabled={saving}
+								onClick={onClose}
+								type="button"
+								variant="ghost"
+							>
+								Cancel
+							</Button>
+							<Button
+								disabled={
+									loading ||
+									saving ||
+									!title.trim() ||
+									credits.some((credit) => !credit.name.trim())
+								}
+								type="submit"
+							>
+								{saving ? "Saving…" : "Save correction"}
+							</Button>
+						</footer>
+					</form>
+				</Dialog.Popup>
+			</Dialog.Portal>
+		</Dialog.Root>
+	);
+}

@@ -86,5 +86,7 @@ export function applySongVersion(song: Song, version: SongVersion): Song {
 		duration: version.duration ?? song.duration,
 		description: undefined,
 		upload: undefined,
+		catalogMetadataVersion: undefined,
+		catalogEditedAt: undefined,
 	};
 }

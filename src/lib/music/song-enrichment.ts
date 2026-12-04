@@ -1,18 +1,98 @@
 import { applySongDescription } from "@/lib/utils/description";
+import { CATALOG_METADATA_VERSION, type CatalogTrack } from "./catalog";
 import type { Song } from "./song";
+
+type CatalogMetadata = Pick<
+	Song,
+	| "id"
+	| "title"
+	| "artist"
+	| "artists"
+	| "catalogMetadataVersion"
+	| "catalogEditedAt"
+	| "upload"
+>;
 
 export interface SongEnrichment {
 	description?: string;
-	upload?: true;
+	upload?: boolean;
+	catalog?: CatalogMetadata;
 }
+
+export function catalogSongEnrichment(
+	track: CatalogTrack | null | undefined,
+): SongEnrichment | undefined {
+	if (
+		!track ||
+		(track.metadataVersion !== CATALOG_METADATA_VERSION && !track.editedAt)
+	)
+		return;
+	return {
+		catalog: {
+			id: track.videoId,
+			title: track.title,
+			artist: track.artistCredit,
+			artists: track.credits.map(({ name, youtubeId }) => ({
+				name,
+				id: youtubeId,
+			})),
+			catalogMetadataVersion: track.metadataVersion,
+			catalogEditedAt: track.editedAt,
+			upload: track.upload,
+		},
+	};
+}
+
+const artistKey = (name: string) => name.normalize("NFC").trim().toLowerCase();
 
 export function applySongEnrichment<S extends Song>(
 	song: S,
-	enrichment: SongEnrichment,
+	enrichment?: SongEnrichment,
 ): S {
-	const { description, upload } = enrichment;
-	const described = applySongDescription(song, song.description || description);
-	return upload && described.upload === undefined
-		? { ...described, upload }
-		: described;
+	if (!enrichment) return song;
+	const { catalog } = enrichment;
+	const description = song.description || enrichment.description;
+	const upload = song.upload ?? enrichment.upload;
+	if (
+		catalog?.id === song.id &&
+		(catalog.catalogMetadataVersion === CATALOG_METADATA_VERSION ||
+			catalog.catalogEditedAt)
+	) {
+		const local = song.artists ?? [{ name: song.artist, id: song.artistId }];
+		const artists = catalog.artists?.length
+			? catalog.artists.map((credit) => ({
+					name: credit.name,
+					id: catalog.catalogEditedAt
+						? credit.id
+						: (credit.id ??
+							local.find(
+								({ name }) => artistKey(name) === artistKey(credit.name),
+							)?.id),
+				}))
+			: song.artists;
+		const artist = catalog.artist || song.artist;
+		return {
+			...song,
+			title: catalog.title,
+			artist,
+			artists,
+			artistId: catalog.artists?.length
+				? artists?.find(({ id }) => id)?.id
+				: song.artistId,
+			description,
+			upload: catalog.upload ?? upload,
+			catalogMetadataVersion: catalog.catalogMetadataVersion,
+			catalogEditedAt: catalog.catalogEditedAt,
+		};
+	}
+	if (
+		song.catalogMetadataVersion === CATALOG_METADATA_VERSION ||
+		song.catalogEditedAt
+	) {
+		return description !== song.description || upload !== song.upload
+			? { ...song, description, upload }
+			: song;
+	}
+	const described = applySongDescription(song, description);
+	return upload !== described.upload ? { ...described, upload } : described;
 }

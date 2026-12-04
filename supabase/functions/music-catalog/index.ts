@@ -1,0 +1,297 @@
+import { createClient } from "npm:@supabase/supabase-js@2.119.2";
+import {
+	CATALOG_METADATA_VERSION,
+	shouldCheckCatalogMatch,
+} from "../../../src/lib/music/catalog-policy.ts";
+import type { Database } from "../../../src/lib/sync/database.types.ts";
+import { isCatalogAdmin } from "../_shared/catalog-admin.ts";
+import {
+	addMusicBrainzCredits,
+	channelIdPattern,
+	fetchPublicSource,
+	findPublicArtist,
+	findPublicRecording,
+	musicBrainzProvider,
+	readSourceSong,
+	readTiming,
+	type Timing,
+	videoIdPattern,
+} from "./providers.ts";
+
+// Supabase's Edge runtime supplies these values to the function.
+// biome-ignore lint/correctness/noUndeclaredVariables: Supabase Edge runtime global.
+const env = Deno.env;
+const projectUrl = env.get("SUPABASE_URL");
+const serverKey = env.get("SUPABASE_SERVICE_ROLE_KEY");
+if (!projectUrl || !serverKey)
+	throw new Error("Missing Supabase runtime configuration");
+const admin = createClient<Database>(projectUrl, serverKey, {
+	auth: { persistSession: false, autoRefreshToken: false },
+});
+const apiKey = env.get("YOUTUBE_DATA_API_KEY");
+const musicBrainzAgent = env.get("MUSIC_CATALOG_USER_AGENT");
+const trustedContributors = new Set(
+	(env.get("MUSIC_CATALOG_TIMING_CONTRIBUTORS") ?? "")
+		.split(",")
+		.map((id: string) => id.trim())
+		.filter(Boolean),
+);
+const cors = {
+	"Access-Control-Allow-Origin": "*",
+	"Access-Control-Allow-Headers":
+		"authorization, apikey, content-type, x-client-info, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
+	"Access-Control-Allow-Methods": "POST, OPTIONS",
+	"Cache-Control": "no-store",
+};
+const reply = (status: number, body: unknown) =>
+	Response.json(body, { status, headers: cors });
+
+const musicBrainz = musicBrainzAgent
+	? musicBrainzProvider(async () => {
+			const { data, error } = await admin.rpc(
+				"reserve_music_catalog_provider_slot",
+			);
+			if (error) throw error;
+			return data === true;
+		}, musicBrainzAgent)
+	: undefined;
+
+function requireSuccess(result: { error: unknown }) {
+	if (result.error) throw result.error;
+}
+
+async function allowWork(userId: string) {
+	const result = await admin.rpc("allow_music_catalog_submission", {
+		p_user_id: userId,
+	});
+	requireSuccess(result);
+	return result.data === true;
+}
+
+async function submitVideo(
+	id: string,
+	userId: string,
+	key: string,
+	timing?: Timing,
+	catalogAdmin = false,
+) {
+	const result = await admin
+		.from("music_catalog_songs")
+		.select(
+			"metadata_version,recording_mbid,recording_checked_at,verified_at,edited_at",
+		)
+		.eq("youtube_id", id)
+		.maybeSingle();
+	requireSuccess(result);
+	const existing = result.data;
+	const needsMetadata =
+		!existing?.edited_at &&
+		existing?.metadata_version !== CATALOG_METADATA_VERSION;
+	const needsRecording =
+		!existing?.edited_at &&
+		!!musicBrainz &&
+		(!existing?.recording_checked_at ||
+			(!existing.recording_mbid &&
+				shouldCheckCatalogMatch(existing.recording_checked_at)));
+	if (timing) {
+		const published = await admin
+			.from("music_catalog_highlights")
+			.select("duration_ms")
+			.eq("youtube_id", id)
+			.eq("analyzer", timing.analyzer)
+			.maybeSingle();
+		requireSuccess(published);
+		if (
+			published.data &&
+			Math.abs(published.data.duration_ms - timing.durationMs) <= 3_000
+		)
+			timing = undefined;
+	}
+	if (!needsMetadata && !needsRecording && !timing)
+		return reply(200, { status: "cached" });
+	if (!(await allowWork(userId))) return reply(429, { status: "rate_limited" });
+	const publicVideo = await fetchPublicSource("videos", id, key);
+	if (!publicVideo) {
+		requireSuccess(
+			await admin.rpc("withdraw_music_catalog_video", { p_youtube_id: id }),
+		);
+		return reply(200, { status: "unavailable" });
+	}
+	const song = readSourceSong(publicVideo);
+	if (!song) return reply(502, { status: "source_metadata_unavailable" });
+	if (
+		timing &&
+		(!song.durationMs || Math.abs(song.durationMs - timing.durationMs) > 3_000)
+	) {
+		timing = undefined;
+		if (!needsMetadata && !needsRecording)
+			return reply(422, { status: "timing_duration_mismatch" });
+	}
+	let resolution: Awaited<ReturnType<typeof findPublicRecording>> | undefined;
+	if (needsRecording && musicBrainz) {
+		try {
+			resolution = await findPublicRecording(musicBrainz, id, song);
+		} catch {
+			// Store the YouTube metadata even when the MusicBrainz check will retry.
+		}
+	}
+	const recording =
+		resolution?.status === "matched" ? resolution.recording : undefined;
+	let trusted = catalogAdmin || trustedContributors.has(userId);
+	if (timing && !trusted) {
+		const result = await admin.rpc("catalog_is_trusted_user", {
+			p_user_id: userId,
+		});
+		requireSuccess(result);
+		trusted = result.data === true;
+	}
+	const metadata =
+		needsMetadata || resolution || !existing?.verified_at
+			? {
+					title: song.title,
+					upload: song.upload,
+					metadataVersion: CATALOG_METADATA_VERSION,
+					recordingMbid: recording?.id,
+					recordingChecked: !!resolution,
+					recordingStatus: resolution?.status,
+					recordingSource:
+						resolution?.status === "no_match" ? undefined : resolution?.source,
+					recordingCandidates:
+						resolution?.status === "ambiguous"
+							? resolution.candidates
+							: undefined,
+					credits: addMusicBrainzCredits(song.credits, recording),
+				}
+			: undefined;
+	if (metadata || timing)
+		requireSuccess(
+			await admin.rpc("publish_music_catalog_video", {
+				p_youtube_id: id,
+				p_metadata: metadata ?? null,
+				p_highlight: timing ?? null,
+				p_trusted: trusted,
+			}),
+		);
+	if (needsRecording && !resolution)
+		return reply(202, { status: "recording_pending" });
+	return reply(200, { status: "accepted" });
+}
+
+async function submitArtist(id: string, userId: string, key: string) {
+	const result = await admin
+		.from("music_catalog_artist_channels")
+		.select(
+			"checked_at,verified_at,edited_at,music_catalog_artists(musicbrainz_id)",
+		)
+		.eq("youtube_id", id)
+		.maybeSingle();
+	requireSuccess(result);
+	const existing = result.data;
+	if (
+		existing?.verified_at &&
+		(existing.music_catalog_artists?.musicbrainz_id ||
+			existing.edited_at ||
+			!shouldCheckCatalogMatch(existing.checked_at))
+	)
+		return reply(200, { status: "cached" });
+	if (!musicBrainz) return reply(503, { status: "resolver_unavailable" });
+	if (!(await allowWork(userId))) return reply(429, { status: "rate_limited" });
+	const artist = await fetchPublicSource("channels", id, key);
+	if (!artist) {
+		requireSuccess(
+			await admin.rpc("withdraw_music_catalog_artist", { p_youtube_id: id }),
+		);
+		return reply(200, { status: "unavailable" });
+	}
+	const name = artist.snippet?.title?.replace(/\s+-\s+Topic$/i, "").trim();
+	if (!name) return reply(502, { status: "source_metadata_unavailable" });
+	const match = await findPublicArtist(musicBrainz, artist);
+	requireSuccess(
+		await admin.rpc("publish_music_catalog_artist", {
+			p_youtube_id: id,
+			p_name: name.slice(0, 512),
+			p_musicbrainz_id: match ?? null,
+		}),
+	);
+	return reply(200, { status: "accepted" });
+}
+
+function parseRequest(input: unknown) {
+	if (!input || typeof input !== "object") return;
+	const { videoId, channelId, highlight } = input as Record<string, unknown>;
+	if (
+		typeof videoId === "string" &&
+		videoIdPattern.test(videoId) &&
+		channelId === undefined
+	) {
+		const timing = readTiming(highlight);
+		if (highlight === undefined || timing)
+			return { kind: "video" as const, id: videoId, timing };
+	}
+	if (
+		typeof channelId === "string" &&
+		channelIdPattern.test(channelId) &&
+		videoId === undefined &&
+		highlight === undefined
+	)
+		return { kind: "artist" as const, id: channelId };
+}
+
+// biome-ignore lint/correctness/noUndeclaredVariables: Supabase Edge runtime global.
+Deno.serve(async (request: Request) => {
+	if (request.method === "OPTIONS")
+		return new Response(null, { headers: cors });
+	if (request.method !== "POST")
+		return reply(405, { status: "method_not_allowed" });
+	const authorization = request.headers.get("Authorization");
+	if (!authorization?.startsWith("Bearer "))
+		return reply(401, { status: "sign_in_required" });
+	const {
+		data: { user },
+		error,
+	} = await admin.auth.getUser(authorization.slice(7));
+	if (error || !user || user.is_anonymous)
+		return reply(401, { status: "sign_in_required" });
+	let input: ReturnType<typeof parseRequest>;
+	try {
+		const body = await request.text();
+		if (body.length > 2_048) return reply(413, { status: "request_too_large" });
+		input = parseRequest(JSON.parse(body));
+	} catch {
+		return reply(400, { status: "invalid_request" });
+	}
+	if (!input) return reply(400, { status: "invalid_request" });
+	if (!apiKey) return reply(503, { status: "resolver_unavailable" });
+	let token: string | null = null;
+	try {
+		const lease = await admin.rpc("claim_music_catalog_job", {
+			p_kind: input.kind,
+			p_key: input.id,
+		});
+		requireSuccess(lease);
+		token = lease.data;
+		if (!token) return reply(202, { status: "pending" });
+		return input.kind === "video"
+			? await submitVideo(
+					input.id,
+					user.id,
+					apiKey,
+					input.timing,
+					!!input.timing && (await isCatalogAdmin(user)),
+				)
+			: await submitArtist(input.id, user.id, apiKey);
+	} catch (error) {
+		console.warn(
+			"[music-catalog] catalog job failed",
+			error instanceof Error ? error.message : "Database operation failed",
+		);
+		return reply(503, { status: "temporarily_unavailable" });
+	} finally {
+		if (token)
+			await admin.rpc("release_music_catalog_job", {
+				p_kind: input.kind,
+				p_key: input.id,
+				p_token: token,
+			});
+	}
+});

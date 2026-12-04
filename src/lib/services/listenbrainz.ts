@@ -8,7 +8,15 @@
  */
 
 import packageJson from "../../../package.json";
-import { getCatalogTrack } from "../music/catalog";
+import {
+	contributeCatalogVideo,
+	getCatalogTrack,
+	shouldCheckCatalogMatch,
+} from "../music/catalog";
+import {
+	type MusicBrainzRecording as MbRecording,
+	recordingScore,
+} from "../music/recording-match";
 import { LruCache } from "../utils/lru-cache";
 import { isVideoId } from "../youtube/youtube.utils";
 import {
@@ -59,17 +67,6 @@ function writeCache<T>(key: string, cache: Record<string, T>) {
 	} catch {
 		// storage unavailable — memory cache still applies
 	}
-}
-
-interface MbRecording {
-	id: string;
-	title?: string;
-	length?: number;
-	"artist-credit"?: Array<{
-		name?: string;
-		artist?: { id?: string; name?: string };
-	}>;
-	releases?: Array<{ id: string }>;
 }
 
 let mbQueue: Promise<unknown> = Promise.resolve();
@@ -270,10 +267,6 @@ async function findArtistName(artistName: string): Promise<string | null> {
 	return name;
 }
 
-/** Penalize instrumental/karaoke-style qualifiers when the query lacks them. */
-const VERSION_QUALIFIER =
-	/\b(?:instrumental|off\s?vocal|offvocal|karaoke|acapella|a\s?cappella|backing\s?track|tv\s?size|tv\s?ver(?:sion)?|game\s?ver(?:sion)?|movie\s?ver(?:sion)?|short\s?ver(?:sion)?|remix|cover)\b/i;
-
 /**
  * Whether the recording's artist credit names one of the wanted artists.
  * Wanted names are split ("A & B", "A, B") and compared folded, so spacing
@@ -298,27 +291,6 @@ function creditsArtist(rec: MbRecording, names: string[]): boolean {
 	});
 }
 
-function recordingScore(
-	rec: MbRecording,
-	trackName: string,
-	durationSec: number,
-): number {
-	let score = 0;
-	const recTitle = (rec.title ?? "").toLowerCase().trim();
-	const query = trackName.toLowerCase().trim();
-	if (recTitle === query) score += 120;
-	else if (recTitle.includes(query) || query.includes(recTitle)) score += 50;
-	if (VERSION_QUALIFIER.test(recTitle) && !VERSION_QUALIFIER.test(query)) {
-		score -= 100;
-	}
-	if (rec.length !== undefined && durationSec > 0) {
-		const diff = Math.abs(rec.length - durationSec * 1000);
-		if (diff <= 3000) score += 40;
-		else score -= Math.min(120, diff / 1000);
-	}
-	return score;
-}
-
 /**
  * Finds the MusicBrainz recording for a track. `trackName` is the parsed
  * main title and `artistName` the primary credit; the artist is resolved to
@@ -341,25 +313,38 @@ export async function findRecording(
 	const key =
 		`${artistName}::${trackName}::${[...featuringArtists].sort().join(",")}`.toLowerCase();
 	const memory = memoryCache.get(key);
+	const stored = readCache<RecordingMbids>(MBID_CACHE_KEY)[key];
 	if (isVideoId(videoId)) {
 		const linked = await getCatalogTrack(videoId).catch(() => null);
 		if (linked?.recording) {
-			const local = memory ?? readCache<RecordingMbids>(MBID_CACHE_KEY)[key];
-			const primary = linked.artist?.musicbrainzId;
-			if (local?.recording === linked.recording) {
-				return primary && !local.artists?.length
-					? { ...local, artists: [primary] }
-					: local;
-			}
+			if (!linked.recordingCheckedAt) void contributeCatalogVideo(videoId);
+			const local = memory ?? stored;
+			const sameRecording =
+				local?.recording === linked.recording ? local : undefined;
+			const artists = [
+				...new Set([
+					...(linked.credits ?? []).flatMap(
+						({ musicbrainzId }) => musicbrainzId ?? [],
+					),
+					...(linked.artist?.musicbrainzId
+						? [linked.artist.musicbrainzId]
+						: []),
+					...(!linked.editedAt ? (sameRecording?.artists ?? []) : []),
+				]),
+			];
 			return {
 				recording: linked.recording,
-				...(primary ? { artists: [primary] } : {}),
+				...(sameRecording?.release ? { release: sameRecording.release } : {}),
+				...(artists.length ? { artists } : {}),
 			};
 		}
+		if (linked?.editedAt) return null;
+		if (!shouldCheckCatalogMatch(linked?.recordingCheckedAt))
+			return memory ?? stored ?? null;
+		void contributeCatalogVideo(videoId);
 	}
 	if (memory !== undefined) return memory;
 	if (failedLookups.has(key)) return null;
-	const stored = readCache<RecordingMbids>(MBID_CACHE_KEY)[key];
 	if (stored) {
 		memoryCache.set(key, stored);
 		return stored;

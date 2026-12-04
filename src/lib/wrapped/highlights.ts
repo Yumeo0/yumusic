@@ -4,7 +4,8 @@ import type { DeckSource } from "../player/playback-deck";
 import { IS_MOBILE } from "../utils/tauri";
 import { isVideoId } from "../youtube/youtube.utils";
 
-export const WRAPPED_ANALYZER = "harmonix-fold0-v1";
+export { WRAPPED_ANALYZER } from "../music/catalog-policy";
+
 const LABELS = ["chorus", "verse", "bridge", "solo", "inst", "start"] as const;
 const MAX_DURATION_MS = 480_000;
 const MAX_AUDIO_BYTES = 32 * 1024 * 1024;
@@ -58,14 +59,21 @@ export function isSavedWrappedCue(value: unknown): value is SavedWrappedCue {
 	);
 }
 
+export function compatibleWrappedHighlight(
+	highlight: WrappedHighlight | undefined,
+	duration: number,
+) {
+	if (!highlight) return;
+	if (duration > 0 && Math.abs(highlight.durationMs / 1000 - duration) > 3)
+		return;
+	return highlight;
+}
+
 export function wrappedPreviewStart(
 	highlight: WrappedHighlight | undefined,
 	duration: number,
 ) {
-	if (!highlight) return 0;
-	if (duration > 0 && Math.abs(highlight.durationMs / 1000 - duration) > 3)
-		return 0;
-	return highlight.startMs / 1000;
+	return (compatibleWrappedHighlight(highlight, duration)?.startMs ?? 0) / 1000;
 }
 
 export async function canAnalyzeWrappedAudio() {

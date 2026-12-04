@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { YTNodes } from "youtubei.js/web";
+import { CATALOG_METADATA_VERSION } from "../music/catalog";
 import type { PlaylistTrack } from "../music/playlist";
 import * as playlistApi from "./playlist-api";
 import { createPlaylistPageMerge, loadPlaylistView } from "./playlist-data";
@@ -26,6 +27,23 @@ function page(ids: string[], hasContinuation: boolean) {
 		has_continuation: hasContinuation,
 	} as unknown as playlistApi.Playlist;
 }
+
+test("refresh keeps cached catalog title and ordered credits on matching rows", () => {
+	const original = track("catalog0001", "entry");
+	const enriched = {
+		...original,
+		title: "Cleaned title",
+		artist: "Singer, Guest",
+		artists: [{ name: "Singer" }, { name: "Guest" }],
+		catalogMetadataVersion: CATALOG_METADATA_VERSION,
+		upload: false,
+	};
+	const merge = createPlaylistPageMerge([enriched]);
+	merge.append([{ ...original, thumbnail: "new artwork" }]);
+	expect(merge.snapshot(true)).toMatchObject([
+		{ ...enriched, thumbnail: "new artwork" },
+	]);
+});
 
 test("refresh adds and removes tracks while later playlist pages are pending", async () => {
 	const first = "first000001";

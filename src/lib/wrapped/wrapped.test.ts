@@ -1,6 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { strToU8, zipSync } from "fflate";
 import { type Innertube, YTNodes } from "youtubei.js/web";
+import * as musicCatalog from "../music/catalog";
 import * as trackSource from "../player/track-source";
 import * as youtubeSession from "../youtube/client-session";
 import {
@@ -467,10 +468,19 @@ test("generation saves shared chorus timing for the exact soundtrack video", asy
 		durationMs: 180_000,
 		label: "chorus",
 	} as const;
-	const lookup = spyOn(catalog, "lookupWrappedCatalog").mockResolvedValue([
-		{ song, highlight },
+	const lookup = spyOn(musicCatalog, "lookupCatalogTracks").mockResolvedValue([
+		{
+			videoId: song.id,
+			title: song.title,
+			artistCredit: song.artist,
+			credits: [{ name: song.artist }],
+			metadataVersion: musicCatalog.CATALOG_METADATA_VERSION,
+			highlight,
+		},
 	]);
 	const prepare = spyOn(trackSource, "prepareTrackSource");
+	const supported = spyOn(highlights, "canAnalyzeWrappedAudio");
+	const contribute = spyOn(musicCatalog, "contributeCatalogVideo");
 	const runtime = Object.getOwnPropertyDescriptor(globalThis, "isTauri");
 	Object.defineProperty(globalThis, "isTauri", {
 		configurable: true,
@@ -485,8 +495,8 @@ test("generation saves shared chorus timing for the exact soundtrack video", asy
 			listens: [
 				{
 					at: range.start + 10,
-					title: song.title,
-					trackName: song.title,
+					title: "Unprocessed video title",
+					trackName: "Unprocessed video title",
 					videoId: song.id,
 					credit: song.artist,
 					artists: [{ name: song.artist }],
@@ -496,15 +506,120 @@ test("generation saves shared chorus timing for the exact soundtrack video", asy
 			metadata: new WrappedMetadata(),
 			progress: () => undefined,
 			signal: new AbortController().signal,
+			owner: "wrapped-owner",
 		});
 		const reopened = readWrappedSnapshot(JSON.parse(JSON.stringify(snapshot)));
 		expect(reopened.soundtrack).toHaveLength(1);
 		expect(reopened.soundtrack?.[0]).toMatchObject({ song, highlight });
 		expect(prepare).not.toHaveBeenCalled();
+		expect(supported).not.toHaveBeenCalled();
+		expect(contribute).not.toHaveBeenCalled();
 		expect(lookup).toHaveBeenCalledTimes(1);
+		expect(lookup.mock.calls[0]?.[0]).toMatchObject({
+			videoIds: [song.id],
+			analyzer: highlights.WRAPPED_ANALYZER,
+		});
 	} finally {
 		lookup.mockRestore();
 		prepare.mockRestore();
+		supported.mockRestore();
+		contribute.mockRestore();
+		if (runtime) Object.defineProperty(globalThis, "isTauri", runtime);
+		else Reflect.deleteProperty(globalThis, "isTauri");
+	}
+});
+
+test("generation contributes compatible timing for the redirected media ID", async () => {
+	const range = wrappedRange("2024", "", "");
+	if (!range?.start) throw new Error("Missing range");
+	const originalId = "abcdefghijk";
+	const song = {
+		id: "lmnopqrstuv",
+		title: "Album track",
+		artist: "Artist",
+		thumbnail: "",
+	};
+	const highlight = {
+		startMs: 42_500,
+		endMs: 66_000,
+		durationMs: 180_000,
+		label: "chorus",
+	} as const;
+	const lookup = spyOn(catalog, "lookupWrappedCatalog").mockImplementation(
+		async (tracks) =>
+			tracks.some(({ videoId }) => videoId === song.id)
+				? [{ song, highlight: { ...highlight, durationMs: 200_000 } }]
+				: [],
+	);
+	const prepare = spyOn(trackSource, "prepareTrackSource").mockImplementation(
+		async (_song, _options, consume) => ({
+			track: { song },
+			prepared: await consume({
+				kind: "file",
+				path: "downloaded-track",
+				duration: 180,
+				videoId: song.id,
+			}),
+		}),
+	);
+	const supported = spyOn(
+		highlights,
+		"canAnalyzeWrappedAudio",
+	).mockResolvedValue(true);
+	const analyze = spyOn(highlights, "analyzeWrappedAudio").mockResolvedValue(
+		highlight,
+	);
+	const contribute = spyOn(
+		musicCatalog,
+		"contributeCatalogVideo",
+	).mockResolvedValue(undefined);
+	const runtime = Object.getOwnPropertyDescriptor(globalThis, "isTauri");
+	Object.defineProperty(globalThis, "isTauri", {
+		configurable: true,
+		value: true,
+	});
+	try {
+		const signal = new AbortController().signal;
+		const { snapshot } = await generateWrapped({
+			username: user,
+			token: "",
+			range,
+			sections: ["songs"],
+			listens: [
+				{
+					at: range.start + 10,
+					title: "Music video",
+					trackName: "Music video",
+					videoId: originalId,
+					credit: song.artist,
+					artists: [{ name: song.artist }],
+					durationSeconds: 180,
+				},
+			],
+			metadata: new WrappedMetadata(),
+			progress: () => undefined,
+			signal,
+			owner: "wrapped-owner",
+		});
+		expect(snapshot.soundtrack?.[0]).toMatchObject({ song, highlight });
+		expect(
+			lookup.mock.calls.map(([tracks]) => tracks.map(({ videoId }) => videoId)),
+		).toEqual([[originalId], [song.id]]);
+		expect(analyze).toHaveBeenCalledTimes(1);
+		expect(contribute.mock.calls).toEqual([
+			[
+				song.id,
+				{ ...highlight, analyzer: highlights.WRAPPED_ANALYZER },
+				signal,
+				"wrapped-owner",
+			],
+		]);
+	} finally {
+		lookup.mockRestore();
+		prepare.mockRestore();
+		supported.mockRestore();
+		analyze.mockRestore();
+		contribute.mockRestore();
 		if (runtime) Object.defineProperty(globalThis, "isTauri", runtime);
 		else Reflect.deleteProperty(globalThis, "isTauri");
 	}

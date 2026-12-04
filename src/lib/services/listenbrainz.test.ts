@@ -57,8 +57,12 @@ describe("findRecording artist resolution", () => {
 		const recording = "1415eedb-4249-44f4-8651-7f38cb46577f";
 		const artist = "c902f8a9-d4a7-4e31-b764-34b8edc108e4";
 		const lookup = spyOn(catalog, "getCatalogTrack").mockResolvedValue({
+			videoId: "abcdefghijk",
+			title: "Catalog song",
+			artistCredit: "Catalog artist",
 			recording,
 			artist: { name: "Catalog artist", musicbrainzId: artist },
+			credits: [{ name: "Catalog artist", musicbrainzId: artist }],
 		});
 		const previouslyMatched = "ceac13ed-3a5d-4c79-a138-2401b8c17b41";
 		store.set(

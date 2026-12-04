@@ -12,6 +12,9 @@ export interface Song {
 	duration?: string;
 	/** Uploader description; its credits refine the title and artist. */
 	description?: string;
+	/** Version of the shared title and credits applied for this video. */
+	catalogMetadataVersion?: number;
+	catalogEditedAt?: string;
 	/**
 	 * Uploader video without a music release behind it (no album). A plain
 	 * "Artist - Song" title such as "かめりあ - Towards the Horizon" stays whole.
