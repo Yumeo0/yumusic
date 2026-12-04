@@ -7,6 +7,7 @@ type CatalogMetadata = Pick<
 	Song,
 	| "id"
 	| "title"
+	| "alternativeTitles"
 	| "artist"
 	| "artists"
 	| "catalogMetadataVersion"
@@ -34,6 +35,7 @@ export function catalogSongEnrichment(
 		catalog: {
 			id: track.videoId,
 			title: track.title,
+			alternativeTitles: track.alternativeTitles,
 			artist: track.artistCredit,
 			artists: track.credits.map(({ name, youtubeId }) => ({
 				name,
@@ -80,6 +82,7 @@ export function applySongEnrichment<S extends Song>(
 		return {
 			...song,
 			title: catalog.title,
+			alternativeTitles: catalog.alternativeTitles,
 			artist,
 			artists,
 			artistId: catalog.artists?.length

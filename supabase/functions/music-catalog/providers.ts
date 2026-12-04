@@ -1,3 +1,4 @@
+import { catalogAliases } from "../../../src/lib/music/catalog-aliases.ts";
 import { WRAPPED_ANALYZER } from "../../../src/lib/music/catalog-policy.ts";
 import { mbid } from "../../../src/lib/music/musicbrainz.ts";
 import {
@@ -12,8 +13,10 @@ import {
 } from "../../../src/lib/music/song-title-metadata.ts";
 import { applySongDescription } from "../../../src/lib/utils/description.ts";
 import {
+	artistNameVariants,
 	creditedVideoArtist,
 	formatArtistName,
+	formatTitleParts,
 } from "../../../src/lib/utils/title.ts";
 
 export const channelIdPattern = /^UC[A-Za-z0-9_-]{22}$/;
@@ -39,6 +42,7 @@ type SourceDetails = {
 		customUrl?: string;
 	};
 	contentDetails?: { duration?: string };
+	localizations?: Record<string, { title?: string }>;
 };
 
 type Credit = { name: string; channelId?: string; artistMbid?: string };
@@ -80,7 +84,9 @@ export async function fetchPublicSource(
 	const params = new URLSearchParams({
 		id,
 		part:
-			kind === "videos" ? "snippet,status,contentDetails" : "snippet,status",
+			kind === "videos"
+				? "snippet,status,contentDetails,localizations"
+				: "snippet,status,localizations",
 		key: apiKey,
 	});
 	const response = await fetch(
@@ -119,6 +125,53 @@ export function catalogArtistName(name: string | undefined): string {
 	return formatArtistName(name?.replace(/\s+-\s+Topic$/i, "") ?? "").slice(
 		0,
 		512,
+	);
+}
+
+function localizedTitles(source: SourceDetails) {
+	return Object.values(source.localizations ?? {}).flatMap(({ title }) =>
+		typeof title === "string" ? [title] : [],
+	);
+}
+
+export function sourceArtistAliases(source: SourceDetails, name: string) {
+	return catalogAliases(
+		[source.snippet?.title ?? "", ...localizedTitles(source)].flatMap((title) =>
+			artistNameVariants(title.replace(/\s+-\s+Topic$/i, "")),
+		),
+		name,
+	);
+}
+
+export function sourceSongAliases(
+	source: SourceDetails,
+	song: SourceSong & { titleMetadata: SongTitleMetadata },
+	recording?: MusicBrainzRecording,
+) {
+	const { original, translation } = song.titleMetadata.titles;
+	const localizations = localizedTitles(source)
+		.filter((title) => title.trim() !== song.sourceTitle)
+		.flatMap((title) =>
+			(["original", "translation"] as const).map(
+				(mode) =>
+					formatTitleParts(
+						title,
+						mode,
+						true,
+						song.credits[0]?.name,
+						song.upload !== false,
+					).main,
+			),
+		);
+	return catalogAliases(
+		[
+			original,
+			translation,
+			...localizations,
+			recording?.title,
+			...(recording?.aliases ?? []).map(({ name }) => name),
+		],
+		song.title,
 	);
 }
 
@@ -300,7 +353,7 @@ export async function findPublicRecording(
 		};
 	if (ids.length === 1) {
 		const recording = await get<MusicBrainzRecording>(`recording/${ids[0]}`, {
-			inc: "artist-credits",
+			inc: "artist-credits+aliases",
 		});
 		if (!recording || !mbid(recording.id))
 			throw new Error("MusicBrainz returned an invalid recording");

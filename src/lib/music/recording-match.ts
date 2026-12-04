@@ -3,6 +3,7 @@ export type MusicBrainzRecording = {
 	title?: string;
 	length?: number;
 	disambiguation?: string;
+	aliases?: Array<{ name?: string }>;
 	"artist-credit"?: Array<{
 		name?: string;
 		artist?: { id?: string; name?: string };

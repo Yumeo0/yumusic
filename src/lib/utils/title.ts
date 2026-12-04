@@ -135,6 +135,28 @@ export function translatedArtistName(name: string): string {
 	return formatArtistName(splitDualTitle(name)?.translation ?? name);
 }
 
+/** Alternate names explicitly paired in a channel label. */
+export function artistNameVariants(name: string): string[] {
+	const channel = name.trim().match(CHANNEL_NAME);
+	if (channel) {
+		const [, prefix, suffix] = channel;
+		if (
+			(isLatinName(prefix) && NON_LATIN.test(suffix)) ||
+			(NON_LATIN.test(prefix) && isLatinName(suffix))
+		)
+			return [formatArtistName(prefix), formatArtistName(suffix)];
+	}
+	const alias = name.match(ALIAS_NAME);
+	if (alias && CHANNEL_MARKER.test(alias[1]))
+		return [formatArtistName(alias[1]), formatArtistName(alias[2])];
+	// A spaced dash on an artist channel often introduces agency branding.
+	const dual =
+		name.includes("/") || name.includes("／") ? splitDualTitle(name) : null;
+	return dual
+		? [formatArtistName(dual.original), formatArtistName(dual.translation)]
+		: [formatArtistName(name)];
+}
+
 /** Case-insensitive comparison key for artist credits. */
 function artistKey(name: string): string {
 	return name.trim().toLowerCase();

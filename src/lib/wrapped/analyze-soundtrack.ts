@@ -152,6 +152,7 @@ export async function analyzeWrappedSoundtrack(
 					: {
 							...track.song,
 							id: mediaId,
+							alternativeTitles: undefined,
 							titleMetadata: undefined,
 							classificationOverride: undefined,
 							catalogMetadataVersion: undefined,

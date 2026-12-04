@@ -20,6 +20,7 @@ export type SongCorrectionData = {
 	credits: CorrectionCredit[];
 	recordingMbid?: string | null;
 	classification?: SongClassification | null;
+	alternativeTitles?: string[];
 };
 export type SongCorrection = SongCorrectionData & { reason: string };
 export type SongCatalogSnapshot = SongCorrectionData & {
@@ -38,6 +39,7 @@ export type CatalogArtistEntry = {
 	channelId: string | null;
 	name: string;
 	musicbrainzId: string | null;
+	alternativeNames: string[];
 };
 export type CatalogCorrectionEntry = {
 	id: string;
@@ -78,6 +80,7 @@ export type CatalogAction =
 	| "trust"
 	| "untrust"
 	| "save-artist"
+	| "save-artist-aliases"
 	| "clear-artist"
 	| "clear-song"
 	| "approve-timing"
@@ -95,6 +98,10 @@ const errors: Record<string, string> = {
 	invalid_fields: "Check the text fields and try again.",
 	invalid_credits: "Enter at least one artist credit.",
 	invalid_classification: "Check the version labels and credits and try again.",
+	invalid_aliases:
+		"Enter up to 32 alternatives with at most 512 characters each.",
+	request_too_large:
+		"The correction is too long. Shorten the details and try again.",
 	invalid_id: "Check the YouTube ID and try again.",
 	invalid_musicbrainz_id: "Check the MusicBrainz ID and try again.",
 	missing: "This catalog entry no longer exists.",

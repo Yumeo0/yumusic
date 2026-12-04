@@ -16,6 +16,8 @@ export type Database = {
 		Tables: {
 			music_catalog_artist_channels: {
 				Row: {
+					alternative_names: string[] | null;
+					alternative_names_override: string[] | null;
 					edited_at: string | null;
 					artist_id: string | null;
 					checked_at: string | null;
@@ -24,6 +26,8 @@ export type Database = {
 					youtube_id: string;
 				};
 				Insert: {
+					alternative_names?: string[] | null;
+					alternative_names_override?: string[] | null;
 					artist_id?: string | null;
 					checked_at?: string | null;
 					name: string;
@@ -45,18 +49,21 @@ export type Database = {
 			};
 			music_catalog_artists: {
 				Row: {
+					alternative_names: string[] | null;
 					id: string;
 					musicbrainz_id: string | null;
 					name: string;
 					youtube_id: string | null;
 				};
 				Insert: {
+					alternative_names?: string[] | null;
 					id?: string;
 					musicbrainz_id?: string | null;
 					name: string;
 					youtube_id?: string | null;
 				};
 				Update: {
+					alternative_names?: string[] | null;
 					musicbrainz_id?: string | null;
 					youtube_id?: string | null;
 				};
@@ -120,6 +127,8 @@ export type Database = {
 			};
 			music_catalog_songs: {
 				Row: {
+					alternative_titles: string[] | null;
+					alternative_titles_override: string[] | null;
 					edited_at: string | null;
 					artist_credit: string;
 					artist_id: string | null;
@@ -136,6 +145,8 @@ export type Database = {
 					youtube_id: string;
 				};
 				Insert: {
+					alternative_titles?: string[] | null;
+					alternative_titles_override?: string[] | null;
 					edited_at?: string | null;
 					artist_credit: string;
 					artist_id?: string | null;
@@ -334,6 +345,16 @@ export type Database = {
 					p_highlight: Json;
 					p_metadata: Json;
 					p_trusted: boolean;
+					p_youtube_id: string;
+				};
+				Returns: undefined;
+			};
+			publish_music_catalog_artist_names: {
+				Args: {
+					p_alternative_names: string[];
+					p_match_checked: boolean;
+					p_musicbrainz_id: string | null;
+					p_name: string;
 					p_youtube_id: string;
 				};
 				Returns: undefined;

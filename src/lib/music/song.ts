@@ -6,6 +6,7 @@ import type {
 export interface Song {
 	id: string;
 	title: string;
+	alternativeTitles?: string[];
 	artist: string;
 	/** Room username that added this particular queue entry. */
 	addedBy?: string;

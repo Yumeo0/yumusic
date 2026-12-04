@@ -26,9 +26,9 @@ import { Alert, AlertAction, AlertTitle } from "@/components/ui/alert";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { usePlayer, usePlayerControls } from "@/contexts/player-context";
 import {
+	catalogArtistNeedsEnrichment,
 	contributeCatalogArtist,
 	getCatalogArtist,
-	shouldCheckCatalogMatch,
 } from "@/lib/music/catalog";
 import type { Song } from "@/lib/music/song";
 import { shuffleFrom } from "@/lib/player/shuffle";
@@ -100,11 +100,7 @@ function ArtistDetails({ id }: { id: string }) {
 			let link = await getCatalogArtist(id);
 			if (cancelled) return;
 			setMusicbrainzId(link?.musicbrainzId);
-			if (
-				hasArtist &&
-				(!link?.musicbrainzId || !link.checkedAt) &&
-				shouldCheckCatalogMatch(link?.checkedAt)
-			) {
+			if (hasArtist && catalogArtistNeedsEnrichment(link)) {
 				await contributeCatalogArtist(id);
 				if (cancelled) return;
 				link = await getCatalogArtist(id);

@@ -25,6 +25,7 @@ import {
 	readSongClassification,
 } from "@/lib/music/song-title-metadata";
 import { showToast } from "@/lib/stores/toast";
+import { CatalogAliasField, catalogAliasLines } from "./catalog-alias-field";
 import {
 	CatalogClassificationFields,
 	classificationDraft,
@@ -53,6 +54,10 @@ export function CatalogEditDialog({
 }) {
 	const id = useId();
 	const [title, setTitle] = useState(initial?.title ?? song.title);
+	const [originalAliases, setOriginalAliases] = useState(
+		(initial?.alternativeTitles ?? song.alternativeTitles ?? []).join("\n"),
+	);
+	const [aliasText, setAliasText] = useState(originalAliases);
 	const [credits, setCredits] = useState(() => {
 		const source = initial?.credits.length
 			? initial.credits
@@ -110,6 +115,11 @@ export function CatalogEditDialog({
 			}
 			setRecording(track?.recording ?? "");
 			if (track) setEditedAt(track.editedAt ?? null);
+			if (track?.alternativeTitles) {
+				const aliases = track.alternativeTitles.join("\n");
+				setOriginalAliases(aliases);
+				setAliasText(aliases);
+			}
 			const published = track?.classificationOverride ?? track?.titleMetadata;
 			if (published) {
 				const draft = classificationDraft(published);
@@ -156,6 +166,9 @@ export function CatalogEditDialog({
 						catalogMusicBrainzInput(artistMbid ?? "", "artist") ?? undefined,
 				})),
 				...(changedClassification && { classification: version }),
+				...(aliasText !== originalAliases && {
+					alternativeTitles: catalogAliasLines(aliasText),
+				}),
 			};
 			const { status } = await submitSongCorrection(
 				song.id,
@@ -253,6 +266,12 @@ export function CatalogEditDialog({
 												value={title}
 											/>
 										</Field>
+										<CatalogAliasField
+											disabled={loading || saving}
+											kind="titles"
+											onChange={setAliasText}
+											value={aliasText}
+										/>
 										<CatalogClassificationFields
 											disabled={loading || saving}
 											onChange={setClassification}

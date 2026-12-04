@@ -4,9 +4,14 @@ import {
 	ChevronRight,
 	ExternalLink,
 	Search,
+	Trash2,
 } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, Fragment, useEffect, useState } from "react";
 import { Link, Navigate } from "react-router-dom";
+import {
+	CatalogAliasField,
+	catalogAliasLines,
+} from "@/components/song/catalog-alias-field";
 import { CatalogEditDialog } from "@/components/song/catalog-edit-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -76,8 +81,8 @@ function ReferenceLink({
 			rel="noreferrer"
 			target="_blank"
 		>
-			{children}
-			<ExternalLink aria-hidden className="size-3" />
+			<span className="min-w-0 wrap-anywhere">{children}</span>
+			<ExternalLink aria-hidden className="size-3 shrink-0" />
 		</a>
 	);
 }
@@ -85,36 +90,43 @@ function ReferenceLink({
 const youtubeVideo = (id: string) => `https://music.youtube.com/watch?v=${id}`;
 const recordingLink = (id: string) => `https://musicbrainz.org/recording/${id}`;
 
+function BackToSettings() {
+	return (
+		<Button
+			aria-label="Back to settings"
+			render={<Link to="/settings" />}
+			size="sm"
+			title="Back to settings"
+			variant="ghost"
+		>
+			<ArrowLeft data-icon="inline-start" />
+			<span className="hidden @lg/catalog:inline">Settings</span>
+		</Button>
+	);
+}
+
 export default function CatalogAdminPage() {
 	const [settings] = useSettings();
 	const owner = useCatalogAdmin(settings.developerMode);
 	if (!settings.developerMode) return <Navigate replace to="/settings" />;
 	return (
-		<main className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-6 sm:px-8">
-			<header className="flex flex-col gap-3">
-				<Button
-					className="self-start"
-					render={<Link to="/settings" />}
-					size="sm"
-					variant="ghost"
-				>
-					<ArrowLeft data-icon="inline-start" />
-					Settings
-				</Button>
-				<h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">
-					Music catalog
-				</h1>
-			</header>
+		<section
+			aria-label="Catalog administration"
+			className="@container/catalog w-full min-w-0"
+		>
 			{owner ? (
 				<CatalogBrowser key={owner} owner={owner} />
 			) : (
-				<p className="text-sm text-muted-foreground" role="status">
-					{owner === undefined
-						? "Checking catalog access…"
-						: "Sign in to account sync with the administrator Google account."}
-				</p>
+				<div className="flex flex-col items-start gap-4 px-3 py-4 sm:px-6">
+					<BackToSettings />
+					<p className="text-sm text-muted-foreground" role="status">
+						{owner === undefined
+							? "Checking catalog access…"
+							: "Sign in to account sync with the administrator Google account."}
+					</p>
+				</div>
 			)}
-		</main>
+		</section>
 	);
 }
 
@@ -199,27 +211,33 @@ function CatalogBrowser({ owner }: { owner: string }) {
 	}
 
 	return (
-		<Tabs onValueChange={switchSection} value={section}>
-			<TabsList
-				aria-label="Catalog section"
-				className="h-auto max-w-full flex-wrap justify-start"
-				variant="line"
+		<Tabs
+			className="min-w-0 gap-0"
+			onValueChange={switchSection}
+			value={section}
+		>
+			<header className="flex flex-wrap items-center justify-between gap-x-2 border-b border-border px-3 pt-1 sm:px-6">
+				<TabsList
+					aria-label="Catalog section"
+					className="h-auto max-w-full flex-wrap justify-start"
+					variant="line"
+				>
+					{Object.entries(sections).map(([id, name]) => (
+						<TabsTrigger className="px-1.5 sm:px-3" key={id} value={id}>
+							{name}
+						</TabsTrigger>
+					))}
+				</TabsList>
+				<div className="ml-auto">
+					<BackToSettings />
+				</div>
+			</header>
+			<TabsContent
+				className="flex min-w-0 flex-col gap-4 px-3 py-4 sm:px-6"
+				value={section}
 			>
-				{Object.entries(sections).map(([id, name]) => (
-					<TabsTrigger key={id} value={id}>
-						{name}
-					</TabsTrigger>
-				))}
-			</TabsList>
-			<TabsContent className="flex flex-col gap-5" value={section}>
-				{section === "users" && (
-					<p className="text-sm text-muted-foreground">
-						Trusted users’ future corrections and Wrapped timings publish
-						automatically.
-					</p>
-				)}
-				<form className="flex items-end gap-2" onSubmit={search}>
-					<Field className="min-w-0 max-w-lg flex-1">
+				<form className="flex w-full items-end gap-2" onSubmit={search}>
+					<Field className="min-w-0 flex-1">
 						<FieldLabel className="sr-only" htmlFor="catalog-search">
 							{labels[section]}
 						</FieldLabel>
@@ -237,6 +255,12 @@ function CatalogBrowser({ owner }: { owner: string }) {
 						Search
 					</Button>
 				</form>
+				{section === "users" && (
+					<p className="text-sm text-muted-foreground">
+						Trusted users’ future corrections and Wrapped timings publish
+						automatically.
+					</p>
+				)}
 				{actionError && (
 					<p className="text-sm text-destructive" role="alert">
 						{actionError}
@@ -260,7 +284,7 @@ function CatalogBrowser({ owner }: { owner: string }) {
 						No {sections[section].toLowerCase()} match this view.
 					</p>
 				) : (
-					<div className="divide-y divide-border border-y border-border">
+					<div className="w-full min-w-0 divide-y divide-border border-y border-border">
 						{section === "songs" &&
 							(result.rows as CatalogSongEntry[]).map((entry) => (
 								<SongRow
@@ -365,7 +389,13 @@ function CatalogBrowser({ owner }: { owner: string }) {
 	);
 }
 
-function SongDetails({ song }: { song: Partial<SongCatalogSnapshot> }) {
+function SongDetails({
+	song,
+	showEmptyAliases = false,
+}: {
+	song: Partial<SongCatalogSnapshot>;
+	showEmptyAliases?: boolean;
+}) {
 	const classification = readSongClassification(
 		song.classification ?? song.titleMetadata,
 	);
@@ -385,6 +415,13 @@ function SongDetails({ song }: { song: Partial<SongCatalogSnapshot> }) {
 			<p className="font-medium wrap-anywhere">
 				{song.title || "No title saved"}
 			</p>
+			{(!!song.alternativeTitles?.length || showEmptyAliases) && (
+				<p className="text-xs wrap-anywhere text-muted-foreground">
+					{song.alternativeTitles?.length
+						? `Alternative titles: ${song.alternativeTitles.join(" / ")}`
+						: "No alternative titles"}
+				</p>
+			)}
 			{!!song.credits?.length && (
 				<ul className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
 					{song.credits.map(({ name, channelId, artistMbid }, index) => (
@@ -429,6 +466,29 @@ function SongDetails({ song }: { song: Partial<SongCatalogSnapshot> }) {
 	);
 }
 
+function ClearEntryButton({
+	disabled,
+	label,
+	onClick,
+}: {
+	disabled: boolean;
+	label: string;
+	onClick: () => void;
+}) {
+	return (
+		<Button
+			aria-label={label}
+			disabled={disabled}
+			onClick={onClick}
+			size="icon-sm"
+			title={label}
+			variant="ghost"
+		>
+			<Trash2 aria-hidden />
+		</Button>
+	);
+}
+
 function SongRow({
 	entry,
 	edit,
@@ -440,72 +500,52 @@ function SongRow({
 	action: RunAction;
 	busy: boolean;
 }) {
-	const metadata = readSongTitleMetadata(entry.song.titleMetadata);
+	const { song } = entry;
+	const classification = readSongClassification(
+		song.classification ?? song.titleMetadata,
+	);
 	return (
-		<article className="flex flex-col gap-3 py-4 sm:flex-row sm:justify-between">
-			<div className="min-w-0 flex-1">
-				<div className="mb-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-					<ReferenceLink href={youtubeVideo(entry.videoId)}>
-						{entry.videoId}
-					</ReferenceLink>
-					{entry.song.editedAt && <Badge variant="outline">Edited</Badge>}
-					{entry.recordingStatus === "ambiguous" && (
-						<Badge variant="secondary">Ambiguous recording</Badge>
-					)}
+		<article className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 gap-y-2 py-4 @3xl/catalog:grid-cols-[minmax(0,1fr)_minmax(10rem,22%)_auto] @3xl/catalog:gap-x-6">
+			<header className="col-span-full min-w-0 @3xl/catalog:col-span-1">
+				<div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+					<h2 className="min-w-0 text-base font-semibold wrap-anywhere">
+						{song.title || "No title saved"}
+					</h2>
+					{song.editedAt && <Badge variant="outline">Edited</Badge>}
 				</div>
-				<SongDetails song={entry.song} />
-				{metadata && (
-					<details className="mt-3 text-xs text-muted-foreground">
-						<summary className="cursor-pointer text-foreground">
-							Derived metadata
-						</summary>
-						<dl className="mt-2 grid gap-2 sm:grid-cols-[auto_1fr]">
-							<dt>YouTube title</dt>
-							<dd className="wrap-anywhere">{metadata.sourceTitle}</dd>
-							{metadata.titles.translation !== metadata.titles.original && (
-								<>
-									<dt>Translated title</dt>
-									<dd className="wrap-anywhere">
-										{metadata.titles.translation}
-									</dd>
-								</>
-							)}
-							{metadata.featuredArtists.length > 0 && (
-								<>
-									<dt>Featured artists</dt>
-									<dd className="wrap-anywhere">
-										{metadata.featuredArtists.join(", ")}
-									</dd>
-								</>
-							)}
-							{metadata.durationMs > 0 && (
-								<>
-									<dt>Duration</dt>
-									<dd>{formatDuration(metadata.durationMs / 1000)}</dd>
-								</>
-							)}
-						</dl>
-					</details>
-				)}
-				{!!entry.candidates.length && (
-					<ul className="mt-3 flex flex-col gap-1 text-xs text-muted-foreground">
-						{entry.candidates.map((id) => (
-							<li className="flex flex-wrap items-center gap-2" key={id}>
-								<ReferenceLink href={recordingLink(id)}>{id}</ReferenceLink>
-								<Button
-									disabled={busy}
-									onClick={() => edit(id)}
-									size="xs"
-									variant="ghost"
-								>
-									Use recording
-								</Button>
-							</li>
+				<p className="mt-0.5 text-sm wrap-anywhere text-muted-foreground">
+					{song.credits.map(({ name }) => name).join(", ") ||
+						"No artist credits"}
+				</p>
+				{!!classification?.tags.length && (
+					<div className="mt-2 flex flex-wrap gap-1">
+						{classification.tags.map((tag) => (
+							<Badge key={tag} variant="secondary">
+								{titleTagLabels[tag]}
+							</Badge>
 						))}
-					</ul>
+					</div>
+				)}
+			</header>
+
+			<div className="flex min-w-0 flex-col items-start gap-1 self-center text-xs text-muted-foreground @3xl/catalog:self-start @3xl/catalog:pt-1.5">
+				<ReferenceLink href={youtubeVideo(entry.videoId)}>
+					YouTube video
+				</ReferenceLink>
+				{song.recordingMbid ? (
+					<ReferenceLink href={recordingLink(song.recordingMbid)}>
+						MusicBrainz recording
+					</ReferenceLink>
+				) : entry.recordingStatus === "ambiguous" ? (
+					<span className="text-foreground">Multiple MusicBrainz matches</span>
+				) : entry.recordingStatus === "no_match" ? (
+					"No MusicBrainz match"
+				) : (
+					"MusicBrainz not checked"
 				)}
 			</div>
-			<div className="flex shrink-0 flex-wrap gap-2">
+
+			<div className="flex items-center justify-end gap-1">
 				<Button
 					disabled={busy}
 					onClick={() => edit()}
@@ -514,12 +554,13 @@ function SongRow({
 				>
 					Fix details
 				</Button>
-				<Button
+				<ClearEntryButton
 					disabled={busy}
+					label="Clear song entry"
 					onClick={() => {
 						if (
 							window.confirm(
-								`Clear the catalog entry for “${entry.song.title}”? Public videos can be added again during playback.`,
+								`Clear the catalog entry for “${song.title}”? Public videos can be added again during playback.`,
 							)
 						)
 							void action(
@@ -529,13 +570,175 @@ function SongRow({
 								entry.videoId,
 							);
 					}}
-					size="sm"
-					variant="ghost"
-				>
-					Clear entry
-				</Button>
+				/>
 			</div>
+
+			<details className="group col-span-full min-w-0 text-xs">
+				<summary className="flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm py-1 font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+					<ChevronRight aria-hidden className="size-3 group-open:rotate-90" />
+					{entry.candidates.length
+						? "Metadata and recording candidates"
+						: "Song metadata"}
+				</summary>
+				<SongEntryDetails busy={busy} edit={edit} entry={entry} />
+			</details>
 		</article>
+	);
+}
+
+function SongEntryDetails({
+	entry,
+	edit,
+	busy,
+}: {
+	entry: CatalogSongEntry;
+	edit: (candidate: string) => void;
+	busy: boolean;
+}) {
+	const { song } = entry;
+	const metadata = readSongTitleMetadata(song.titleMetadata);
+	const classification = readSongClassification(
+		song.classification ?? metadata,
+	);
+	const sourceFields = [
+		{ label: "Original title", value: metadata?.sourceTitle },
+		{
+			label: "Translated title",
+			value:
+				metadata?.titles.translation !== metadata?.titles.original
+					? metadata?.titles.translation
+					: undefined,
+		},
+		{
+			label: "Duration",
+			value: metadata?.durationMs
+				? formatDuration(metadata.durationMs / 1000)
+				: undefined,
+		},
+	];
+	const songFields = [
+		{ label: "Alternative titles", value: song.alternativeTitles?.join(" / ") },
+		{ label: "Featured artists", value: metadata?.featuredArtists.join(", ") },
+		{
+			label: "Remix styles",
+			value: classification?.remixTypes
+				.map((type) => remixTypeLabels[type])
+				.join(", "),
+		},
+		{
+			label: "Versions",
+			value: classification?.versions
+				.filter(
+					(version) => !classification.tags.some((tag) => tag === version),
+				)
+				.join(", "),
+		},
+		{ label: "Mix names", value: classification?.mixNames.join(", ") },
+		{
+			label: "Version credits",
+			value: classification?.credits
+				.flatMap(({ tag, author }) =>
+					author ? [`${titleTagLabels[tag]} by ${author}`] : [],
+				)
+				.join(", "),
+		},
+	];
+	return (
+		<div className="mt-1 grid gap-x-6 gap-y-4 rounded-lg border border-border bg-muted/25 p-3 @2xl/catalog:grid-cols-2 sm:p-4">
+			<section className="min-w-0">
+				<h3 className="mb-2 text-sm font-medium">YouTube source</h3>
+				<dl className="grid grid-cols-[7rem_minmax(0,1fr)] gap-x-2 gap-y-1.5 text-muted-foreground">
+					<dt>Video ID</dt>
+					<dd className="wrap-anywhere text-foreground">{entry.videoId}</dd>
+					{sourceFields.map(
+						({ label, value }) =>
+							value && (
+								<Fragment key={label}>
+									<dt>{label}</dt>
+									<dd className="wrap-anywhere text-foreground">{value}</dd>
+								</Fragment>
+							),
+					)}
+				</dl>
+			</section>
+			{(song.credits.length > 0 || songFields.some(({ value }) => value)) && (
+				<section className="min-w-0">
+					<h3 className="mb-2 text-sm font-medium">Credits and versions</h3>
+					<dl className="grid grid-cols-[7rem_minmax(0,1fr)] gap-x-2 gap-y-1.5 text-muted-foreground">
+						{song.credits.length > 0 && (
+							<>
+								<dt>Artist credits</dt>
+								<dd>
+									<ul className="grid gap-1">
+										{song.credits.map(
+											({ name, channelId, artistMbid }, index) => (
+												<li
+													className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5"
+													// biome-ignore lint/suspicious/noArrayIndexKey: stored credit positions disambiguate repeated names
+													key={`${name}-${channelId ?? ""}-${index}`}
+												>
+													<span className="wrap-anywhere text-foreground">
+														{name}
+													</span>
+													{channelId && (
+														<ReferenceLink
+															href={`https://www.youtube.com/channel/${channelId}`}
+														>
+															YouTube
+														</ReferenceLink>
+													)}
+													{artistMbid && (
+														<ReferenceLink
+															href={`https://musicbrainz.org/artist/${artistMbid}`}
+														>
+															MusicBrainz
+														</ReferenceLink>
+													)}
+												</li>
+											),
+										)}
+									</ul>
+								</dd>
+							</>
+						)}
+						{songFields.map(
+							({ label, value }) =>
+								value && (
+									<Fragment key={label}>
+										<dt>{label}</dt>
+										<dd className="wrap-anywhere text-foreground">{value}</dd>
+									</Fragment>
+								),
+						)}
+					</dl>
+				</section>
+			)}
+			{entry.candidates.length > 0 && (
+				<section className="col-span-full min-w-0 border-t border-border pt-3">
+					<h3 className="mb-2 text-sm font-medium">
+						MusicBrainz recording candidates
+					</h3>
+					<ul className="flex flex-col gap-1 text-muted-foreground">
+						{entry.candidates.map((id) => (
+							<li
+								className="flex flex-wrap items-center gap-x-3 gap-y-1"
+								key={id}
+							>
+								<ReferenceLink href={recordingLink(id)}>{id}</ReferenceLink>
+								<Button
+									disabled={busy}
+									onClick={() => edit(id)}
+									size="xs"
+									variant="outline"
+								>
+									Use recording
+								</Button>
+							</li>
+						))}
+					</ul>
+				</section>
+			)}
+		</div>
 	);
 }
 
@@ -576,8 +779,12 @@ function CorrectionRow({
 				<div className="rounded-lg border border-border bg-muted/25 p-3">
 					<h2 className="mb-1 text-xs text-muted-foreground">Correction</h2>
 					<SongDetails
+						showEmptyAliases={entry.proposed.alternativeTitles?.length === 0}
 						song={{
 							...entry.proposed,
+							alternativeTitles:
+								entry.proposed.alternativeTitles ??
+								entry.before.alternativeTitles,
 							classification:
 								entry.proposed.classification ?? entry.before.classification,
 							titleMetadata: entry.before.titleMetadata,
@@ -634,26 +841,39 @@ function ArtistRow({
 	const [editing, setEditing] = useState(false);
 	const [name, setName] = useState(entry.name);
 	const [mbid, setMbid] = useState(entry.musicbrainzId ?? "");
+	const savedAliases = (entry.alternativeNames ?? []).join("\n");
+	const [aliasText, setAliasText] = useState(savedAliases);
 	async function save(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
-		if (
-			await action(
-				"save-artist",
-				{
-					channelId: entry.channelId,
-					name,
-					musicbrainzId: catalogMusicBrainzInput(mbid, "artist"),
-				},
-				"Artist link saved",
-			)
-		)
-			setEditing(false);
+		const alternativeNames = catalogAliasLines(aliasText);
+		const saved = entry.channelId
+			? await action(
+					"save-artist",
+					{
+						channelId: entry.channelId,
+						name,
+						musicbrainzId: catalogMusicBrainzInput(mbid, "artist"),
+						...(aliasText !== savedAliases && { alternativeNames }),
+					},
+					"Artist details saved",
+				)
+			: await action(
+					"save-artist-aliases",
+					{ id: entry.id, alternativeNames },
+					"Alternative names saved",
+				);
+		if (saved) setEditing(false);
 	}
 	return (
 		<article className="flex flex-col gap-3 py-4">
 			<div className="flex flex-col gap-3 sm:flex-row sm:justify-between">
 				<div className="min-w-0">
 					<p className="text-sm font-medium wrap-anywhere">{entry.name}</p>
+					{!!entry.alternativeNames?.length && (
+						<p className="mt-1 text-sm wrap-anywhere text-muted-foreground">
+							{entry.alternativeNames.join(" / ")}
+						</p>
+					)}
 					<div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
 						{entry.channelId && (
 							<ReferenceLink
@@ -671,37 +891,39 @@ function ArtistRow({
 						)}
 					</div>
 				</div>
-				{entry.channelId && !editing && (
+				{!editing && (
 					<div className="flex shrink-0 flex-wrap gap-2">
 						<Button
 							disabled={busy}
 							onClick={() => {
 								setName(entry.name);
 								setMbid(entry.musicbrainzId ?? "");
+								setAliasText(savedAliases);
 								setEditing(true);
 							}}
 							size="sm"
 							variant="outline"
 						>
-							Edit artist link
+							{entry.channelId ? "Edit details" : "Edit alternative names"}
 						</Button>
-						<Button
-							disabled={busy}
-							onClick={() => {
-								if (
-									window.confirm(`Clear the catalog entry for “${entry.name}”?`)
-								)
-									void action(
-										"clear-artist",
-										{ channelId: entry.channelId },
-										"Artist entry cleared",
-									);
-							}}
-							size="sm"
-							variant="ghost"
-						>
-							Clear entry
-						</Button>
+						{entry.channelId && (
+							<ClearEntryButton
+								disabled={busy}
+								label="Clear artist entry"
+								onClick={() => {
+									if (
+										window.confirm(
+											`Clear the catalog entry for “${entry.name}”?`,
+										)
+									)
+										void action(
+											"clear-artist",
+											{ channelId: entry.channelId },
+											"Artist entry cleared",
+										);
+								}}
+							/>
+						)}
 					</div>
 				)}
 			</div>
@@ -711,32 +933,42 @@ function ArtistRow({
 					onSubmit={save}
 				>
 					<FieldGroup className="gap-3">
-						<Field>
-							<FieldLabel htmlFor={`catalog-name-${entry.channelId}`}>
-								Artist name
-							</FieldLabel>
-							<Input
-								id={`catalog-name-${entry.channelId}`}
-								maxLength={512}
-								onChange={(e) => setName(e.target.value)}
-								required
-								value={name}
-							/>
-						</Field>
-						<Field>
-							<FieldLabel htmlFor={`catalog-mbid-${entry.channelId}`}>
-								MusicBrainz artist ID or link
-							</FieldLabel>
-							<Input
-								id={`catalog-mbid-${entry.channelId}`}
-								maxLength={160}
-								onChange={(e) => setMbid(e.target.value)}
-								value={mbid}
-							/>
-						</Field>
+						{entry.channelId && (
+							<>
+								<Field>
+									<FieldLabel htmlFor={`catalog-name-${entry.channelId}`}>
+										Artist name
+									</FieldLabel>
+									<Input
+										id={`catalog-name-${entry.channelId}`}
+										maxLength={512}
+										onChange={(e) => setName(e.target.value)}
+										required
+										value={name}
+									/>
+								</Field>
+								<Field>
+									<FieldLabel htmlFor={`catalog-mbid-${entry.channelId}`}>
+										MusicBrainz artist ID or link
+									</FieldLabel>
+									<Input
+										id={`catalog-mbid-${entry.channelId}`}
+										maxLength={160}
+										onChange={(e) => setMbid(e.target.value)}
+										value={mbid}
+									/>
+								</Field>
+							</>
+						)}
+						<CatalogAliasField
+							disabled={busy}
+							kind="names"
+							onChange={setAliasText}
+							value={aliasText}
+						/>
 						<div className="flex gap-2">
 							<Button disabled={busy || !name.trim()} size="sm">
-								Save artist link
+								Save changes
 							</Button>
 							<Button
 								disabled={busy}

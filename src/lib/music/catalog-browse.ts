@@ -4,11 +4,11 @@ import { isVideoId } from "../youtube/youtube.utils";
 import {
 	type CatalogBrowseTarget,
 	type CatalogTrack,
+	catalogArtistNeedsEnrichment,
 	contributeCatalogBrowseTarget,
 	getCatalogTrack,
 	isCatalogChannelId,
 	lookupCatalogArtists,
-	shouldCheckCatalogMatch,
 } from "./catalog";
 
 // A large playlist can list thousands of tracks. The server caps work per account,
@@ -82,11 +82,7 @@ export function createCatalogBrowseContributions(
 					if (controller.signal.aborted || owner !== submittingOwner) continue;
 					const complete = new Set(
 						known
-							.filter(
-								({ musicbrainzId, checkedAt }) =>
-									!!checkedAt &&
-									(!!musicbrainzId || !shouldCheckCatalogMatch(checkedAt)),
-							)
+							.filter((artist) => !catalogArtistNeedsEnrichment(artist))
 							.map(({ channelId }) => channelId),
 					);
 					enqueue(

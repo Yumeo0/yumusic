@@ -1,11 +1,11 @@
 import {
 	CATALOG_METADATA_VERSION,
 	type CatalogBrowseTarget,
+	catalogArtistNeedsEnrichment,
 	catalogNeedsEnrichment,
 	isCatalogChannelId,
 	lookupCatalogArtists,
 	lookupCatalogTracks,
-	shouldCheckCatalogMatch,
 } from "@/lib/music/catalog";
 import { createCatalogBrowseContributions } from "@/lib/music/catalog-browse";
 import type { Song } from "@/lib/music/song";
@@ -223,10 +223,7 @@ export function createSongRowEnrichment(deliver: DeliverEnrichment) {
 				...(video ? [video] : []),
 				...channels.flatMap((channelId) => {
 					const artist = artists.get(channelId);
-					return (!artist?.musicbrainzId || !artist.checkedAt) &&
-						shouldCheckCatalogMatch(artist?.checkedAt)
-						? [{ channelId }]
-						: [];
+					return catalogArtistNeedsEnrichment(artist) ? [{ channelId }] : [];
 				}),
 			]),
 		);

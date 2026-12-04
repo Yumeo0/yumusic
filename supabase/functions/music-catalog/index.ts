@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2.119.2";
+import { catalogAliases } from "../../../src/lib/music/catalog-aliases.ts";
 import {
 	CATALOG_METADATA_VERSION,
 	shouldCheckCatalogMatch,
@@ -16,6 +17,8 @@ import {
 	musicBrainzProvider,
 	readSourceSong,
 	readTiming,
+	sourceArtistAliases,
+	sourceSongAliases,
 	type Timing,
 	videoIdPattern,
 } from "./providers.ts";
@@ -82,7 +85,7 @@ async function submitVideo(
 	const result = await admin
 		.from("music_catalog_songs")
 		.select(
-			"metadata_version,title_metadata,recording_mbid,recording_checked_at,verified_at,edited_at",
+			"metadata_version,title_metadata,alternative_titles,alternative_titles_override,recording_mbid,recording_checked_at,verified_at,edited_at",
 		)
 		.eq("youtube_id", id)
 		.maybeSingle();
@@ -92,6 +95,9 @@ async function submitVideo(
 		!readSongTitleMetadata(existing?.title_metadata) ||
 		(!existing?.edited_at &&
 			existing?.metadata_version !== CATALOG_METADATA_VERSION);
+	const needsAliases = !(
+		existing?.alternative_titles ?? existing?.alternative_titles_override
+	);
 	const needsRecording =
 		!existing?.edited_at &&
 		(!existing?.recording_checked_at ||
@@ -111,7 +117,7 @@ async function submitVideo(
 		)
 			timing = undefined;
 	}
-	if (!needsMetadata && !needsRecording && !timing)
+	if (!needsMetadata && !needsAliases && !needsRecording && !timing)
 		return reply(200, { status: "cached" });
 	if (!(await allowWork(userId))) return reply(429, { status: "rate_limited" });
 	const publicVideo = await fetchPublicSource("videos", id, key);
@@ -128,7 +134,7 @@ async function submitVideo(
 		(!song.durationMs || Math.abs(song.durationMs - timing.durationMs) > 3_000)
 	) {
 		timing = undefined;
-		if (!needsMetadata && !needsRecording)
+		if (!needsMetadata && !needsAliases && !needsRecording)
 			return reply(422, { status: "timing_duration_mismatch" });
 	}
 	let resolution: Awaited<ReturnType<typeof findPublicRecording>> | undefined;
@@ -150,12 +156,13 @@ async function submitVideo(
 		trusted = result.data === true;
 	}
 	const metadata =
-		needsMetadata || resolution || !existing?.verified_at
+		needsMetadata || needsAliases || resolution || !existing?.verified_at
 			? {
 					title: song.title,
 					upload: song.upload,
 					metadataVersion: CATALOG_METADATA_VERSION,
 					titleMetadata: song.titleMetadata,
+					alternativeTitles: sourceSongAliases(publicVideo, song, recording),
 					recordingMbid: recording?.id,
 					recordingChecked: !!resolution,
 					recordingStatus: resolution?.status,
@@ -186,18 +193,22 @@ async function submitArtist(id: string, userId: string, key: string) {
 	const result = await admin
 		.from("music_catalog_artist_channels")
 		.select(
-			"checked_at,verified_at,edited_at,music_catalog_artists(musicbrainz_id)",
+			"checked_at,verified_at,edited_at,alternative_names,alternative_names_override,music_catalog_artists(musicbrainz_id)",
 		)
 		.eq("youtube_id", id)
 		.maybeSingle();
 	requireSuccess(result);
 	const existing = result.data;
-	if (
-		existing?.verified_at &&
-		(existing.music_catalog_artists?.musicbrainz_id ||
-			existing.edited_at ||
-			!shouldCheckCatalogMatch(existing.checked_at))
-	)
+	const existingMatch =
+		existing?.music_catalog_artists?.musicbrainz_id ?? undefined;
+	const needsAliases = !(
+		existing?.alternative_names ?? existing?.alternative_names_override
+	);
+	const needsMatch =
+		!existing?.edited_at &&
+		(!existing?.verified_at ||
+			(!existingMatch && shouldCheckCatalogMatch(existing?.checked_at)));
+	if (existing?.verified_at && !needsAliases && !needsMatch)
 		return reply(200, { status: "cached" });
 	if (!(await allowWork(userId))) return reply(429, { status: "rate_limited" });
 	const artist = await fetchPublicSource("channels", id, key);
@@ -209,30 +220,41 @@ async function submitArtist(id: string, userId: string, key: string) {
 	}
 	const name = catalogArtistName(artist.snippet?.title);
 	if (!name) return reply(502, { status: "source_metadata_unavailable" });
-	let match: string | undefined;
-	try {
-		match = await findPublicArtist(musicBrainz, artist);
-	} catch {
-		// Keep the verified YouTube channel while the MusicBrainz check can retry.
-		requireSuccess(
-			await admin.from("music_catalog_artist_channels").upsert(
-				{
-					youtube_id: id,
-					name: name.slice(0, 512),
-					verified_at: new Date().toISOString(),
-				},
-				{ onConflict: "youtube_id", ignoreDuplicates: true },
-			),
-		);
-		return reply(202, { status: "artist_pending" });
+	let match = existingMatch;
+	let matchChecked = false;
+	if (needsMatch) {
+		try {
+			match = await findPublicArtist(musicBrainz, artist);
+			matchChecked = true;
+		} catch {
+			// Publish verified names while the artist lookup can retry.
+		}
 	}
+	const details = match
+		? await musicBrainz<{ name?: string; aliases?: Array<{ name?: string }> }>(
+				`artist/${match}`,
+				{ inc: "aliases" },
+			).catch(() => undefined)
+		: undefined;
+	const alternatives = catalogAliases(
+		[
+			...sourceArtistAliases(artist, name),
+			details?.name,
+			...(details?.aliases ?? []).map((alias) => alias.name),
+		],
+		name,
+	);
 	requireSuccess(
-		await admin.rpc("publish_music_catalog_artist", {
+		await admin.rpc("publish_music_catalog_artist_names", {
 			p_youtube_id: id,
-			p_name: name.slice(0, 512),
+			p_name: name,
 			p_musicbrainz_id: match ?? null,
+			p_alternative_names: alternatives,
+			p_match_checked: matchChecked,
 		}),
 	);
+	if (needsMatch && !matchChecked)
+		return reply(202, { status: "artist_pending" });
 	return reply(200, { status: "accepted" });
 }
 

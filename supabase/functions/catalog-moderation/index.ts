@@ -1,4 +1,9 @@
 import { createClient } from "npm:@supabase/supabase-js@2.119.2";
+import {
+	catalogAliases,
+	MAX_CATALOG_ALIAS_LENGTH,
+	MAX_CATALOG_ALIASES,
+} from "../../../src/lib/music/catalog-aliases.ts";
 import { CATALOG_METADATA_VERSION } from "../../../src/lib/music/catalog-policy.ts";
 import { mbid } from "../../../src/lib/music/musicbrainz.ts";
 import { readSongClassification } from "../../../src/lib/music/song-title-metadata.ts";
@@ -51,6 +56,7 @@ const actions = new Set([
 	"trust",
 	"untrust",
 	"save-artist",
+	"save-artist-aliases",
 	"clear-artist",
 	"clear-song",
 	"approve-timing",
@@ -94,6 +100,20 @@ function requiredUuid(value: unknown) {
 	return id;
 }
 
+function requiredAliases(value: unknown, canonical = "") {
+	if (
+		!Array.isArray(value) ||
+		value.length > MAX_CATALOG_ALIASES ||
+		value.some(
+			(name) =>
+				typeof name !== "string" ||
+				Array.from(name.trim()).length > MAX_CATALOG_ALIAS_LENGTH,
+		)
+	)
+		throw new RequestError(400, "invalid_aliases");
+	return catalogAliases(value, canonical);
+}
+
 function proposedClassification(value: unknown) {
 	const classification = readSongClassification(value);
 	if (
@@ -128,6 +148,7 @@ function proposedClassification(value: unknown) {
 
 function proposedCorrection(raw: unknown) {
 	const input = record(raw);
+	const title = requiredText(input.title, 512);
 	if (
 		!Array.isArray(input.credits) ||
 		input.credits.length < 1 ||
@@ -144,7 +165,10 @@ function proposedCorrection(raw: unknown) {
 		return { name, channelId, artistMbid };
 	});
 	return {
-		title: requiredText(input.title, 512),
+		title,
+		...(input.alternativeTitles !== undefined && {
+			alternativeTitles: requiredAliases(input.alternativeTitles, title),
+		}),
 		reason:
 			typeof input.reason === "string" && input.reason.trim()
 				? requiredText(input.reason, 1000)
@@ -219,19 +243,29 @@ async function update(action: string, input: unknown, actor: string) {
 		case "untrust":
 			data = { userId: requiredUuid(body.userId) };
 			break;
+		case "save-artist-aliases":
+			data = {
+				id: requiredUuid(body.id),
+				alternativeNames: requiredAliases(body.alternativeNames),
+			};
+			break;
 		case "save-artist":
 		case "clear-artist": {
 			const channelId = identifier(body.channelId, channelIdPattern);
-			if (action === "save-artist")
-				await checkVisibility("channels", channelId, actor);
-			data =
-				action === "save-artist"
-					? {
-							channelId,
-							name: requiredText(body.name, 512),
-							musicbrainzId: optionalMbid(body.musicbrainzId),
-						}
-					: { channelId };
+			if (action === "clear-artist") {
+				data = { channelId };
+				break;
+			}
+			const name = requiredText(body.name, 512);
+			data = {
+				channelId,
+				name,
+				musicbrainzId: optionalMbid(body.musicbrainzId),
+				...(body.alternativeNames !== undefined && {
+					alternativeNames: requiredAliases(body.alternativeNames, name),
+				}),
+			};
+			await checkVisibility("channels", channelId, actor);
 			break;
 		}
 		case "clear-song":

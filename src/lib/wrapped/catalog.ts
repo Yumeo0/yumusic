@@ -59,6 +59,7 @@ export async function lookupWrappedCatalog(
 		song: {
 			id: row.videoId,
 			title: row.title,
+			alternativeTitles: row.alternativeTitles,
 			artist: row.artistCredit,
 			artistId: row.credits[0]?.youtubeId ?? row.artist?.youtubeId,
 			artists: row.credits.length
