@@ -21,6 +21,10 @@ import {
 } from "@/lib/music/catalog-moderation";
 import type { Song } from "@/lib/music/song";
 import {
+	readSongArtistRole,
+	songArtistRoleLabels,
+} from "@/lib/music/song-artist-role";
+import {
 	deriveSongTitleMetadata,
 	readSongClassification,
 } from "@/lib/music/song-title-metadata";
@@ -62,7 +66,11 @@ export function CatalogEditDialog({
 		const source = initial?.credits.length
 			? initial.credits
 			: song.artists?.length
-				? song.artists.map(({ name, id: channelId }) => ({ name, channelId }))
+				? song.artists.map(({ name, id: channelId, role }) => ({
+						name,
+						channelId,
+						role,
+					}))
 				: [{ name: song.artist, channelId: song.artistId }];
 		return source.map(newCredit);
 	});
@@ -107,6 +115,7 @@ export function CatalogEditDialog({
 						track.credits.map((credit) =>
 							newCredit({
 								name: credit.name,
+								role: credit.role,
 								channelId: credit.channelFromArtist
 									? undefined
 									: credit.youtubeId,
@@ -157,8 +166,9 @@ export function CatalogEditDialog({
 				title: title.trim(),
 				reason: reason.trim(),
 				recordingMbid: catalogMusicBrainzInput(recording, "recording"),
-				credits: credits.map(({ name, channelId, artistMbid }) => ({
+				credits: credits.map(({ name, channelId, artistMbid, role }) => ({
 					name: name.trim(),
+					role,
 					channelId:
 						channelId
 							?.trim()
@@ -288,9 +298,7 @@ export function CatalogEditDialog({
 												>
 													<Field>
 														<FieldLabel htmlFor={`${credit.key}-name`}>
-															{index === 0
-																? "Primary artist"
-																: "Additional artist"}
+															Artist {index + 1}
 														</FieldLabel>
 														<div className="flex gap-2">
 															<Input
@@ -326,6 +334,35 @@ export function CatalogEditDialog({
 														</div>
 													</Field>
 													<div className="grid gap-2 sm:grid-cols-2">
+														<Field className="sm:col-span-2">
+															<FieldLabel htmlFor={`${credit.key}-role`}>
+																Credit role
+															</FieldLabel>
+															<select
+																className="h-9 w-full rounded-4xl border border-input bg-background px-3 text-base focus-visible:outline-ring disabled:opacity-50 md:text-sm"
+																disabled={loading || saving}
+																id={`${credit.key}-role`}
+																onChange={(event) =>
+																	updateCredit(credit.key, {
+																		role: readSongArtistRole(
+																			event.target.value,
+																		),
+																	})
+																}
+																value={credit.role ?? ""}
+															>
+																<option disabled value="">
+																	Unspecified
+																</option>
+																{Object.entries(songArtistRoleLabels).map(
+																	([role, label]) => (
+																		<option key={role} value={role}>
+																			{label}
+																		</option>
+																	),
+																)}
+															</select>
+														</Field>
 														<Field>
 															<FieldLabel htmlFor={`${credit.key}-channel`}>
 																YouTube channel (optional)

@@ -1,3 +1,4 @@
+import type { SongArtistRole } from "./song-artist-role.ts";
 import type {
 	SongClassification,
 	SongTitleMetadata,
@@ -12,8 +13,8 @@ export interface Song {
 	addedBy?: string;
 	/** Channel id (UC…) of the primary artist, when known */
 	artistId?: string;
-	/** All artists with their channel ids, when known */
-	artists?: Array<{ name: string; id?: string }>;
+	/** All artists with their channel ids and billing roles, when known */
+	artists?: Array<{ name: string; id?: string; role?: SongArtistRole }>;
 	thumbnail: string;
 	duration?: string;
 	/** Uploader description; its credits refine the title and artist. */

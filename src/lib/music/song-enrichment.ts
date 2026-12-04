@@ -41,9 +41,10 @@ export function catalogSongEnrichment(
 			title: track.title,
 			alternativeTitles: track.alternativeTitles,
 			artist: track.artistCredit,
-			artists: track.credits.map(({ name, youtubeId }) => ({
+			artists: track.credits.map(({ name, youtubeId, role }) => ({
 				name,
 				id: youtubeId,
+				...(role && { role }),
 			})),
 			catalogMetadataVersion: track.metadataVersion,
 			catalogEditedAt: track.editedAt,
@@ -88,7 +89,7 @@ export function applySongEnrichment<S extends Song>(
 	) {
 		const artists = catalog.artists?.length
 			? catalog.artists.map((credit) => ({
-					name: credit.name,
+					...credit,
 					id: catalog.catalogEditedAt
 						? credit.id
 						: (credit.id ?? knownSongArtistChannel(song, credit.name)),

@@ -64,7 +64,9 @@ function sameArtists(a: Song["artists"], b: Song["artists"]): boolean {
 	if (!a || !b || a.length !== b.length) return false;
 	return a.every(
 		(artist, index) =>
-			artist.name === b[index].name && artist.id === b[index].id,
+			artist.name === b[index].name &&
+			artist.id === b[index].id &&
+			artist.role === b[index].role,
 	);
 }
 

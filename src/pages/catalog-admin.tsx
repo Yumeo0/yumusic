@@ -34,6 +34,7 @@ import {
 	updateCatalogAdmin,
 	useCatalogAdmin,
 } from "@/lib/music/catalog-moderation";
+import { songArtistRoleLabels } from "@/lib/music/song-artist-role";
 import {
 	readSongClassification,
 	readSongTitleMetadata,
@@ -424,7 +425,7 @@ function SongDetails({
 			)}
 			{!!song.credits?.length && (
 				<ul className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-					{song.credits.map(({ name, channelId, artistMbid }, index) => (
+					{song.credits.map(({ name, channelId, artistMbid, role }, index) => (
 						<li
 							className="flex flex-wrap items-center gap-1"
 							// biome-ignore lint/suspicious/noArrayIndexKey: stored credit positions disambiguate repeated names
@@ -439,6 +440,7 @@ function SongDetails({
 							) : (
 								name
 							)}
+							{role && <span>({songArtistRoleLabels[role]})</span>}
 							{artistMbid && (
 								<ReferenceLink
 									href={`https://musicbrainz.org/artist/${artistMbid}`}
@@ -618,7 +620,10 @@ function SongEntryDetails({
 	];
 	const songFields = [
 		{ label: "Alternative titles", value: song.alternativeTitles?.join(" / ") },
-		{ label: "Featured artists", value: metadata?.featuredArtists.join(", ") },
+		{
+			label: "Featured in source title",
+			value: metadata?.featuredArtists.join(", "),
+		},
 		{
 			label: "Remix styles",
 			value: classification?.remixTypes
@@ -671,7 +676,7 @@ function SongEntryDetails({
 								<dd>
 									<ul className="grid gap-1">
 										{song.credits.map(
-											({ name, channelId, artistMbid }, index) => (
+											({ name, channelId, artistMbid, role }, index) => (
 												<li
 													className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5"
 													// biome-ignore lint/suspicious/noArrayIndexKey: stored credit positions disambiguate repeated names
@@ -680,6 +685,7 @@ function SongEntryDetails({
 													<span className="wrap-anywhere text-foreground">
 														{name}
 													</span>
+													{role && <span>{songArtistRoleLabels[role]}</span>}
 													{channelId && (
 														<ReferenceLink
 															href={`https://www.youtube.com/channel/${channelId}`}

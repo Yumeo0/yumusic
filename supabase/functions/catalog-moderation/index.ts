@@ -6,6 +6,7 @@ import {
 } from "../../../src/lib/music/catalog-aliases.ts";
 import { CATALOG_METADATA_VERSION } from "../../../src/lib/music/catalog-policy.ts";
 import { mbid } from "../../../src/lib/music/musicbrainz.ts";
+import { readSongArtistRole } from "../../../src/lib/music/song-artist-role.ts";
 import { readSongClassification } from "../../../src/lib/music/song-title-metadata.ts";
 import type { Database, Json } from "../../../src/lib/sync/database.types.ts";
 import { isCatalogAdmin } from "../_shared/catalog-admin.ts";
@@ -162,7 +163,10 @@ function proposedCorrection(raw: unknown) {
 			? identifier(credit.channelId, channelIdPattern)
 			: undefined;
 		const artistMbid = optionalMbid(credit.artistMbid) ?? undefined;
-		return { name, channelId, artistMbid };
+		const role = readSongArtistRole(credit.role);
+		if (credit.role !== undefined && !role)
+			throw new RequestError(400, "invalid_credit_role");
+		return { name, channelId, artistMbid, role };
 	});
 	return {
 		title,

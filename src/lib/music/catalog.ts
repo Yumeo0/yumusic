@@ -14,6 +14,7 @@ import {
 	unresolvedCatalogArtistChannel,
 } from "./catalog-policy";
 import { mbid } from "./musicbrainz";
+import { readSongArtistRole, type SongArtistRole } from "./song-artist-role";
 import {
 	readSongClassification,
 	readSongTitleMetadata,
@@ -28,6 +29,7 @@ export {
 
 export type CatalogCredit = {
 	name: string;
+	role?: SongArtistRole;
 	youtubeId?: string;
 	channelFromArtist?: boolean;
 	musicbrainzId?: string;
@@ -103,6 +105,7 @@ type TrackRow = {
 		position: number;
 		credited_name: string;
 		channel_id: string | null;
+		role: string | null;
 		music_catalog_artists: CreditArtistRow | null;
 	}>;
 	music_catalog_highlights?: Array<{
@@ -115,7 +118,7 @@ type TrackRow = {
 
 const creditChannels =
 	"music_catalog_artist_channels(youtube_id,name,verified_at,alternative_names,alternative_names_override)";
-const trackColumns = `youtube_id,title,alternative_titles,alternative_titles_override,artist_credit,metadata_version,upload,recording_mbid,recording_checked_at,edited_at,title_metadata,classification_override,music_catalog_artists(name,youtube_id,musicbrainz_id,youtube_checked_at,${creditChannels}),music_catalog_song_credits(position,credited_name,channel_id,music_catalog_artists(name,musicbrainz_id,youtube_checked_at,${creditChannels}))`;
+const trackColumns = `youtube_id,title,alternative_titles,alternative_titles_override,artist_credit,metadata_version,upload,recording_mbid,recording_checked_at,edited_at,title_metadata,classification_override,music_catalog_artists(name,youtube_id,musicbrainz_id,youtube_checked_at,${creditChannels}),music_catalog_song_credits(position,credited_name,channel_id,role,music_catalog_artists(name,musicbrainz_id,youtube_checked_at,${creditChannels}))`;
 const highlightColumns =
 	"music_catalog_highlights(duration_ms,start_ms,end_ms,label)";
 const channelColumns =
@@ -177,19 +180,22 @@ function readTrack(row: TrackRow): CatalogTrack {
 	};
 	const credits = [...row.music_catalog_song_credits]
 		.sort((a, b) => a.position - b.position)
-		.map(({ credited_name, channel_id, music_catalog_artists: artist }) => {
-			const youtubeId = catalogCreditChannel(
-				credited_name,
-				channel_id,
-				artist?.music_catalog_artist_channels,
-			);
-			return {
-				name: credited_name,
-				youtubeId,
-				channelFromArtist: !!youtubeId && youtubeId !== channel_id,
-				musicbrainzId: mbid(artist?.musicbrainz_id),
-			};
-		});
+		.map(
+			({ credited_name, channel_id, role, music_catalog_artists: artist }) => {
+				const youtubeId = catalogCreditChannel(
+					credited_name,
+					channel_id,
+					artist?.music_catalog_artist_channels,
+				);
+				return {
+					name: credited_name,
+					role: readSongArtistRole(role),
+					youtubeId,
+					channelFromArtist: !!youtubeId && youtubeId !== channel_id,
+					musicbrainzId: mbid(artist?.musicbrainz_id),
+				};
+			},
+		);
 	const highlight = row.music_catalog_highlights?.[0];
 	return {
 		videoId: row.youtube_id,

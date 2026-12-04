@@ -5,6 +5,7 @@ import {
 	matchesYouTubeAccount,
 	syncSessionToken,
 } from "../sync/youtube-account";
+import type { SongArtistRole } from "./song-artist-role";
 import type {
 	SongClassification,
 	SongTitleMetadata,
@@ -12,6 +13,7 @@ import type {
 
 export type CorrectionCredit = {
 	name: string;
+	role?: SongArtistRole;
 	channelId?: string;
 	artistMbid?: string;
 };
@@ -97,6 +99,7 @@ const errors: Record<string, string> = {
 		"The catalog cannot verify YouTube visibility right now.",
 	invalid_fields: "Check the text fields and try again.",
 	invalid_credits: "Enter at least one artist credit.",
+	invalid_credit_role: "Choose a valid artist credit role.",
 	invalid_classification: "Check the version labels and credits and try again.",
 	invalid_aliases:
 		"Enter up to 32 alternatives with at most 512 characters each.",

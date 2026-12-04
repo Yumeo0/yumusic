@@ -35,13 +35,26 @@ test("catalog credits reuse channel IDs that are already on the song", () => {
 });
 
 test("manual corrections keep their own channel choices", () => {
+	const chiliChannel = "UCNj0oxvhd8OqRrZcUbCerYg";
 	const described = applySongEnrichment(
 		song,
-		catalogSongEnrichment({ ...track, editedAt: "2026-12-04T20:00:00Z" }),
+		catalogSongEnrichment({
+			...track,
+			editedAt: "2026-12-04T20:00:00Z",
+			credits: [
+				...track.credits.slice(0, 2),
+				{ name: "ChiliChill", youtubeId: chiliChannel, role: "featured" },
+			],
+		}),
 	);
 	expect(
 		described.artists?.find(({ name }) => name === "HOYO-MiX")?.id,
 	).toBeUndefined();
+	expect(described.artists?.find(({ name }) => name === "ChiliChill")).toEqual({
+		name: "ChiliChill",
+		id: chiliChannel,
+		role: "featured",
+	});
 });
 
 test("a description credit can fill a channel when the song gives one answer", () => {

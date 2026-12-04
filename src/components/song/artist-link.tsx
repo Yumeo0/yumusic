@@ -58,16 +58,12 @@ export function ArtistLink({
 	);
 }
 
-/** Folds a name for duplicate comparison: lowercase, trimmed. */
-function foldName(name: string): string {
-	return name.trim().toLowerCase();
-}
+const creditNameKey = (name: string) =>
+	formatArtistName(name).trim().normalize("NFC").toLowerCase();
 
 /**
  * Renders every artist of a song as its own clickable link, followed by the
- * "feat. …" credit parsed from the title and the cover performers parsed from
- * a cover credit ("… /Cover A/B"). Featured names already present in the
- * artist list are skipped so the row never repeats a name.
+ * featured credits and any cover performers from the source title.
  */
 export function ArtistLinks({
 	song,
@@ -83,31 +79,17 @@ export function ArtistLinks({
 	const formatTitle = useFormatTitle();
 	const track = useCatalogTrack(song.id);
 	const saved = track?.titleMetadata ?? song.titleMetadata;
-	const catalogArtists = track?.credits.map(({ name, youtubeId: id }) => ({
-		name,
-		id,
-	}));
+	const catalogArtists = track?.credits.map(
+		({ name, youtubeId: id, role }) => ({
+			name,
+			id,
+			role,
+		}),
+	);
 	const corrected =
 		(track?.editedAt ? catalogArtists : undefined) ??
 		(song.catalogEditedAt ? song.artists : undefined);
-	if (corrected?.length)
-		return (
-			<>
-				{showType && "Song · "}
-				{corrected.map((credit, index) => (
-					// biome-ignore lint/suspicious/noArrayIndexKey: ordered credits can repeat
-					<Fragment key={`${credit.id ?? credit.name}-${index}`}>
-						{index > 0 && ", "}
-						<ArtistLink
-							{...credit}
-							className={className}
-							interactive={interactive}
-						/>
-					</Fragment>
-				))}
-			</>
-		);
-	const cleanCredit = (artist: { name: string; id?: string }) => ({
+	const cleanCredit = (artist: NonNullable<Song["artists"]>[number]) => ({
 		...artist,
 		name: artist.id ? artist.name : artistSubtitle(artist.name),
 	});
@@ -117,57 +99,80 @@ export function ArtistLinks({
 		song.upload,
 		saved,
 	);
-	const featureNames = new Set(
-		feats.map((name) => foldName(formatArtistName(name))),
-	);
-	const allCredits = (
-		saved && catalogArtists?.length ? catalogArtists : (song.artists ?? [])
-	)
-		.map(cleanCredit)
-		.map((credit) => ({
-			...credit,
-			id: credit.id ?? knownSongArtistChannel(song, credit.name),
-		}))
-		.filter((a) => a.name);
-	const list = saved
-		? allCredits.filter(
-				(credit, index) =>
-					index === 0 ||
-					!featureNames.has(foldName(formatArtistName(credit.name))),
+	const manual = !!corrected?.length;
+	const allCredits = manual
+		? corrected
+		: (catalogArtists?.length &&
+			(saved || catalogArtists.some(({ role }) => role))
+				? catalogArtists
+				: (song.artists ?? [])
 			)
-		: allCredits;
-	const videoArtist = saved ? null : creditedVideoArtist(song);
+				.map(cleanCredit)
+				.map((credit) => ({
+					...credit,
+					id: credit.id ?? knownSongArtistChannel(song, credit.name),
+				}))
+				.filter((credit) => credit.name);
+	const sourceFeatureKeys = new Set(feats.map(creditNameKey));
+	const featured = new Map<string, string>();
+	const list = allCredits.filter(({ name, role }, index) => {
+		const key = creditNameKey(name);
+		if (
+			role === "featured" ||
+			(!role && (saved || manual) && index > 0 && sourceFeatureKeys.has(key))
+		) {
+			featured.set(key, name);
+			return false;
+		}
+		return true;
+	});
+	const videoArtist =
+		manual || saved || allCredits.some(({ role }) => role)
+			? null
+			: creditedVideoArtist(song);
 	const primaries = videoArtist
 		? [videoArtist]
-		: list.length > 0
+		: allCredits.length > 0
 			? list
 			: [cleanCredit({ name: song.artist, id: song.artistId })];
 	// Cover performers render after the song's own artists. Cross-script duplicates ("Minato Aqua" /
 	// "湊あくあ") merge to the original-script name; placeholder credits
 	// ("Unknown Artist") step aside when there are real names to show.
-	const covers = coverArtists.filter((name) => name.trim() !== "");
+	const covers = manual
+		? []
+		: coverArtists.filter(
+				(name) => name.trim() !== "" && !featured.has(creditNameKey(name)),
+			);
 	const isPlaceholder = (name: string) =>
 		name.trim() === "" || /^unknown artist$/i.test(name.trim());
-	const merged = mergeArtistNames(primaries, covers);
+	const merged = manual ? primaries : mergeArtistNames(primaries, covers);
 	const hasRealPrimary = primaries.some((a) => !isPlaceholder(a.name));
 	const artists = hasRealPrimary
 		? merged
 		: merged.filter((a) => !isPlaceholder(a.name));
-	if (artists.length === 0) artists.push({ name: "Unknown Artist" });
+	if (artists.length === 0 && featured.size === 0)
+		artists.push({ name: "Unknown Artist" });
 	const known = new Set<string>();
 	for (const artist of artists) {
-		known.add(foldName(artist.name));
-		for (const part of artist.name.split(/[,，&]/)) known.add(foldName(part));
+		known.add(creditNameKey(artist.name));
+		for (const part of artist.name.split(/[,，&]/))
+			known.add(creditNameKey(part));
 	}
-	const extras = feats.filter((feat) => !known.has(foldName(feat)));
+	if (!manual)
+		for (const name of feats) {
+			const key = creditNameKey(name);
+			if (!featured.has(key)) featured.set(key, name);
+		}
+	const extras = [...featured]
+		.filter(([key]) => !known.has(key))
+		.map(([, name]) => name);
 	/** Prefer the catalog's channel and reuse the song's channel when needed. */
 	const creditId = (name: string): string | undefined => {
-		const wanted = foldName(formatArtistName(name));
+		const wanted = creditNameKey(name);
 		return (
 			allCredits.find(
-				(credit) =>
-					credit.id && foldName(formatArtistName(credit.name)) === wanted,
-			)?.id ?? knownSongArtistChannel(song, name)
+				(credit) => credit.id && creditNameKey(credit.name) === wanted,
+			)?.id ?? (manual ? undefined : knownSongArtistChannel(song, name))
 		);
 	};
 
@@ -181,7 +186,7 @@ export function ArtistLinks({
 				>
 					<ArtistLink
 						className={className}
-						id={a.id ?? creditId(a.name)}
+						id={a.id ?? (manual ? undefined : creditId(a.name))}
 						interactive={interactive}
 						name={a.name}
 					/>

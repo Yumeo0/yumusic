@@ -98,6 +98,7 @@ export type Database = {
 					artist_id: string | null;
 					channel_id: string | null;
 					credited_name: string;
+					role: string | null;
 					position: number;
 					youtube_id: string;
 				};
@@ -105,6 +106,7 @@ export type Database = {
 					artist_id?: string | null;
 					channel_id?: string | null;
 					credited_name: string;
+					role?: string | null;
 					position: number;
 					youtube_id: string;
 				};
