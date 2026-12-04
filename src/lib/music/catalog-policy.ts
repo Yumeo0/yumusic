@@ -9,3 +9,22 @@ export function shouldCheckCatalogMatch(checkedAt?: string | null): boolean {
 		Date.now() - checkedTime >= CATALOG_RECORDING_RETRY_MS
 	);
 }
+
+export function unresolvedCatalogArtistChannel(
+	channelId: string | null,
+	artist: {
+		musicbrainz_id: string | null;
+		youtube_checked_at: string | null;
+		music_catalog_artist_channels: { verified_at: string | null }[];
+	} | null,
+) {
+	if (
+		!channelId &&
+		artist?.musicbrainz_id &&
+		!artist.music_catalog_artist_channels.some(
+			({ verified_at }) => verified_at,
+		) &&
+		shouldCheckCatalogMatch(artist.youtube_checked_at)
+	)
+		return artist.musicbrainz_id;
+}

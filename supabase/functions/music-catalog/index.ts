@@ -3,6 +3,7 @@ import { catalogAliases } from "../../../src/lib/music/catalog-aliases.ts";
 import {
 	CATALOG_METADATA_VERSION,
 	shouldCheckCatalogMatch,
+	unresolvedCatalogArtistChannel,
 } from "../../../src/lib/music/catalog-policy.ts";
 import { mbid } from "../../../src/lib/music/musicbrainz.ts";
 import { readSongTitleMetadata } from "../../../src/lib/music/song-title-metadata.ts";
@@ -13,6 +14,7 @@ import {
 	catalogArtistName,
 	channelIdPattern,
 	fetchPublicSource,
+	findMusicBrainzArtistChannel,
 	findPublicArtist,
 	findPublicRecording,
 	musicBrainzProvider,
@@ -76,6 +78,64 @@ async function allowWork(userId: string) {
 	return result.data === true;
 }
 
+const artistChannelCreditColumns =
+	"channel_id,music_catalog_artists(musicbrainz_id,youtube_checked_at,music_catalog_artist_channels(verified_at))";
+type ArtistChannelCredit = {
+	channel_id: string | null;
+	music_catalog_artists: Parameters<typeof unresolvedCatalogArtistChannel>[1];
+};
+
+function pendingArtistChannels(credits: ArtistChannelCredit[]) {
+	return [
+		...new Set(
+			credits.flatMap(({ channel_id, music_catalog_artists }) => {
+				const id = unresolvedCatalogArtistChannel(
+					channel_id,
+					music_catalog_artists,
+				);
+				return id ? [id] : [];
+			}),
+		),
+	];
+}
+
+async function resolveOneArtistChannel(artistIds: string[], key: string) {
+	try {
+		for (const id of artistIds) {
+			const job = await admin.rpc("claim_music_catalog_job", {
+				p_kind: "musicbrainz_artist",
+				p_key: id,
+			});
+			requireSuccess(job);
+			if (!job.data) continue;
+			try {
+				const channel = await findMusicBrainzArtistChannel(
+					musicBrainz,
+					id,
+					(value, filter) => fetchPublicSource("channels", value, key, filter),
+				);
+				requireSuccess(
+					await admin.rpc("save_music_catalog_musicbrainz_channel", {
+						p_artist_mbid: id,
+						p_youtube_id: channel?.youtubeId ?? null,
+						p_name: channel?.name ?? null,
+						p_alternative_names: channel?.alternativeNames ?? [],
+					}),
+				);
+			} finally {
+				await admin.rpc("release_music_catalog_job", {
+					p_kind: "musicbrainz_artist",
+					p_key: id,
+					p_token: job.data,
+				});
+			}
+			return;
+		}
+	} catch {
+		// A provider failure leaves the channel lookup eligible for a later retry.
+	}
+}
+
 async function submitVideo(
 	id: string,
 	userId: string,
@@ -87,7 +147,7 @@ async function submitVideo(
 	const result = await admin
 		.from("music_catalog_songs")
 		.select(
-			"metadata_version,title_metadata,alternative_titles,alternative_titles_override,recording_mbid,recording_checked_at,verified_at,edited_at",
+			`metadata_version,title_metadata,alternative_titles,alternative_titles_override,recording_mbid,recording_checked_at,verified_at,edited_at,music_catalog_song_credits(${artistChannelCreditColumns})`,
 		)
 		.eq("youtube_id", id)
 		.maybeSingle();
@@ -120,9 +180,18 @@ async function submitVideo(
 		)
 			timing = undefined;
 	}
-	if (!needsMetadata && !needsAliases && !needsRecording && !timing)
+	const pendingArtists =
+		existing?.verified_at && existing.recording_mbid
+			? pendingArtistChannels(existing.music_catalog_song_credits)
+			: [];
+	const needsVideo = needsMetadata || needsAliases || needsRecording || timing;
+	if (!needsVideo && !pendingArtists.length)
 		return reply(200, { status: "cached" });
 	if (!(await allowWork(userId))) return reply(429, { status: "rate_limited" });
+	if (!needsVideo) {
+		await resolveOneArtistChannel(pendingArtists, key);
+		return reply(200, { status: "accepted" });
+	}
 	const publicVideo = await fetchPublicSource("videos", id, key);
 	if (!publicVideo) {
 		requireSuccess(
@@ -192,6 +261,16 @@ async function submitVideo(
 				p_trusted: trusted,
 			}),
 		);
+	if (recording) {
+		const credits = await admin
+			.from("music_catalog_song_credits")
+			.select(artistChannelCreditColumns)
+			.eq("youtube_id", id);
+		if (!credits.error)
+			await resolveOneArtistChannel(pendingArtistChannels(credits.data), key);
+	} else if (pendingArtists.length) {
+		await resolveOneArtistChannel(pendingArtists, key);
+	}
 	if (needsRecording && !resolution)
 		return reply(202, { status: "recording_pending" });
 	return reply(200, { status: "accepted" });

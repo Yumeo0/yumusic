@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { catalogCreditChannel } from "./catalog";
+import { unresolvedCatalogArtistChannel } from "./catalog-policy";
 
 const directId = "UC0123456789012345678901";
 const official = {
@@ -51,5 +52,30 @@ test("multiple verified channels require a unique match to the credited name or 
 			{ ...official, alternative_names_override: [] },
 			topic,
 		]),
+	).toBeUndefined();
+});
+
+test("a missing channel can be discovered once per artist check window", () => {
+	const artist = {
+		musicbrainz_id: "3360de99-2f4b-45d0-9c5c-b6cfb43e5edf",
+		youtube_checked_at: null,
+		music_catalog_artist_channels: [],
+	};
+	expect(unresolvedCatalogArtistChannel(null, artist)).toBe(
+		artist.musicbrainz_id,
+	);
+	expect(unresolvedCatalogArtistChannel(directId, artist)).toBeUndefined();
+	const checked = new Date().toISOString();
+	expect(
+		unresolvedCatalogArtistChannel(null, {
+			...artist,
+			youtube_checked_at: checked,
+		}),
+	).toBeUndefined();
+	expect(
+		unresolvedCatalogArtistChannel(null, {
+			...artist,
+			music_catalog_artist_channels: [{ verified_at: checked }],
+		}),
 	).toBeUndefined();
 });

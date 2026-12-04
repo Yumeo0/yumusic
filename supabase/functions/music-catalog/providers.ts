@@ -44,6 +44,7 @@ type SourceDetails = {
 	contentDetails?: { duration?: string };
 	localizations?: Record<string, { title?: string }>;
 };
+type YouTubeSourceFilter = "id" | "forHandle" | "forUsername";
 
 type Credit = { name: string; channelId?: string; artistMbid?: string };
 export type SourceSong = {
@@ -80,9 +81,10 @@ export async function fetchPublicSource(
 	kind: "videos" | "channels",
 	id: string,
 	apiKey: string,
+	filter: YouTubeSourceFilter = "id",
 ): Promise<SourceDetails | undefined> {
 	const params = new URLSearchParams({
-		id,
+		[filter]: id,
 		part:
 			kind === "videos"
 				? "snippet,status,contentDetails,localizations"
@@ -100,7 +102,12 @@ export async function fetchPublicSource(
 	const data = (await response.json()) as { items?: SourceDetails[] };
 	if (!Array.isArray(data.items))
 		throw new Error("YouTube returned an invalid source response");
-	const source = data.items.find((item) => item.id === id);
+	if (filter !== "id" && data.items.length > 1)
+		throw new Error(
+			"YouTube returned more than one channel for the identifier",
+		);
+	const source =
+		filter === "id" ? data.items.find((item) => item.id === id) : data.items[0];
 	if (
 		!source ||
 		["private", "unlisted"].includes(source.status?.privacyStatus ?? "")
@@ -440,4 +447,105 @@ export async function findPublicArtist(
 			matches.add(id);
 	}
 	return matches.size === 1 ? matches.values().next().value : undefined;
+}
+
+function youtubeChannelReference(
+	resource: string,
+): { filter: YouTubeSourceFilter; value: string } | undefined {
+	try {
+		const url = new URL(resource);
+		if (
+			!["https:", "http:"].includes(url.protocol) ||
+			![
+				"youtube.com",
+				"www.youtube.com",
+				"music.youtube.com",
+				"m.youtube.com",
+			].includes(url.hostname)
+		)
+			return;
+		const [kind, id] = url.pathname
+			.split("/")
+			.filter(Boolean)
+			.map(decodeURIComponent);
+		if (kind === "channel" && channelIdPattern.test(id ?? ""))
+			return { filter: "id", value: id };
+		if (kind?.startsWith("@") && /^@[^\s/?#]{1,100}$/u.test(kind))
+			return { filter: "forHandle", value: kind };
+		if (kind === "user" && /^[^\s/?#]{1,100}$/u.test(id ?? ""))
+			return { filter: "forUsername", value: id };
+	} catch {
+		// A malformed URL relationship cannot identify a channel.
+	}
+}
+
+export async function findMusicBrainzArtistChannel(
+	get: MusicBrainzGet,
+	id: string,
+	fetchChannel: (
+		value: string,
+		filter: YouTubeSourceFilter,
+	) => Promise<SourceDetails | undefined>,
+) {
+	const artist = await get<{
+		id?: string;
+		name?: string;
+		aliases?: { name?: string }[];
+		relations?: {
+			type?: string;
+			ended?: boolean;
+			url?: { resource?: string };
+		}[];
+	}>(`artist/${id}`, { inc: "url-rels+aliases" }, true);
+	if (!artist) return;
+	if (mbid(artist.id) !== id)
+		throw new Error("MusicBrainz returned a different artist");
+
+	const references = new Map<
+		string,
+		{ filter: YouTubeSourceFilter; value: string }
+	>();
+	for (const relation of artist.relations ?? []) {
+		if (
+			relation.type !== "youtube" ||
+			relation.ended ||
+			!relation.url?.resource
+		)
+			continue;
+		const reference = youtubeChannelReference(relation.url.resource);
+		if (reference)
+			references.set(`${reference.filter}:${reference.value}`, reference);
+	}
+	if (references.size === 0 || references.size > 4) return;
+
+	const verified = new Map<string, SourceDetails>();
+	for (const source of await Promise.all(
+		[...references.values()].map(({ value, filter }) =>
+			fetchChannel(value, filter),
+		),
+	)) {
+		if (
+			source &&
+			source.status?.privacyStatus === "public" &&
+			channelIdPattern.test(source.id)
+		)
+			verified.set(source.id, source);
+	}
+	if (verified.size !== 1) return;
+	const channel = verified.values().next().value;
+	if (!channel) return;
+	const name = catalogArtistName(channel.snippet?.title);
+	if (!name) return;
+	return {
+		youtubeId: channel.id,
+		name,
+		alternativeNames: catalogAliases(
+			[
+				...sourceArtistAliases(channel, name),
+				artist.name,
+				...(artist.aliases ?? []).map((alias) => alias.name),
+			],
+			name,
+		),
+	};
 }

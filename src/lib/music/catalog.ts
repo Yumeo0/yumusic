@@ -11,6 +11,7 @@ import { catalogAliases } from "./catalog-aliases";
 import {
 	CATALOG_METADATA_VERSION,
 	shouldCheckCatalogMatch,
+	unresolvedCatalogArtistChannel,
 } from "./catalog-policy";
 import { mbid } from "./musicbrainz";
 import {
@@ -37,6 +38,7 @@ export type CatalogTrack = {
 	title: string;
 	alternativeTitles?: string[];
 	aliasesPending?: boolean;
+	artistChannelsPending?: boolean;
 	artistCredit: string;
 	metadataVersion?: number;
 	upload?: boolean;
@@ -68,6 +70,7 @@ type CreditChannelRow = {
 	alternative_names_override: string[] | null;
 };
 type CreditArtistRow = ArtistRow & {
+	youtube_checked_at: string | null;
 	music_catalog_artist_channels: CreditChannelRow[];
 };
 type ChannelRow = {
@@ -112,7 +115,7 @@ type TrackRow = {
 
 const creditChannels =
 	"music_catalog_artist_channels(youtube_id,name,verified_at,alternative_names,alternative_names_override)";
-const trackColumns = `youtube_id,title,alternative_titles,alternative_titles_override,artist_credit,metadata_version,upload,recording_mbid,recording_checked_at,edited_at,title_metadata,classification_override,music_catalog_artists(name,youtube_id,musicbrainz_id,${creditChannels}),music_catalog_song_credits(position,credited_name,channel_id,music_catalog_artists(name,musicbrainz_id,${creditChannels}))`;
+const trackColumns = `youtube_id,title,alternative_titles,alternative_titles_override,artist_credit,metadata_version,upload,recording_mbid,recording_checked_at,edited_at,title_metadata,classification_override,music_catalog_artists(name,youtube_id,musicbrainz_id,youtube_checked_at,${creditChannels}),music_catalog_song_credits(position,credited_name,channel_id,music_catalog_artists(name,musicbrainz_id,youtube_checked_at,${creditChannels}))`;
 const highlightColumns =
 	"music_catalog_highlights(duration_ms,start_ms,end_ms,label)";
 const channelColumns =
@@ -198,6 +201,12 @@ function readTrack(row: TrackRow): CatalogTrack {
 		aliasesPending: !(
 			row.alternative_titles_override ?? row.alternative_titles
 		),
+		artistChannelsPending:
+			!!row.recording_mbid &&
+			row.music_catalog_song_credits.some(
+				({ channel_id, music_catalog_artists }) =>
+					unresolvedCatalogArtistChannel(channel_id, music_catalog_artists),
+			),
 		artistCredit: row.artist_credit,
 		metadataVersion: row.metadata_version ?? undefined,
 		upload: row.upload ?? undefined,
@@ -255,6 +264,7 @@ export function catalogNeedsEnrichment(track: CatalogTrack | null | undefined) {
 	return (
 		!track?.titleMetadata ||
 		track.aliasesPending ||
+		track.artistChannelsPending ||
 		(!track.editedAt &&
 			(track.metadataVersion !== CATALOG_METADATA_VERSION ||
 				!track.recordingCheckedAt ||

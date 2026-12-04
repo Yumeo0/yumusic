@@ -6,6 +6,7 @@ import {
 } from "../../../src/lib/music/song-title-metadata.ts";
 import {
 	catalogArtistName,
+	findMusicBrainzArtistChannel,
 	findPublicArtist,
 	findPublicRecording,
 	readSourceSong,
@@ -320,6 +321,79 @@ test("artist matching accepts a verified channel handle relationship without nam
 		},
 	);
 	expect(result).toBe(artistId);
+});
+
+test("a MusicBrainz artist's YouTube handle resolves to its verified channel", async () => {
+	const resolve = provider((path) => {
+		expect(path).toBe(`artist/${artistId}`);
+		return {
+			id: artistId,
+			name: "ChiliChill",
+			relations: [
+				{
+					type: "youtube",
+					url: { resource: "https://www.youtube.com/@chilichillmusic412" },
+				},
+				{
+					type: "youtube",
+					url: { resource: `https://www.youtube.com/channel/${channelId}` },
+				},
+				{
+					type: "youtube",
+					url: { resource: "https://www.youtube.com/watch?v=abcdefghijk" },
+				},
+				{
+					type: "youtube",
+					ended: true,
+					url: { resource: "https://www.youtube.com/@previous" },
+				},
+			],
+		};
+	});
+	const requests: string[] = [];
+	expect(
+		await findMusicBrainzArtistChannel(
+			resolve,
+			artistId,
+			async (value, filter) => {
+				requests.push(`${filter}:${value}`);
+				return {
+					id: channelId,
+					snippet: { title: "ChiliChill Music" },
+					status: { privacyStatus: "public" },
+				};
+			},
+		),
+	).toEqual({
+		youtubeId: channelId,
+		name: "ChiliChill Music",
+		alternativeNames: ["ChiliChill"],
+	});
+	expect(requests).toEqual([
+		"forHandle:@chilichillmusic412",
+		`id:${channelId}`,
+	]);
+});
+
+test("private channels and multiple distinct public identities do not create an artist mapping", async () => {
+	const secondId = "UC0123456789012345678902";
+	const resolve = provider(() => ({
+		id: artistId,
+		name: "Artist",
+		relations: [channelId, secondId].map((id) => ({
+			type: "youtube",
+			url: { resource: `https://www.youtube.com/channel/${id}` },
+		})),
+	}));
+	for (const privacyStatus of ["public", "private"]) {
+		expect(
+			await findMusicBrainzArtistChannel(resolve, artistId, async (id) => ({
+				id,
+				snippet: { title: "Artist" },
+				status: { privacyStatus },
+			})),
+		).toBeUndefined();
+	}
 });
 
 test("timing submissions require a supported analyzer and cue within the media bounds", () => {
