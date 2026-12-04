@@ -1,4 +1,5 @@
 export const CATALOG_METADATA_VERSION = 3;
+export const CATALOG_RECORDING_CREDIT_VERSION = 1;
 export const WRAPPED_ANALYZER = "harmonix-fold0-v1";
 const CATALOG_RECORDING_RETRY_MS = 7 * 24 * 60 * 60_000;
 

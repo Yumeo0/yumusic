@@ -2,6 +2,7 @@ import { createClient } from "npm:@supabase/supabase-js@2.119.2";
 import { catalogAliases } from "../../../src/lib/music/catalog-aliases.ts";
 import {
 	CATALOG_METADATA_VERSION,
+	CATALOG_RECORDING_CREDIT_VERSION,
 	shouldCheckCatalogMatch,
 	unresolvedCatalogArtistChannel,
 } from "../../../src/lib/music/catalog-policy.ts";
@@ -10,7 +11,6 @@ import { readSongTitleMetadata } from "../../../src/lib/music/song-title-metadat
 import type { Database } from "../../../src/lib/sync/database.types.ts";
 import { isCatalogAdmin } from "../_shared/catalog-admin.ts";
 import {
-	addMusicBrainzCredits,
 	catalogArtistName,
 	channelIdPattern,
 	fetchPublicSource,
@@ -18,8 +18,10 @@ import {
 	findPublicArtist,
 	findPublicRecording,
 	musicBrainzProvider,
+	readPublicRecording,
 	readSourceSong,
 	readTiming,
+	reconcileRecordingCredits,
 	sourceArtistAliases,
 	sourceSongAliases,
 	type Timing,
@@ -147,14 +149,15 @@ async function submitVideo(
 	const result = await admin
 		.from("music_catalog_songs")
 		.select(
-			`metadata_version,title_metadata,alternative_titles,alternative_titles_override,recording_mbid,recording_checked_at,verified_at,edited_at,music_catalog_song_credits(${artistChannelCreditColumns})`,
+			`metadata_version,title_metadata,alternative_titles,alternative_titles_override,recording_mbid,recording_checked_at,recording_source,verified_at,edited_at,music_catalog_song_credits(${artistChannelCreditColumns})`,
 		)
 		.eq("youtube_id", id)
 		.maybeSingle();
 	requireSuccess(result);
 	const existing = result.data;
+	const savedTitle = readSongTitleMetadata(existing?.title_metadata);
 	const needsMetadata =
-		!readSongTitleMetadata(existing?.title_metadata) ||
+		!savedTitle ||
 		(!existing?.edited_at &&
 			existing?.metadata_version !== CATALOG_METADATA_VERSION);
 	const needsAliases = !(
@@ -162,7 +165,10 @@ async function submitVideo(
 	);
 	const needsRecording =
 		!existing?.edited_at &&
-		(!existing?.recording_checked_at ||
+		(needsMetadata ||
+			needsAliases ||
+			savedTitle?.recordingCreditVersion !== CATALOG_RECORDING_CREDIT_VERSION ||
+			!existing?.recording_checked_at ||
 			(!existing.recording_mbid &&
 				(!!recordingHint ||
 					shouldCheckCatalogMatch(existing.recording_checked_at))));
@@ -212,18 +218,29 @@ async function submitVideo(
 	let resolution: Awaited<ReturnType<typeof findPublicRecording>> | undefined;
 	if (needsRecording) {
 		try {
-			resolution = await findPublicRecording(
-				musicBrainz,
-				id,
-				song,
-				recordingHint,
-			);
+			const publishedRecording = mbid(existing?.recording_mbid);
+			resolution = publishedRecording
+				? {
+						status: "matched",
+						source:
+							existing?.recording_source === "youtube_url"
+								? "youtube_url"
+								: "metadata",
+						recording: await readPublicRecording(
+							musicBrainz,
+							publishedRecording,
+						),
+					}
+				: await findPublicRecording(musicBrainz, id, song, recordingHint);
 		} catch {
 			// Store the YouTube metadata even when the MusicBrainz check will retry.
 		}
 	}
 	const recording =
 		resolution?.status === "matched" ? resolution.recording : undefined;
+	const reconciled = recording
+		? reconcileRecordingCredits(song, recording)
+		: song;
 	let trusted = catalogAdmin || trustedContributors.has(userId);
 	if (timing && !trusted) {
 		const result = await admin.rpc("catalog_is_trusted_user", {
@@ -233,12 +250,18 @@ async function submitVideo(
 		trusted = result.data === true;
 	}
 	const metadata =
-		needsMetadata || needsAliases || resolution || !existing?.verified_at
+		(!needsRecording || !existing?.recording_mbid || !!recording) &&
+		(needsMetadata || needsAliases || resolution || !existing?.verified_at)
 			? {
 					title: song.title,
 					upload: song.upload,
 					metadataVersion: CATALOG_METADATA_VERSION,
-					titleMetadata: song.titleMetadata,
+					titleMetadata: {
+						...reconciled.titleMetadata,
+						recordingCreditVersion: resolution
+							? CATALOG_RECORDING_CREDIT_VERSION
+							: savedTitle?.recordingCreditVersion,
+					},
 					alternativeTitles: sourceSongAliases(publicVideo, song, recording),
 					recordingMbid: recording?.id,
 					recordingChecked: !!resolution,
@@ -249,7 +272,7 @@ async function submitVideo(
 						resolution?.status === "ambiguous"
 							? resolution.candidates
 							: undefined,
-					credits: addMusicBrainzCredits(song.credits, recording),
+					credits: reconciled.credits,
 				}
 			: undefined;
 	if (metadata || timing)

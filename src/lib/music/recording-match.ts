@@ -1,3 +1,5 @@
+import { mbid } from "./musicbrainz.ts";
+
 export type MusicBrainzRecording = {
 	id: string;
 	title?: string;
@@ -6,7 +8,11 @@ export type MusicBrainzRecording = {
 	aliases?: Array<{ name?: string }>;
 	"artist-credit"?: Array<{
 		name?: string;
-		artist?: { id?: string; name?: string };
+		artist?: {
+			id?: string;
+			name?: string;
+			aliases?: Array<{ name?: string; type?: string | null }>;
+		};
 	}>;
 	releases?: Array<{ id: string }>;
 };
@@ -60,6 +66,43 @@ export function catalogIdentityKey(value: string): string {
 		.replace(/[^\p{L}\p{M}\p{N}]+/gu, "");
 }
 
+type RecordingArtist = { id?: string; names: Set<string> };
+
+export function matchRecordingArtists(
+	recording: MusicBrainzRecording,
+	names: string[],
+) {
+	const artists = new Map<string | number, RecordingArtist>();
+	for (const [index, credit] of (recording["artist-credit"] ?? []).entries()) {
+		const id = mbid(credit.artist?.id);
+		const key = id ?? index;
+		const artist = artists.get(key) ?? { id, names: new Set<string>() };
+		for (const name of [
+			credit.name,
+			credit.artist?.name,
+			...(credit.artist?.aliases ?? [])
+				.filter(({ type }) => type === "Artist name")
+				.map(({ name }) => name),
+		]) {
+			const nameKey = name && catalogIdentityKey(name);
+			if (nameKey) artist.names.add(nameKey);
+		}
+		artists.set(key, artist);
+	}
+
+	const matches = names.map((name) => {
+		const key = catalogIdentityKey(name);
+		const candidates = [...artists.values()].filter((artist) =>
+			artist.names.has(key),
+		);
+		return candidates.length === 1 ? candidates[0] : undefined;
+	});
+	return {
+		matches,
+		complete: matches.every(Boolean) && new Set(matches).size === artists.size,
+	};
+}
+
 /** A shared link needs stronger evidence than a best-effort local scrobble. */
 export function matchingRecordings(
 	candidates: MusicBrainzRecording[],
@@ -69,10 +112,8 @@ export function matchingRecordings(
 	artistNames: string[],
 ): MusicBrainzRecording[] {
 	const titleKey = catalogIdentityKey(title);
-	const expectedArtists = new Set(
-		artistNames.map(catalogIdentityKey).filter(Boolean),
-	);
-	if (!titleKey || !expectedArtists.size || durationMs <= 0) return [];
+	const expectedArtists = artistNames.filter(catalogIdentityKey);
+	if (!titleKey || !expectedArtists.length || durationMs <= 0) return [];
 	const durationTolerance = Math.min(7_000, Math.max(3_000, durationMs * 0.04));
 	const version = recordingVersion(sourceTitle);
 	const matches = new Map<string, MusicBrainzRecording>();
@@ -86,19 +127,7 @@ export function matchingRecordings(
 			Math.abs(candidate.length - durationMs) > durationTolerance
 		)
 			continue;
-		const credits = candidate["artist-credit"] ?? [];
-		if (credits.length !== expectedArtists.size) continue;
-		const creditNames = credits.map((credit) =>
-			[credit.name, credit.artist?.name].flatMap((name) =>
-				name ? [catalogIdentityKey(name)] : [],
-			),
-		);
-		if (
-			[...expectedArtists].every(
-				(name) =>
-					creditNames.filter((names) => names.includes(name)).length === 1,
-			)
-		)
+		if (matchRecordingArtists(candidate, expectedArtists).complete)
 			matches.set(candidate.id, candidate);
 	}
 	return [...matches.values()];

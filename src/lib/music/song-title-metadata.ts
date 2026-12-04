@@ -82,6 +82,7 @@ export type SongTitleMetadata = SongClassification & {
 	rawTitles: TitleByMode;
 	featuredArtists: string[];
 	rawFeaturedArtists: string[];
+	recordingCreditVersion?: number;
 	coverArtists: string[];
 	durationMs: number;
 };

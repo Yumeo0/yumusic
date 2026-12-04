@@ -10,6 +10,7 @@ import { isVideoId } from "../youtube/youtube.utils";
 import { catalogAliases } from "./catalog-aliases";
 import {
 	CATALOG_METADATA_VERSION,
+	CATALOG_RECORDING_CREDIT_VERSION,
 	shouldCheckCatalogMatch,
 	unresolvedCatalogArtistChannel,
 } from "./catalog-policy";
@@ -273,6 +274,8 @@ export function catalogNeedsEnrichment(track: CatalogTrack | null | undefined) {
 		track.artistChannelsPending ||
 		(!track.editedAt &&
 			(track.metadataVersion !== CATALOG_METADATA_VERSION ||
+				track.titleMetadata.recordingCreditVersion !==
+					CATALOG_RECORDING_CREDIT_VERSION ||
 				!track.recordingCheckedAt ||
 				(!track.recording &&
 					shouldCheckCatalogMatch(track.recordingCheckedAt))))

@@ -5,6 +5,7 @@ import {
 	catalogIdentityKey,
 	type MusicBrainzRecording,
 	matchingRecordings,
+	matchRecordingArtists,
 } from "../../../src/lib/music/recording-match.ts";
 import type { Song } from "../../../src/lib/music/song.ts";
 import type { SongArtistRole } from "../../../src/lib/music/song-artist-role.ts";
@@ -362,12 +363,22 @@ function searchValue(value: string) {
 	return `"${value.replace(/["\\]/g, "\\$&")}"`;
 }
 
+export async function readPublicRecording(get: MusicBrainzGet, id: string) {
+	const recording = await get<MusicBrainzRecording>(`recording/${id}`, {
+		inc: "artist-credits+aliases",
+	});
+	if (!recording || !mbid(recording.id))
+		throw new Error("MusicBrainz returned an invalid recording");
+	return recording;
+}
+
 export async function findPublicRecording(
 	get: MusicBrainzGet,
 	videoId: string,
 	song: SourceSong,
 	recordingHint?: string,
 ): Promise<RecordingResolution> {
+	let linkError: unknown;
 	const linked = await get<{ relations?: Relationship[] }>(
 		"url",
 		{
@@ -375,7 +386,11 @@ export async function findPublicRecording(
 			inc: "recording-rels",
 		},
 		true,
-	);
+	).catch((error: unknown) => {
+		// Metadata search can still verify a match if the URL endpoint is busy.
+		linkError = error;
+		return undefined;
+	});
 	const ids = relationshipIds(linked?.relations ?? [], "recording");
 	if (ids.length > 1)
 		return {
@@ -384,14 +399,13 @@ export async function findPublicRecording(
 			candidates: ids.slice(0, 20),
 		};
 	if (ids.length === 1) {
-		const recording = await get<MusicBrainzRecording>(`recording/${ids[0]}`, {
-			inc: "artist-credits+aliases",
-		});
-		if (!recording || !mbid(recording.id))
-			throw new Error("MusicBrainz returned an invalid recording");
+		const recording = await readPublicRecording(get, ids[0]);
 		return { status: "matched", source: "youtube_url", recording };
 	}
-	if (!song.credits.length || !song.durationMs) return { status: "no_match" };
+	if (!song.credits.length || !song.durationMs) {
+		if (linkError) throw linkError;
+		return { status: "no_match" };
+	}
 	const result = await get<{ recordings?: MusicBrainzRecording[] }>(
 		"recording",
 		{
@@ -428,26 +442,70 @@ export async function findPublicRecording(
 			source: "metadata",
 			candidates: matches.map(({ id }) => id),
 		};
-	return matches.length
-		? { status: "matched", source: "metadata", recording: matches[0] }
-		: { status: "no_match" };
+	if (matches.length)
+		return { status: "matched", source: "metadata", recording: matches[0] };
+	if (linkError) throw linkError;
+	return { status: "no_match" };
 }
 
-export function addMusicBrainzCredits(
-	credits: Credit[],
-	recording: MusicBrainzRecording | undefined,
-): Credit[] {
-	return credits.map((credit) => {
-		const key = catalogIdentityKey(credit.name);
-		const candidates = recording?.["artist-credit"]?.filter((item) =>
-			[item.name, item.artist?.name].some(
-				(name) => name && catalogIdentityKey(name) === key,
-			),
+export function reconcileRecordingCredits(
+	song: SourceSong & { titleMetadata: SongTitleMetadata },
+	recording: MusicBrainzRecording,
+) {
+	const { matches } = matchRecordingArtists(
+		recording,
+		song.credits.map(({ name }) => name),
+	);
+	const groups = new Map<string | number, Credit[]>();
+	for (const [index, credit] of song.credits.entries()) {
+		const artistMbid = matches[index]?.id;
+		const key = artistMbid ?? index;
+		const group = groups.get(key) ?? [];
+		group.push(artistMbid ? { ...credit, artistMbid } : credit);
+		groups.set(key, group);
+	}
+
+	const byName = new Map<string, Credit>();
+	const credits = [...groups.values()].map((group) => {
+		const preferred =
+			group.find(({ role }) => role === "primary") ??
+			group.find(({ role }) => role === "featured") ??
+			group[0];
+		const channels = new Set(
+			group.flatMap(({ channelId }) => (channelId ? [channelId] : [])),
 		);
-		const id =
-			candidates?.length === 1 ? mbid(candidates[0].artist?.id) : undefined;
-		return id ? { ...credit, artistMbid: id } : credit;
+		const credit = {
+			...preferred,
+			channelId:
+				channels.size === 1 ? channels.values().next().value : undefined,
+		};
+		for (const { name } of group) byName.set(catalogIdentityKey(name), credit);
+		return credit;
 	});
+
+	const reconcileNames = (names: string[], featuredOnly = false) => [
+		...new Set(
+			names.flatMap((name) => {
+				const credit = byName.get(catalogIdentityKey(catalogArtistName(name)));
+				if (featuredOnly && credit?.role === "primary") return [];
+				return credit?.name ?? name;
+			}),
+		),
+	];
+	const { titleMetadata } = song;
+	return {
+		...song,
+		credits,
+		titleMetadata: {
+			...titleMetadata,
+			featuredArtists: reconcileNames(titleMetadata.featuredArtists, true),
+			rawFeaturedArtists: reconcileNames(
+				titleMetadata.rawFeaturedArtists,
+				true,
+			),
+			coverArtists: reconcileNames(titleMetadata.coverArtists),
+		},
+	};
 }
 
 export async function findPublicArtist(
@@ -525,51 +583,49 @@ export async function findMusicBrainzArtistChannel(
 	if (mbid(artist.id) !== id)
 		throw new Error("MusicBrainz returned a different artist");
 
-	const references = new Map<
-		string,
-		{ filter: YouTubeSourceFilter; value: string }
-	>();
-	for (const relation of artist.relations ?? []) {
-		if (
-			relation.type !== "youtube" ||
-			relation.ended ||
-			!relation.url?.resource
-		)
-			continue;
-		const reference = youtubeChannelReference(relation.url.resource);
-		if (reference)
-			references.set(`${reference.filter}:${reference.value}`, reference);
-	}
-	if (references.size === 0 || references.size > 4) return;
-
-	const verified = new Map<string, SourceDetails>();
-	for (const source of await Promise.all(
-		[...references.values()].map(({ value, filter }) =>
-			fetchChannel(value, filter),
-		),
-	)) {
-		if (
-			source &&
-			source.status?.privacyStatus === "public" &&
-			channelIdPattern.test(source.id)
-		)
-			verified.set(source.id, source);
-	}
-	if (verified.size !== 1) return;
-	const channel = verified.values().next().value;
-	if (!channel) return;
-	const name = catalogArtistName(channel.snippet?.title);
-	if (!name) return;
-	return {
-		youtubeId: channel.id,
-		name,
-		alternativeNames: catalogAliases(
-			[
-				...sourceArtistAliases(channel, name),
-				artist.name,
-				...(artist.aliases ?? []).map((alias) => alias.name),
-			],
+	// Artist pages use YouTube Music. An artist can also have a separate video channel.
+	for (const type of ["youtube music", "youtube"]) {
+		const references = new Map<
+			string,
+			{ filter: YouTubeSourceFilter; value: string }
+		>();
+		for (const relation of artist.relations ?? []) {
+			if (relation.type !== type || relation.ended || !relation.url?.resource)
+				continue;
+			const reference = youtubeChannelReference(relation.url.resource);
+			if (reference)
+				references.set(`${reference.filter}:${reference.value}`, reference);
+		}
+		if (references.size > 4) return;
+		const verified = new Map<string, SourceDetails>();
+		for (const source of await Promise.all(
+			[...references.values()].map(({ value, filter }) =>
+				fetchChannel(value, filter),
+			),
+		)) {
+			if (
+				source &&
+				source.status?.privacyStatus === "public" &&
+				channelIdPattern.test(source.id)
+			)
+				verified.set(source.id, source);
+		}
+		if (verified.size > 1) return;
+		const channel = verified.values().next().value;
+		if (!channel) continue;
+		const name = catalogArtistName(channel.snippet?.title);
+		if (!name) return;
+		return {
+			youtubeId: channel.id,
 			name,
-		),
-	};
+			alternativeNames: catalogAliases(
+				[
+					...sourceArtistAliases(channel, name),
+					artist.name,
+					...(artist.aliases ?? []).map((alias) => alias.name),
+				],
+				name,
+			),
+		};
+	}
 }
