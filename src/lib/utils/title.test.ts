@@ -744,6 +744,16 @@ describe("cover markers and artist credit tails", () => {
 		expect(main("G4L - English Cover")).toBe("G4L");
 		expect(main("G4L / Japanese Cover")).toBe("G4L");
 		expect(main("Song (English Cover)")).toBe("Song");
+		expect(
+			main(
+				"とても素敵な六月でした - 英語で",
+				"Kotoka Torahime【NIJISANJI EN】",
+			),
+		).toBe("とても素敵な六月でした");
+		expect(main("とても素敵な六月でした（英語で歌ってみた）")).toBe(
+			"とても素敵な六月でした",
+		);
+		expect(main("Song - 英語で話そう")).toBe("Song - 英語で話そう");
 	});
 
 	test("song titles containing a cover word are kept", () => {

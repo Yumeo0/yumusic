@@ -12,17 +12,25 @@ export type MusicBrainzRecording = {
 
 const VERSION_QUALIFIER =
 	/\b(?:instrumental|karaoke|off[ -]?vocal|a[ -]?capella|a[ -]?cappella|backing[ -]?track|tv[ -]?size|(?:tv|game|movie|short)[ -]?ver(?:sion)?|acoustic|live|remix|demo|tribute|cover|sped[ -]?up|slowed|nightcore|radio edit|extended mix|remaster(?:ed)?)\b/gi;
+const LANGUAGE_QUALIFIER =
+	/\b(english|japanese|korean|chinese|mandarin)\s+(?:version|ver|cover)\b|(英語|日本語|韓国語|中国語)(?:で|版|バージョン)/giu;
+const LANGUAGE_NAMES: Record<string, string> = {
+	英語: "english",
+	日本語: "japanese",
+	韓国語: "korean",
+	中国語: "chinese",
+};
 
 export function recordingVersion(text: string): string {
-	return [
-		...new Set(
-			(text.toLowerCase().match(VERSION_QUALIFIER) ?? []).map((value) =>
-				value.replace(/[ -]/g, ""),
-			),
+	const lower = text.toLowerCase();
+	const versions = new Set(
+		(lower.match(VERSION_QUALIFIER) ?? []).map((value) =>
+			value.replace(/[ -]/g, ""),
 		),
-	]
-		.sort()
-		.join(",");
+	);
+	for (const [, english, japanese] of lower.matchAll(LANGUAGE_QUALIFIER))
+		versions.add(english ?? LANGUAGE_NAMES[japanese]);
+	return [...versions].sort().join(",");
 }
 
 export function recordingScore(

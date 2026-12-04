@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import {
+	catalogArtistName,
 	findPublicArtist,
 	findPublicRecording,
 	readSourceSong,
@@ -55,6 +56,55 @@ test("public release metadata keeps title languages, ordered credits and the mat
 	expect(parsed?.searchTitle).toBe("試験曲");
 	expect(parsed?.durationMs).toBe(180_000);
 	expect(parsed?.upload).toBe(false);
+});
+
+test("a Japanese language-version suffix and channel branding stay out of the public song credits", async () => {
+	const id = "YNwwKq6vFS0";
+	const channel = "UCggO2c1unS-oLwTLT0ICywg";
+	const title = "とても素敵な六月でした";
+	const channelTitle = "Kotoka Torahime【NIJISANJI EN】";
+	const sourceTitle = `${title} - 英語で`;
+	const parsed = readSourceSong({
+		id,
+		snippet: {
+			title: sourceTitle,
+			channelTitle,
+			channelId: channel,
+			description:
+				"本家様：Eight\n英語歌詞：Sayri\nボーカルMIX、動画、歌唱：Kotoka Torahime (虎姫コトカ)",
+		},
+		contentDetails: { duration: "PT3M" },
+	});
+	expect(catalogArtistName(channelTitle)).toBe("Kotoka Torahime");
+	if (!parsed) throw new Error("Expected parsed song metadata");
+	expect(parsed).toMatchObject({
+		title,
+		searchTitle: title,
+		sourceTitle,
+		credits: [{ name: "Kotoka Torahime", channelId: channel }],
+	});
+	const sameArtist = {
+		...recording,
+		title,
+		"artist-credit": [{ name: "Kotoka Torahime", artist: { id: artistId } }],
+	};
+	const get = (recordings: unknown[]) =>
+		provider((path) => (path === "recording" ? { recordings } : undefined));
+	expect(await findPublicRecording(get([sameArtist]), id, parsed)).toEqual({
+		status: "no_match",
+	});
+	const englishVersion = {
+		...sameArtist,
+		id: anotherId,
+		disambiguation: "English version",
+	};
+	expect(
+		await findPublicRecording(get([sameArtist, englishVersion]), id, parsed),
+	).toEqual({
+		status: "matched",
+		source: "metadata",
+		recording: englishVersion,
+	});
 });
 
 test("a public recording relationship beats matching by display text", async () => {

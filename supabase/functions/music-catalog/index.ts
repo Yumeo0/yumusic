@@ -7,6 +7,7 @@ import type { Database } from "../../../src/lib/sync/database.types.ts";
 import { isCatalogAdmin } from "../_shared/catalog-admin.ts";
 import {
 	addMusicBrainzCredits,
+	catalogArtistName,
 	channelIdPattern,
 	fetchPublicSource,
 	findPublicArtist,
@@ -203,7 +204,7 @@ async function submitArtist(id: string, userId: string, key: string) {
 		);
 		return reply(200, { status: "unavailable" });
 	}
-	const name = artist.snippet?.title?.replace(/\s+-\s+Topic$/i, "").trim();
+	const name = catalogArtistName(artist.snippet?.title);
 	if (!name) return reply(502, { status: "source_metadata_unavailable" });
 	let match: string | undefined;
 	try {

@@ -1229,9 +1229,12 @@ const QUALIFIER_PAREN_TAIL = /\s*[(（]([^()（）[\]【】]{1,80})[）)]\s*$/u;
 const QUALIFIER_SEPARATED_TAIL = /\s*[-–—/／]\s*([^-–—/／]{1,40})$/u;
 const QUALIFIER_TOKEN =
 	/^(?:official|music|video|mv|m\/v|pv|mashup|edm|lyrics?|visualizer|amv|english|japanese|korean|chinese|mandarin|cover(?:ed|s)?)$/i;
+const JAPANESE_LANGUAGE_QUALIFIER =
+	/^(?:英語|日本語|韓国語|中国語)(?:で(?:歌ってみた)?|版|バージョン)$/u;
 
 /** Every space-separated token of the group is video/qualifier noise. */
 function isQualifierRun(content: string): boolean {
+	if (JAPANESE_LANGUAGE_QUALIFIER.test(content.trim())) return true;
 	const tokens = content
 		.trim()
 		.split(/[\s/・,，]+/)

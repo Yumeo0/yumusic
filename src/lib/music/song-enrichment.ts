@@ -1,4 +1,5 @@
 import { applySongDescription } from "@/lib/utils/description";
+import { formatArtistName } from "@/lib/utils/title";
 import { CATALOG_METADATA_VERSION, type CatalogTrack } from "./catalog";
 import type { Song } from "./song";
 
@@ -43,7 +44,8 @@ export function catalogSongEnrichment(
 	};
 }
 
-const artistKey = (name: string) => name.normalize("NFC").trim().toLowerCase();
+const artistKey = (name: string) =>
+	formatArtistName(name).normalize("NFC").toLowerCase();
 
 export function applySongEnrichment<S extends Song>(
 	song: S,

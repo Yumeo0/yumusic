@@ -9,6 +9,7 @@ import type { Song } from "../../../src/lib/music/song.ts";
 import { applySongDescription } from "../../../src/lib/utils/description.ts";
 import {
 	creditedVideoArtist,
+	formatArtistName,
 	formatTitleParts,
 } from "../../../src/lib/utils/title.ts";
 
@@ -111,12 +112,18 @@ function videoDurationMs(duration?: string): number {
 		: 0;
 }
 
+export function catalogArtistName(name: string | undefined): string {
+	return formatArtistName(name?.replace(/\s+-\s+Topic$/i, "") ?? "").slice(
+		0,
+		512,
+	);
+}
+
 export function readSourceSong(source: SourceDetails): SourceSong | undefined {
 	const snippet = source.snippet;
 	const sourceTitle = snippet?.title?.trim();
 	if (!snippet || !sourceTitle) return;
-	const author =
-		snippet.channelTitle?.replace(/\s+-\s+Topic$/i, "").trim() ?? "";
+	const author = catalogArtistName(snippet.channelTitle);
 	const artistId = channelIdPattern.test(snippet.channelId ?? "")
 		? snippet.channelId
 		: undefined;
@@ -143,7 +150,8 @@ export function readSourceSong(source: SourceDetails): SourceSong | undefined {
 		artists: releasedArtists?.map((name) => ({
 			name,
 			id:
-				catalogIdentityKey(name) === catalogIdentityKey(author)
+				catalogIdentityKey(catalogArtistName(name)) ===
+				catalogIdentityKey(author)
 					? artistId
 					: undefined,
 		})),
@@ -174,7 +182,8 @@ export function readSourceSong(source: SourceDetails): SourceSong | undefined {
 				? parts.coverArtists.map((name) => ({
 						name,
 						id:
-							catalogIdentityKey(name) === catalogIdentityKey(author)
+							catalogIdentityKey(catalogArtistName(name)) ===
+							catalogIdentityKey(author)
 								? artistId
 								: undefined,
 					}))
@@ -186,17 +195,22 @@ export function readSourceSong(source: SourceDetails): SourceSong | undefined {
 		...parts.coverArtists.map((name) => ({ name, id: undefined })),
 		...parts.feats.map((name) => ({ name, id: undefined })),
 	]) {
-		const name = credit.name.trim().slice(0, 512);
+		const name = catalogArtistName(credit.name);
 		const key = catalogIdentityKey(name);
-		if (!key || names.has(key)) continue;
+		const existing = names.get(key);
+		if (!key || existing?.channelId) continue;
 		const linked = described.creditIds?.find(
-			(item) => catalogIdentityKey(item.name) === key,
+			(item) => catalogIdentityKey(catalogArtistName(item.name)) === key,
 		)?.id;
-		const channelId = credit.id ?? linked;
-		names.set(key, {
-			name,
-			channelId: channelIdPattern.test(channelId ?? "") ? channelId : undefined,
-		});
+		const candidateId = credit.id ?? linked;
+		const channelId = channelIdPattern.test(candidateId ?? "")
+			? candidateId
+			: undefined;
+		if (!existing || channelId)
+			names.set(key, {
+				name: existing?.name ?? name,
+				channelId,
+			});
 	}
 	return {
 		title: (parts.main || described.title).trim().slice(0, 512),
