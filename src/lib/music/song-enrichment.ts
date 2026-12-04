@@ -1,6 +1,10 @@
 import { applySongDescription } from "@/lib/utils/description";
 import { formatArtistName } from "@/lib/utils/title";
-import { CATALOG_METADATA_VERSION, type CatalogTrack } from "./catalog";
+import {
+	CATALOG_METADATA_VERSION,
+	type CatalogTrack,
+	isCatalogChannelId,
+} from "./catalog";
 import type { Song } from "./song";
 
 type CatalogMetadata = Pick<
@@ -53,6 +57,22 @@ export function catalogSongEnrichment(
 const artistKey = (name: string) =>
 	formatArtistName(name).normalize("NFC").toLowerCase();
 
+/** Recover the channel from the song's YouTube credits when the name is unambiguous. */
+export function knownSongArtistChannel(song: Song, name: string) {
+	const key = artistKey(name);
+	if (!key) return;
+	const channels = new Set<string>();
+	for (const credit of [
+		...(song.artists ?? []),
+		{ name: song.artist, id: song.artistId },
+		...(song.creditIds ?? []),
+	]) {
+		if (isCatalogChannelId(credit.id) && artistKey(credit.name) === key)
+			channels.add(credit.id);
+	}
+	return channels.size === 1 ? channels.values().next().value : undefined;
+}
+
 export function applySongEnrichment<S extends Song>(
 	song: S,
 	enrichment?: SongEnrichment,
@@ -66,16 +86,12 @@ export function applySongEnrichment<S extends Song>(
 		(catalog.catalogMetadataVersion === CATALOG_METADATA_VERSION ||
 			catalog.catalogEditedAt)
 	) {
-		const local = song.artists ?? [{ name: song.artist, id: song.artistId }];
 		const artists = catalog.artists?.length
 			? catalog.artists.map((credit) => ({
 					name: credit.name,
 					id: catalog.catalogEditedAt
 						? credit.id
-						: (credit.id ??
-							local.find(
-								({ name }) => artistKey(name) === artistKey(credit.name),
-							)?.id),
+						: (credit.id ?? knownSongArtistChannel(song, credit.name)),
 				}))
 			: song.artists;
 		const artist = catalog.artist || song.artist;

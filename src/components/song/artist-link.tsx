@@ -1,6 +1,7 @@
 import { Fragment } from "react";
 import { useNavigate } from "react-router-dom";
 import type { Song } from "@/lib/music/song";
+import { knownSongArtistChannel } from "@/lib/music/song-enrichment";
 import { useCatalogTrack } from "@/lib/music/use-catalog-track";
 import { closeNowPlaying } from "@/lib/player/player-ui";
 import {
@@ -123,6 +124,10 @@ export function ArtistLinks({
 		saved && catalogArtists?.length ? catalogArtists : (song.artists ?? [])
 	)
 		.map(cleanCredit)
+		.map((credit) => ({
+			...credit,
+			id: credit.id ?? knownSongArtistChannel(song, credit.name),
+		}))
 		.filter((a) => a.name);
 	const list = saved
 		? allCredits.filter(
@@ -137,8 +142,7 @@ export function ArtistLinks({
 		: list.length > 0
 			? list
 			: [cleanCredit({ name: song.artist, id: song.artistId })];
-	// Cover performers lack channel ids, so they render as plain names after
-	// the song's own artists. Cross-script duplicates ("Minato Aqua" /
+	// Cover performers render after the song's own artists. Cross-script duplicates ("Minato Aqua" /
 	// "湊あくあ") merge to the original-script name; placeholder credits
 	// ("Unknown Artist") step aside when there are real names to show.
 	const covers = coverArtists.filter((name) => name.trim() !== "");
@@ -156,13 +160,15 @@ export function ArtistLinks({
 		for (const part of artist.name.split(/[,，&]/)) known.add(foldName(part));
 	}
 	const extras = feats.filter((feat) => !known.has(foldName(feat)));
-	/** Channel id recorded for a credited name, when the description linked one. */
+	/** Prefer the catalog's channel and reuse the song's channel when needed. */
 	const creditId = (name: string): string | undefined => {
 		const wanted = foldName(formatArtistName(name));
-		return [...allCredits, ...(song.creditIds ?? [])].find(
-			(credit) =>
-				credit.id && foldName(formatArtistName(credit.name)) === wanted,
-		)?.id;
+		return (
+			allCredits.find(
+				(credit) =>
+					credit.id && foldName(formatArtistName(credit.name)) === wanted,
+			)?.id ?? knownSongArtistChannel(song, name)
+		);
 	};
 
 	return (
@@ -175,7 +181,7 @@ export function ArtistLinks({
 				>
 					<ArtistLink
 						className={className}
-						id={a.id}
+						id={a.id ?? creditId(a.name)}
 						interactive={interactive}
 						name={a.name}
 					/>
