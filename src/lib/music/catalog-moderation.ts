@@ -5,7 +5,10 @@ import {
 	matchesYouTubeAccount,
 	syncSessionToken,
 } from "../sync/youtube-account";
-import type { SongTitleMetadata } from "./song-title-metadata";
+import type {
+	SongClassification,
+	SongTitleMetadata,
+} from "./song-title-metadata";
 
 export type CorrectionCredit = {
 	name: string;
@@ -16,6 +19,7 @@ export type SongCorrectionData = {
 	title: string;
 	credits: CorrectionCredit[];
 	recordingMbid?: string | null;
+	classification?: SongClassification | null;
 };
 export type SongCorrection = SongCorrectionData & { reason: string };
 export type SongCatalogSnapshot = SongCorrectionData & {
@@ -90,6 +94,7 @@ const errors: Record<string, string> = {
 		"The catalog cannot verify YouTube visibility right now.",
 	invalid_fields: "Check the text fields and try again.",
 	invalid_credits: "Enter at least one artist credit.",
+	invalid_classification: "Check the version labels and credits and try again.",
 	invalid_id: "Check the YouTube ID and try again.",
 	invalid_musicbrainz_id: "Check the MusicBrainz ID and try again.",
 	missing: "This catalog entry no longer exists.",

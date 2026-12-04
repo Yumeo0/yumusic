@@ -81,6 +81,7 @@ function sameSong(a: PlaylistTrack, b: PlaylistTrack): boolean {
 		a.catalogMetadataVersion === b.catalogMetadataVersion &&
 		a.catalogEditedAt === b.catalogEditedAt &&
 		a.titleMetadata === b.titleMetadata &&
+		a.classificationOverride === b.classificationOverride &&
 		a.addedBy === b.addedBy &&
 		sameArtists(a.creditIds, b.creditIds) &&
 		sameArtists(a.artists, b.artists)

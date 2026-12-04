@@ -37,6 +37,12 @@ const remixKinds = {
 };
 
 export type RemixType = keyof typeof remixKinds;
+export const titleTagLabels: Record<TitleTag, string> = {
+	cover: "Cover",
+	remix: "Remix",
+	edit: "Edit",
+};
+
 export const remixTypeLabels: Record<RemixType, string> = {
 	bootleg: "Bootleg",
 	mashup: "Mashup",
@@ -61,7 +67,15 @@ export const remixTypeLabels: Record<RemixType, string> = {
 	reverb: "Reverb",
 };
 
-export type SongTitleMetadata = {
+export type SongClassification = {
+	credits: TitleCredit[];
+	tags: TitleTag[];
+	remixTypes: RemixType[];
+	mixNames: string[];
+	versions: string[];
+};
+
+export type SongTitleMetadata = SongClassification & {
 	version: number;
 	sourceTitle: string;
 	titles: TitleByMode;
@@ -69,11 +83,6 @@ export type SongTitleMetadata = {
 	featuredArtists: string[];
 	rawFeaturedArtists: string[];
 	coverArtists: string[];
-	credits: TitleCredit[];
-	tags: TitleTag[];
-	remixTypes: RemixType[];
-	mixNames: string[];
-	versions: string[];
 	durationMs: number;
 };
 
@@ -188,6 +197,32 @@ function isTitleByMode(value: unknown): value is TitleByMode {
 const strings = (value: unknown): value is string[] =>
 	Array.isArray(value) && value.every((item) => typeof item === "string");
 
+export function readSongClassification(
+	value: unknown,
+): SongClassification | undefined {
+	if (!value || typeof value !== "object") return;
+	const { credits, tags, remixTypes, mixNames, versions } =
+		value as SongClassification;
+	if (
+		!strings(tags) ||
+		!tags.every((tag) => Object.hasOwn(titleTagLabels, tag)) ||
+		!strings(remixTypes) ||
+		!remixTypes.every((kind) => Object.hasOwn(remixKinds, kind)) ||
+		!strings(mixNames) ||
+		!strings(versions) ||
+		!Array.isArray(credits) ||
+		!credits.every(
+			(credit) =>
+				credit &&
+				typeof credit.tag === "string" &&
+				Object.hasOwn(titleTagLabels, credit.tag) &&
+				(credit.author === undefined || typeof credit.author === "string"),
+		)
+	)
+		return;
+	return { credits, tags, remixTypes, mixNames, versions };
+}
+
 export function readSongTitleMetadata(
 	value: unknown,
 ): SongTitleMetadata | undefined {
@@ -200,31 +235,13 @@ export function readSongTitleMetadata(
 		!isTitleByMode(data.rawTitles) ||
 		!Number.isSafeInteger(data.durationMs) ||
 		data.durationMs < 0 ||
-		![
-			data.featuredArtists,
-			data.rawFeaturedArtists,
-			data.coverArtists,
-			data.mixNames,
-			data.versions,
-		].every(strings) ||
-		!strings(data.tags) ||
-		!data.tags.every(isTitleTag) ||
-		!strings(data.remixTypes) ||
-		!data.remixTypes.every((kind) => Object.hasOwn(remixKinds, kind)) ||
-		!Array.isArray(data.credits) ||
-		!data.credits.every(
-			(credit) =>
-				credit &&
-				isTitleTag(credit.tag) &&
-				(credit.author === undefined || typeof credit.author === "string"),
-		)
+		![data.featuredArtists, data.rawFeaturedArtists, data.coverArtists].every(
+			strings,
+		) ||
+		!readSongClassification(data)
 	)
 		return;
 	return data;
-}
-
-function isTitleTag(value: string) {
-	return value === "cover" || value === "remix" || value === "edit";
 }
 
 export function songTitleParts(
@@ -234,19 +251,24 @@ export function songTitleParts(
 	artist?: string,
 	upload = false,
 	saved?: SongTitleMetadata,
+	classification?: SongClassification,
 ) {
 	if (saved)
 		return {
 			main: (clean ? saved.titles : saved.rawTitles)[mode],
 			feats: clean ? saved.featuredArtists : saved.rawFeaturedArtists,
-			credits: clean ? saved.credits : [],
+			credits: clean ? (classification ?? saved).credits : [],
 			coverArtists: clean ? saved.coverArtists : [],
-			tags: saved.tags,
-			remixTypes: saved.remixTypes,
+			tags: (classification ?? saved).tags,
+			remixTypes: (classification ?? saved).remixTypes,
 		};
 	return {
 		...formatTitleParts(title, mode, clean, artist, upload),
 		...songVersions(title),
+		...(classification && {
+			...classification,
+			credits: clean ? classification.credits : [],
+		}),
 	};
 }
 

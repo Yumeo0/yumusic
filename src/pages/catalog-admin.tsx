@@ -25,13 +25,15 @@ import {
 	type CatalogUserEntry,
 	catalogMusicBrainzInput,
 	listCatalogAdmin,
-	type SongCorrectionData,
+	type SongCatalogSnapshot,
 	updateCatalogAdmin,
 	useCatalogAdmin,
 } from "@/lib/music/catalog-moderation";
 import {
+	readSongClassification,
 	readSongTitleMetadata,
 	remixTypeLabels,
+	titleTagLabels,
 } from "@/lib/music/song-title-metadata";
 import { useSettings } from "@/lib/stores/settings";
 import { showToast } from "@/lib/stores/toast";
@@ -363,7 +365,21 @@ function CatalogBrowser({ owner }: { owner: string }) {
 	);
 }
 
-function SongDetails({ song }: { song: Partial<SongCorrectionData> }) {
+function SongDetails({ song }: { song: Partial<SongCatalogSnapshot> }) {
+	const classification = readSongClassification(
+		song.classification ?? song.titleMetadata,
+	);
+	const labels = classification && [
+		...classification.tags.map((tag) => titleTagLabels[tag]),
+		...classification.remixTypes.map((type) => remixTypeLabels[type]),
+		...classification.versions.filter(
+			(version) => !classification.tags.some((tag) => tag === version),
+		),
+		...classification.mixNames,
+		...classification.credits.flatMap(({ tag, author }) =>
+			author ? [`${titleTagLabels[tag]} by ${author}`] : [],
+		),
+	];
 	return (
 		<div className="flex min-w-0 flex-col gap-1 text-sm">
 			<p className="font-medium wrap-anywhere">
@@ -396,6 +412,11 @@ function SongDetails({ song }: { song: Partial<SongCorrectionData> }) {
 						</li>
 					))}
 				</ul>
+			)}
+			{labels && (
+				<p className="text-xs text-muted-foreground wrap-anywhere">
+					{labels.length ? labels.join(" · ") : "No classification"}
+				</p>
 			)}
 			{song.recordingMbid && (
 				<p className="text-xs text-muted-foreground">
@@ -446,48 +467,6 @@ function SongRow({
 									<dt>Translated title</dt>
 									<dd className="wrap-anywhere">
 										{metadata.titles.translation}
-									</dd>
-								</>
-							)}
-							{metadata.tags.length > 0 && (
-								<>
-									<dt>Tags</dt>
-									<dd className="capitalize">{metadata.tags.join(", ")}</dd>
-								</>
-							)}
-							{metadata.remixTypes.length > 0 && (
-								<>
-									<dt>Remix types</dt>
-									<dd>
-										{metadata.remixTypes
-											.map((type) => remixTypeLabels[type])
-											.join(", ")}
-									</dd>
-								</>
-							)}
-							{metadata.versions.length > 0 && (
-								<>
-									<dt>Version qualifiers</dt>
-									<dd className="capitalize">{metadata.versions.join(", ")}</dd>
-								</>
-							)}
-							{metadata.mixNames.length > 0 && (
-								<>
-									<dt>Mix names</dt>
-									<dd className="wrap-anywhere">
-										{metadata.mixNames.join(", ")}
-									</dd>
-								</>
-							)}
-							{metadata.credits.some(({ author }) => !!author) && (
-								<>
-									<dt>Version credits</dt>
-									<dd className="wrap-anywhere">
-										{metadata.credits
-											.flatMap(({ tag, author }) =>
-												author ? [`${author} (${tag})`] : [],
-											)
-											.join(", ")}
 									</dd>
 								</>
 							)}
@@ -596,7 +575,14 @@ function CorrectionRow({
 				</div>
 				<div className="rounded-lg border border-border bg-muted/25 p-3">
 					<h2 className="mb-1 text-xs text-muted-foreground">Correction</h2>
-					<SongDetails song={entry.proposed} />
+					<SongDetails
+						song={{
+							...entry.proposed,
+							classification:
+								entry.proposed.classification ?? entry.before.classification,
+							titleMetadata: entry.before.titleMetadata,
+						}}
+					/>
 				</div>
 			</div>
 			{entry.proposed.reason && (

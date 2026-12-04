@@ -1,4 +1,7 @@
-import type { SongTitleMetadata } from "./song-title-metadata.ts";
+import type {
+	SongClassification,
+	SongTitleMetadata,
+} from "./song-title-metadata.ts";
 
 export interface Song {
 	id: string;
@@ -18,6 +21,7 @@ export interface Song {
 	catalogMetadataVersion?: number;
 	catalogEditedAt?: string;
 	titleMetadata?: SongTitleMetadata;
+	classificationOverride?: SongClassification;
 	/**
 	 * Uploader video without a music release behind it (no album). A plain
 	 * "Artist - Song" title such as "かめりあ - Towards the Horizon" stays whole.

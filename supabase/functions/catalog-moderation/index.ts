@@ -1,6 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2.119.2";
 import { CATALOG_METADATA_VERSION } from "../../../src/lib/music/catalog-policy.ts";
 import { mbid } from "../../../src/lib/music/musicbrainz.ts";
+import { readSongClassification } from "../../../src/lib/music/song-title-metadata.ts";
 import type { Database, Json } from "../../../src/lib/sync/database.types.ts";
 import { isCatalogAdmin } from "../_shared/catalog-admin.ts";
 import {
@@ -93,6 +94,38 @@ function requiredUuid(value: unknown) {
 	return id;
 }
 
+function proposedClassification(value: unknown) {
+	const classification = readSongClassification(value);
+	if (
+		!classification ||
+		classification.tags.length > 3 ||
+		classification.remixTypes.length > 21 ||
+		classification.credits.length > 32 ||
+		classification.mixNames.length > 12 ||
+		classification.versions.length > 32 ||
+		new TextEncoder().encode(JSON.stringify(classification)).length > 24_576
+	)
+		throw new RequestError(400, "invalid_classification");
+	return {
+		tags: [...new Set(classification.tags)],
+		remixTypes: [...new Set(classification.remixTypes)],
+		mixNames: [
+			...new Set(
+				classification.mixNames.map((name) => requiredText(name, 512)),
+			),
+		],
+		versions: [
+			...new Set(
+				classification.versions.map((version) => requiredText(version, 160)),
+			),
+		],
+		credits: classification.credits.map(({ tag, author }) => ({
+			tag,
+			...(author !== undefined && { author: requiredText(author, 512) }),
+		})),
+	};
+}
+
 function proposedCorrection(raw: unknown) {
 	const input = record(raw);
 	if (
@@ -119,6 +152,9 @@ function proposedCorrection(raw: unknown) {
 		recordingMbid: optionalMbid(input.recordingMbid),
 		metadataVersion: CATALOG_METADATA_VERSION,
 		credits,
+		...(input.classification !== undefined && {
+			classification: proposedClassification(input.classification),
+		}),
 	};
 }
 

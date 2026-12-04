@@ -11,6 +11,7 @@ import {
 	FieldSet,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { getCatalogTrack, refreshCatalogTrack } from "@/lib/music/catalog";
 import {
 	type CorrectionCredit,
@@ -19,7 +20,17 @@ import {
 	submitSongCorrection,
 } from "@/lib/music/catalog-moderation";
 import type { Song } from "@/lib/music/song";
+import {
+	deriveSongTitleMetadata,
+	readSongClassification,
+} from "@/lib/music/song-title-metadata";
 import { showToast } from "@/lib/stores/toast";
+import {
+	CatalogClassificationFields,
+	classificationDraft,
+	classificationFromDraft,
+} from "./catalog-classification-fields";
+import { CatalogYouTubeSource } from "./catalog-youtube-source";
 
 type EditorCredit = CorrectionCredit & { key: string };
 const newCredit = (credit: CorrectionCredit): EditorCredit => ({
@@ -57,6 +68,24 @@ export function CatalogEditDialog({
 		initial?.editedAt ?? song.catalogEditedAt ?? null,
 	);
 	const [reason, setReason] = useState("");
+	const [originalClassification, setOriginalClassification] = useState(() =>
+		classificationDraft(
+			readSongClassification(initial?.classification) ??
+				readSongClassification(initial?.titleMetadata) ??
+				song.classificationOverride ??
+				song.titleMetadata ??
+				deriveSongTitleMetadata(
+					song.title,
+					song.title,
+					song.artist,
+					!!song.upload,
+					0,
+					song.description,
+				),
+		),
+	);
+	const [classification, setClassification] = useState(originalClassification);
+	const [sourceOpened, setSourceOpened] = useState(false);
 	const [loading, setLoading] = useState(!initial);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState("");
@@ -81,6 +110,12 @@ export function CatalogEditDialog({
 			}
 			setRecording(track?.recording ?? "");
 			if (track) setEditedAt(track.editedAt ?? null);
+			const published = track?.classificationOverride ?? track?.titleMetadata;
+			if (published) {
+				const draft = classificationDraft(published);
+				setOriginalClassification(draft);
+				setClassification(draft);
+			}
 			setLoading(false);
 		});
 		return () => {
@@ -102,6 +137,10 @@ export function CatalogEditDialog({
 		setSaving(true);
 		setError("");
 		try {
+			const version = classificationFromDraft(classification);
+			const changedClassification =
+				JSON.stringify(version) !==
+				JSON.stringify(classificationFromDraft(originalClassification));
 			const proposed = {
 				title: title.trim(),
 				reason: reason.trim(),
@@ -116,6 +155,7 @@ export function CatalogEditDialog({
 					artistMbid:
 						catalogMusicBrainzInput(artistMbid ?? "", "artist") ?? undefined,
 				})),
+				...(changedClassification && { classification: version }),
 			};
 			const { status } = await submitSongCorrection(
 				song.id,
@@ -176,175 +216,221 @@ export function CatalogEditDialog({
 							<X />
 						</Dialog.Close>
 					</header>
-					<form className="flex min-h-0 flex-col" onSubmit={save}>
-						<div className="min-h-0 overflow-y-auto p-4 sm:px-5">
-							<FieldGroup className="gap-5">
-								<Field>
-									<FieldLabel htmlFor={`${id}-title`}>Song title</FieldLabel>
-									<Input
-										disabled={loading || saving}
-										id={`${id}-title`}
-										maxLength={512}
-										onChange={(e) => setTitle(e.target.value)}
-										required
-										value={title}
-									/>
-								</Field>
-								<FieldSet>
-									<FieldLegend>Artist credits</FieldLegend>
-									{credits.map((credit, index) => (
-										<div
-											className="flex flex-col gap-2 rounded-lg border border-border p-3"
-											key={credit.key}
-										>
-											<Field>
-												<FieldLabel htmlFor={`${credit.key}-name`}>
-													{index === 0 ? "Primary artist" : "Additional artist"}
-												</FieldLabel>
-												<div className="flex gap-2">
-													<Input
-														disabled={loading || saving}
-														id={`${credit.key}-name`}
-														maxLength={512}
-														onChange={(e) =>
-															updateCredit(credit.key, { name: e.target.value })
-														}
-														required
-														value={credit.name}
-													/>
-													{credits.length > 1 && (
-														<Button
-															aria-label={`Remove ${credit.name || "artist"}`}
-															disabled={loading || saving}
-															onClick={() =>
-																setCredits((items) =>
-																	items.filter(
-																		(item) => item.key !== credit.key,
-																	),
-																)
-															}
-															size="icon"
-															type="button"
-															variant="ghost"
-														>
-															<X />
-														</Button>
-													)}
-												</div>
-											</Field>
-											<div className="grid gap-2 sm:grid-cols-2">
-												<Field>
-													<FieldLabel htmlFor={`${credit.key}-channel`}>
-														YouTube channel (optional)
-													</FieldLabel>
-													<Input
-														disabled={loading || saving}
-														id={`${credit.key}-channel`}
-														maxLength={120}
-														onChange={(e) =>
-															updateCredit(credit.key, {
-																channelId: e.target.value,
-															})
-														}
-														placeholder="Channel ID or link"
-														value={credit.channelId ?? ""}
-													/>
-												</Field>
-												<Field>
-													<FieldLabel htmlFor={`${credit.key}-mbid`}>
-														MusicBrainz artist (optional)
-													</FieldLabel>
-													<Input
-														disabled={loading || saving}
-														id={`${credit.key}-mbid`}
-														maxLength={160}
-														onChange={(e) =>
-															updateCredit(credit.key, {
-																artistMbid: e.target.value,
-															})
-														}
-														placeholder="Artist ID or link"
-														value={credit.artistMbid ?? ""}
-													/>
-												</Field>
-											</div>
-										</div>
-									))}
-									<Button
-										className="self-start"
-										disabled={loading || saving || credits.length >= 32}
-										onClick={() =>
-											setCredits((items) => [...items, newCredit({ name: "" })])
-										}
-										size="sm"
-										type="button"
-										variant="outline"
-									>
-										<Plus data-icon="inline-start" />
-										Add artist
-									</Button>
-								</FieldSet>
-								<Field>
-									<FieldLabel htmlFor={`${id}-recording`}>
-										MusicBrainz recording (optional)
-									</FieldLabel>
-									<Input
-										disabled={loading || saving}
-										id={`${id}-recording`}
-										maxLength={160}
-										onChange={(e) => setRecording(e.target.value)}
-										placeholder="Recording ID or link"
-										value={recording}
-									/>
-									<FieldDescription>
-										Use the recording for this version of the song.
-									</FieldDescription>
-								</Field>
-								<Field>
-									<FieldLabel htmlFor={`${id}-reason`}>
-										Note for reviewers (optional)
-									</FieldLabel>
-									<Input
-										disabled={loading || saving}
-										id={`${id}-reason`}
-										maxLength={1000}
-										onChange={(e) => setReason(e.target.value)}
-										placeholder="What did the app get wrong?"
-										value={reason}
-									/>
-								</Field>
-							</FieldGroup>
+					<Tabs
+						className="min-h-0 gap-0"
+						defaultValue="correction"
+						onValueChange={(value) => {
+							if (value === "source") setSourceOpened(true);
+						}}
+					>
+						<div className="shrink-0 border-b border-border px-4 py-2 sm:px-5">
+							<TabsList aria-label="Song details">
+								<TabsTrigger disabled={saving} value="correction">
+									Correction
+								</TabsTrigger>
+								<TabsTrigger disabled={saving} value="source">
+									Original YouTube data
+								</TabsTrigger>
+							</TabsList>
 						</div>
-						<footer className="flex flex-wrap items-center justify-end gap-2 border-t border-border p-4 sm:px-5">
-							{error && (
-								<p
-									className="mr-auto text-sm text-destructive wrap-break-word"
-									role="alert"
-								>
-									{error}
-								</p>
+						<TabsContent
+							className="flex min-h-0 flex-col data-[hidden]:hidden"
+							value="correction"
+						>
+							<form className="flex min-h-0 flex-col" onSubmit={save}>
+								<div className="min-h-0 overflow-y-auto p-4 sm:px-5">
+									<FieldGroup className="gap-5">
+										<Field>
+											<FieldLabel htmlFor={`${id}-title`}>
+												Song title
+											</FieldLabel>
+											<Input
+												disabled={loading || saving}
+												id={`${id}-title`}
+												maxLength={512}
+												onChange={(e) => setTitle(e.target.value)}
+												required
+												value={title}
+											/>
+										</Field>
+										<CatalogClassificationFields
+											disabled={loading || saving}
+											onChange={setClassification}
+											value={classification}
+										/>
+										<FieldSet>
+											<FieldLegend>Artist credits</FieldLegend>
+											{credits.map((credit, index) => (
+												<div
+													className="flex flex-col gap-2 rounded-lg border border-border p-3"
+													key={credit.key}
+												>
+													<Field>
+														<FieldLabel htmlFor={`${credit.key}-name`}>
+															{index === 0
+																? "Primary artist"
+																: "Additional artist"}
+														</FieldLabel>
+														<div className="flex gap-2">
+															<Input
+																disabled={loading || saving}
+																id={`${credit.key}-name`}
+																maxLength={512}
+																onChange={(e) =>
+																	updateCredit(credit.key, {
+																		name: e.target.value,
+																	})
+																}
+																required
+																value={credit.name}
+															/>
+															{credits.length > 1 && (
+																<Button
+																	aria-label={`Remove ${credit.name || "artist"}`}
+																	disabled={loading || saving}
+																	onClick={() =>
+																		setCredits((items) =>
+																			items.filter(
+																				(item) => item.key !== credit.key,
+																			),
+																		)
+																	}
+																	size="icon"
+																	type="button"
+																	variant="ghost"
+																>
+																	<X />
+																</Button>
+															)}
+														</div>
+													</Field>
+													<div className="grid gap-2 sm:grid-cols-2">
+														<Field>
+															<FieldLabel htmlFor={`${credit.key}-channel`}>
+																YouTube channel (optional)
+															</FieldLabel>
+															<Input
+																disabled={loading || saving}
+																id={`${credit.key}-channel`}
+																maxLength={120}
+																onChange={(e) =>
+																	updateCredit(credit.key, {
+																		channelId: e.target.value,
+																	})
+																}
+																placeholder="Channel ID or link"
+																value={credit.channelId ?? ""}
+															/>
+														</Field>
+														<Field>
+															<FieldLabel htmlFor={`${credit.key}-mbid`}>
+																MusicBrainz artist (optional)
+															</FieldLabel>
+															<Input
+																disabled={loading || saving}
+																id={`${credit.key}-mbid`}
+																maxLength={160}
+																onChange={(e) =>
+																	updateCredit(credit.key, {
+																		artistMbid: e.target.value,
+																	})
+																}
+																placeholder="Artist ID or link"
+																value={credit.artistMbid ?? ""}
+															/>
+														</Field>
+													</div>
+												</div>
+											))}
+											<Button
+												className="self-start"
+												disabled={loading || saving || credits.length >= 32}
+												onClick={() =>
+													setCredits((items) => [
+														...items,
+														newCredit({ name: "" }),
+													])
+												}
+												size="sm"
+												type="button"
+												variant="outline"
+											>
+												<Plus data-icon="inline-start" />
+												Add artist
+											</Button>
+										</FieldSet>
+										<Field>
+											<FieldLabel htmlFor={`${id}-recording`}>
+												MusicBrainz recording (optional)
+											</FieldLabel>
+											<Input
+												disabled={loading || saving}
+												id={`${id}-recording`}
+												maxLength={160}
+												onChange={(e) => setRecording(e.target.value)}
+												placeholder="Recording ID or link"
+												value={recording}
+											/>
+											<FieldDescription>
+												Use the recording for this version of the song.
+											</FieldDescription>
+										</Field>
+										<Field>
+											<FieldLabel htmlFor={`${id}-reason`}>
+												Note for reviewers (optional)
+											</FieldLabel>
+											<Input
+												disabled={loading || saving}
+												id={`${id}-reason`}
+												maxLength={1000}
+												onChange={(e) => setReason(e.target.value)}
+												placeholder="What did the app get wrong?"
+												value={reason}
+											/>
+										</Field>
+									</FieldGroup>
+								</div>
+								<footer className="flex flex-wrap items-center justify-end gap-2 border-t border-border p-4 sm:px-5">
+									{error && (
+										<p
+											className="mr-auto text-sm text-destructive wrap-break-word"
+											role="alert"
+										>
+											{error}
+										</p>
+									)}
+									<Button
+										disabled={saving}
+										onClick={onClose}
+										type="button"
+										variant="ghost"
+									>
+										Cancel
+									</Button>
+									<Button
+										disabled={
+											loading ||
+											saving ||
+											!title.trim() ||
+											credits.some((credit) => !credit.name.trim())
+										}
+										type="submit"
+									>
+										{saving ? "Saving…" : "Save correction"}
+									</Button>
+								</footer>
+							</form>
+						</TabsContent>
+						<TabsContent
+							className="min-h-0 overflow-y-auto p-4 sm:px-5"
+							keepMounted
+							value="source"
+						>
+							{sourceOpened && (
+								<CatalogYouTubeSource key={song.id} videoId={song.id} />
 							)}
-							<Button
-								disabled={saving}
-								onClick={onClose}
-								type="button"
-								variant="ghost"
-							>
-								Cancel
-							</Button>
-							<Button
-								disabled={
-									loading ||
-									saving ||
-									!title.trim() ||
-									credits.some((credit) => !credit.name.trim())
-								}
-								type="submit"
-							>
-								{saving ? "Saving…" : "Save correction"}
-							</Button>
-						</footer>
-					</form>
+						</TabsContent>
+					</Tabs>
 				</Dialog.Popup>
 			</Dialog.Portal>
 		</Dialog.Root>

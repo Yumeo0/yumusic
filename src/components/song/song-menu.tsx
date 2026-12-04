@@ -101,6 +101,7 @@ async function copySongData(
 		described.artist,
 		song.upload,
 		metadata,
+		song.classificationOverride,
 	);
 	const data = {
 		...song,
@@ -134,7 +135,10 @@ async function copySongData(
 					metadata,
 				),
 		parsedTitle,
-		tags: song.titleMetadata?.tags ?? parsedTitle.tags,
+		tags:
+			song.classificationOverride?.tags ??
+			song.titleMetadata?.tags ??
+			parsedTitle.tags,
 	};
 	await copyText(JSON.stringify(data, null, 2), "Song data");
 }

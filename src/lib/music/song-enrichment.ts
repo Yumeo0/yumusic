@@ -12,6 +12,7 @@ type CatalogMetadata = Pick<
 	| "catalogMetadataVersion"
 	| "catalogEditedAt"
 	| "titleMetadata"
+	| "classificationOverride"
 	| "upload"
 >;
 
@@ -41,6 +42,7 @@ export function catalogSongEnrichment(
 			catalogMetadataVersion: track.metadataVersion,
 			catalogEditedAt: track.editedAt,
 			titleMetadata: track.titleMetadata,
+			classificationOverride: track.classificationOverride,
 			upload: track.upload,
 		},
 	};
@@ -88,6 +90,7 @@ export function applySongEnrichment<S extends Song>(
 			catalogMetadataVersion: catalog.catalogMetadataVersion,
 			catalogEditedAt: catalog.catalogEditedAt,
 			titleMetadata: catalog.titleMetadata,
+			classificationOverride: catalog.classificationOverride,
 		};
 	}
 	if (

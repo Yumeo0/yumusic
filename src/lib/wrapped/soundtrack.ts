@@ -1,6 +1,7 @@
 import { type YTMusic, YTNodes } from "youtubei.js/web";
 import type { Song } from "../music/song";
 import {
+	type SongClassification,
 	type SongTitleMetadata,
 	songVersions,
 } from "../music/song-title-metadata";
@@ -103,6 +104,7 @@ function recordingTitle(
 	title: string,
 	artist: string,
 	saved?: SongTitleMetadata,
+	classification?: SongClassification,
 ) {
 	const prefix = title.match(/^(.+?)\s+[-–—]\s+(.+)$/u);
 	const name =
@@ -118,16 +120,16 @@ function recordingTitle(
 	const translation =
 		saved?.titles.translation ??
 		(dual ? formatTitleParts(dual.translation, "both", true, artist).main : "");
-	const variants = saved ?? songVersions(title);
+	const variants = classification ?? saved ?? songVersions(title);
 	return {
 		keys: [title, main, translation].map(comparable).filter(Boolean),
 		features: feats.map(artistKey).filter(Boolean).sort().join(","),
 		edition: [
 			...new Set([
 				...variants.tags,
-				...variants.versions,
+				...variants.versions.map(comparable),
 				...variants.remixTypes,
-				...credits.flatMap(({ tag, author }) =>
+				...(classification?.credits ?? credits).flatMap(({ tag, author }) =>
 					author ? [`${tag}:${artistKey(author)}`] : [],
 				),
 			]),
@@ -176,6 +178,7 @@ export function matchWrappedSongs(track: Track, songs: Song[]) {
 			sourceTitle,
 			song.artist || track.credit,
 			song.catalogEditedAt ? undefined : song.titleMetadata,
+			song.classificationOverride,
 		);
 		// An older scrobble may omit a feature, but an explicitly different
 		// performer is evidence of a different recording.

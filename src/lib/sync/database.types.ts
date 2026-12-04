@@ -130,6 +130,7 @@ export type Database = {
 					recording_status: string | null;
 					title: string;
 					title_metadata: Json | null;
+					classification_override: Json | null;
 					upload: boolean | null;
 					verified_at: string | null;
 					youtube_id: string;
@@ -145,6 +146,7 @@ export type Database = {
 					recording_status?: string | null;
 					title: string;
 					title_metadata?: Json | null;
+					classification_override?: Json | null;
 					upload?: boolean | null;
 					verified_at?: string | null;
 					youtube_id: string;

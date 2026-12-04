@@ -28,6 +28,7 @@ export type SavedWrappedCue = {
 		| "artist"
 		| "thumbnail"
 		| "titleMetadata"
+		| "classificationOverride"
 		| "catalogEditedAt"
 	>;
 	highlight?: WrappedHighlight;

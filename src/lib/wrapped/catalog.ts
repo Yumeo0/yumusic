@@ -67,6 +67,7 @@ export async function lookupWrappedCatalog(
 			thumbnail: "",
 			upload: row.upload,
 			titleMetadata: row.titleMetadata,
+			classificationOverride: row.classificationOverride,
 			catalogEditedAt: row.editedAt,
 			duration: row.titleMetadata?.durationMs
 				? formatDuration(row.titleMetadata.durationMs / 1000)

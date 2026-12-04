@@ -13,7 +13,9 @@ import {
 } from "./catalog-policy";
 import { mbid } from "./musicbrainz";
 import {
+	readSongClassification,
 	readSongTitleMetadata,
+	type SongClassification,
 	type SongTitleMetadata,
 } from "./song-title-metadata";
 
@@ -38,6 +40,7 @@ export type CatalogTrack = {
 	recordingCheckedAt?: string;
 	editedAt?: string;
 	titleMetadata?: SongTitleMetadata;
+	classificationOverride?: SongClassification;
 	artist?: CatalogCredit;
 	credits: CatalogCredit[];
 	highlight?: WrappedHighlight;
@@ -67,6 +70,7 @@ type TrackRow = {
 	recording_checked_at: string | null;
 	edited_at: string | null;
 	title_metadata: unknown;
+	classification_override: unknown;
 	music_catalog_artists: (ArtistRow & { youtube_id: string | null }) | null;
 	music_catalog_song_credits: Array<{
 		position: number;
@@ -83,7 +87,7 @@ type TrackRow = {
 };
 
 const trackColumns =
-	"youtube_id,title,artist_credit,metadata_version,upload,recording_mbid,recording_checked_at,edited_at,title_metadata,music_catalog_artists(name,youtube_id,musicbrainz_id),music_catalog_song_credits(position,credited_name,channel_id,music_catalog_artists(name,musicbrainz_id))";
+	"youtube_id,title,artist_credit,metadata_version,upload,recording_mbid,recording_checked_at,edited_at,title_metadata,classification_override,music_catalog_artists(name,youtube_id,musicbrainz_id),music_catalog_song_credits(position,credited_name,channel_id,music_catalog_artists(name,musicbrainz_id))";
 const highlightColumns =
 	"music_catalog_highlights(duration_ms,start_ms,end_ms,label)";
 const channelColumns =
@@ -134,6 +138,7 @@ function readTrack(row: TrackRow): CatalogTrack {
 		recordingCheckedAt: row.recording_checked_at ?? undefined,
 		editedAt: row.edited_at ?? undefined,
 		titleMetadata: readSongTitleMetadata(row.title_metadata),
+		classificationOverride: readSongClassification(row.classification_override),
 		artist: credits[0] ?? legacyArtist ?? undefined,
 		credits: credits.length ? credits : legacyArtist ? [legacyArtist] : [],
 		highlight: highlight && {
