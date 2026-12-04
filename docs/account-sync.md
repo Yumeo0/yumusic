@@ -197,6 +197,11 @@ can be populated independently. Multiple YouTube videos can share a recording,
 and multiple YouTube channels can link to the same MusicBrainz artist. A cue
 belongs to the exact YouTube video and analyzer version.
 
+When a matching Google account has enabled sync, opening Home or a playlist
+queues missing videos and credited channels in the background. The resolver
+checks YouTube visibility before saving anything and applies the same request
+budget as playback. Browsing and playback continue if the resolver is offline.
+
 Deploy `music-catalog` alongside the database migration for this feature. The
 migration keeps legacy catalog rows readable and changes direct catalog access
 to read-only for app clients. Deploy and configure the function before applying
@@ -209,8 +214,8 @@ Set these Edge Function secrets on the backend:
 - `YOUTUBE_DATA_API_KEY` is a server-side key for YouTube Data API v3. The
   function checks that the supplied video or channel is public and derives its
   metadata from YouTube. Keep the key out of the app.
-- `MUSIC_CATALOG_USER_AGENT` identifies the app to MusicBrainz, for example
-  `YuMusic/1.2.2 (https://your-project.example/contact)`.
+- `MUSIC_CATALOG_USER_AGENT` optionally overrides the app's default MusicBrainz
+  identification, for example `YuMusic/1.2.2 (https://your-project.example/contact)`.
 - `MUSIC_CATALOG_TIMING_CONTRIBUTORS` is a comma-separated list of Supabase Auth
   user UUIDs whose timings can publish automatically. Other signed-in users'
   timings remain private until reviewed.

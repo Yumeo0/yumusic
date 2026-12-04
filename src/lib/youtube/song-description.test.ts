@@ -1,13 +1,26 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import type { Session } from "@supabase/supabase-js";
 import * as catalog from "@/lib/music/catalog";
 import type { Song } from "@/lib/music/song";
 import { applySongEnrichment } from "@/lib/music/song-enrichment";
+import * as syncClient from "@/lib/sync/client";
+import * as youtubeAccount from "@/lib/sync/youtube-account";
 import {
 	createSongRowEnrichment,
 	needsUploadCheck,
 	rememberSongDescription,
 } from "./song-description";
 import * as trackMeta from "./track-meta";
+
+let watchAccount: ReturnType<
+	typeof spyOn<typeof syncClient, "watchSyncAccount">
+>;
+beforeEach(() => {
+	watchAccount = spyOn(syncClient, "watchSyncAccount").mockReturnValue(
+		() => undefined,
+	);
+});
+afterEach(() => watchAccount.mockRestore());
 
 function song(overrides: Partial<Song>): Song {
 	return {
@@ -122,5 +135,69 @@ test("verified titles and ordered credits skip description and upload fallbacks"
 		enrichment.cancel();
 		checkUpload.mockRestore();
 		lookup.mockRestore();
+	}
+});
+
+test("browsing queues uncached plain songs and artist channels after the sync account is ready", async () => {
+	const id = "BrowseSong1";
+	const known = "BrowseSong2";
+	const channel = "UC2222222222222222222222";
+	const knownChannel = "UC3333333333333333333333";
+	const windowDescriptor = Object.getOwnPropertyDescriptor(
+		globalThis,
+		"window",
+	);
+	if (!windowDescriptor)
+		Object.defineProperty(globalThis, "window", {
+			value: new EventTarget(),
+			configurable: true,
+		});
+	const tracks = spyOn(catalog, "lookupCatalogTracks").mockResolvedValue([
+		{
+			videoId: known,
+			title: "Known song",
+			artistCredit: "Known artist",
+			metadataVersion: catalog.CATALOG_METADATA_VERSION,
+			recordingCheckedAt: new Date().toISOString(),
+			credits: [{ name: "Known artist", youtubeId: knownChannel }],
+		},
+	]);
+	const artists = spyOn(catalog, "lookupCatalogArtists").mockResolvedValue([
+		{ channelId: knownChannel, checkedAt: new Date().toISOString() },
+	]);
+	const ready = Promise.withResolvers<(session: Session | null) => void>();
+	watchAccount.mockImplementation((onChange) => {
+		ready.resolve(onChange);
+		return () => undefined;
+	});
+	const match = spyOn(youtubeAccount, "matchesYouTubeAccount").mockReturnValue(
+		true,
+	);
+	const complete = Promise.withResolvers<void>();
+	const submit = spyOn(
+		catalog,
+		"contributeCatalogBrowseTarget",
+	).mockImplementation(async (target) => {
+		if ("channelId" in target) complete.resolve();
+		return "unavailable";
+	});
+	const enrichment = createSongRowEnrichment(() => undefined);
+	try {
+		const plain = song({ id, title: "Plain title", artistId: channel });
+		enrichment.add([plain, plain, song({ id: known, artistId: knownChannel })]);
+		const onChange = await ready.promise;
+		expect(submit).not.toHaveBeenCalled();
+		onChange({ user: { id: "browse-owner" } } as Session);
+		await complete.promise;
+		expect(submit.mock.calls.map(([target, owner]) => [target, owner])).toEqual(
+			[
+				[{ videoId: id }, "browse-owner"],
+				[{ channelId: channel }, "browse-owner"],
+			],
+		);
+	} finally {
+		enrichment.cancel();
+		for (const spy of [tracks, artists, match, submit]) spy.mockRestore();
+		if (!windowDescriptor) Reflect.deleteProperty(globalThis, "window");
 	}
 });

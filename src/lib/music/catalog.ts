@@ -1,3 +1,4 @@
+import { FunctionsHttpError } from "@supabase/supabase-js";
 import { supabase } from "../sync/client";
 import {
 	getYouTubeSyncAccount,
@@ -82,7 +83,9 @@ const batchSize = 60;
 const hitMs = 5 * 60_000;
 const missMs = 30_000;
 
-function isChannelId(value: string | null | undefined): value is string {
+export function isCatalogChannelId(
+	value: string | null | undefined,
+): value is string {
 	return !!value && channelIdPattern.test(value);
 }
 
@@ -98,14 +101,16 @@ function readTrack(row: TrackRow): CatalogTrack {
 	const primary = row.music_catalog_artists;
 	const legacyArtist = primary && {
 		name: primary.name,
-		youtubeId: isChannelId(primary.youtube_id) ? primary.youtube_id : undefined,
+		youtubeId: isCatalogChannelId(primary.youtube_id)
+			? primary.youtube_id
+			: undefined,
 		musicbrainzId: mbid(primary.musicbrainz_id),
 	};
 	const credits = [...row.music_catalog_song_credits]
 		.sort((a, b) => a.position - b.position)
 		.map(({ credited_name, channel_id, music_catalog_artists: artist }) => ({
 			name: credited_name,
-			youtubeId: isChannelId(channel_id) ? channel_id : undefined,
+			youtubeId: isCatalogChannelId(channel_id) ? channel_id : undefined,
 			musicbrainzId: mbid(artist?.musicbrainz_id),
 		}));
 	const highlight = row.music_catalog_highlights?.[0];
@@ -286,7 +291,7 @@ async function queryArtists(
 		.overrideTypes<ChannelRow[], { merge: false }>();
 	if (error) throw error;
 	const found = (data ?? [])
-		.filter(({ youtube_id }) => isChannelId(youtube_id))
+		.filter(({ youtube_id }) => isCatalogChannelId(youtube_id))
 		.map((row) => ({
 			channelId: row.youtube_id,
 			name: row.music_catalog_artists?.name ?? row.name,
@@ -311,7 +316,7 @@ export async function lookupCatalogArtists(
 	const timeout = AbortSignal.timeout(2_000);
 	const budget = signal ? AbortSignal.any([signal, timeout]) : timeout;
 	const found = new Map<string, CatalogArtist>();
-	const uncached = channelIds.filter(isChannelId).filter((id) => {
+	const uncached = channelIds.filter(isCatalogChannelId).filter((id) => {
 		const cached = artists.get(id);
 		if (!cached || cached.expires <= Date.now()) return true;
 		if (cached.value) found.set(id, cached.value);
@@ -335,7 +340,7 @@ export async function lookupCatalogArtists(
 export async function getCatalogArtist(
 	channelId: string,
 ): Promise<CatalogArtist | null> {
-	if (!isChannelId(channelId)) return null;
+	if (!isCatalogChannelId(channelId)) return null;
 	const cached = artists.get(channelId);
 	if (cached && cached.expires > Date.now()) return cached.value;
 	const inFlight = pendingArtists.get(channelId);
@@ -355,6 +360,15 @@ export async function getCatalogArtist(
 }
 
 const submitted = new LruCache<string, number>(256);
+let contributionsPausedUntil = 0;
+type ContributionStatus =
+	| "accepted"
+	| "cached"
+	| "unavailable"
+	| "pending"
+	| "recording_pending"
+	| "artist_pending";
+export type CatalogBrowseTarget = { videoId: string } | { channelId: string };
 type Contribution =
 	| { videoId: string; highlight?: WrappedHighlight & { analyzer: string } }
 	| { channelId: string };
@@ -363,8 +377,13 @@ async function contribute(
 	body: Contribution,
 	signal?: AbortSignal,
 	owner?: string,
-) {
+): Promise<ContributionStatus | "paused" | undefined> {
 	if (getYouTubeSyncAccount().status !== "ready" || signal?.aborted) return;
+	if (
+		Date.now() < contributionsPausedUntil &&
+		!("highlight" in body && body.highlight)
+	)
+		return "paused";
 	const {
 		data: { session },
 		error,
@@ -377,20 +396,50 @@ async function contribute(
 			: `${session.user.id}:artist:${body.channelId}`;
 	if ((submitted.get(key) ?? 0) > Date.now()) return;
 	submitted.set(key, Date.now() + missMs);
-	const { error: contributionError } = await supabase.functions.invoke(
-		"music-catalog",
-		{
-			body,
-			headers: { Authorization: `Bearer ${token}` },
-			timeout: 18_000,
-			signal,
-		},
-	);
-	if (!contributionError) {
+	const { data, error: contributionError } = await supabase.functions.invoke<{
+		status: ContributionStatus;
+	}>("music-catalog", {
+		body,
+		headers: { Authorization: `Bearer ${token}` },
+		timeout: 18_000,
+		signal,
+	});
+	if (signal?.aborted) {
+		submitted.delete(key);
+		return;
+	}
+	if (contributionError instanceof FunctionsHttpError) {
+		const response = contributionError.context;
+		if (response.status === 429 || response.status === 503) {
+			const details = (await response.json().catch(() => undefined)) as
+				| { status?: string }
+				| undefined;
+			if (
+				Date.now() >= contributionsPausedUntil &&
+				details?.status === "youtube_key_unconfigured"
+			)
+				console.warn(
+					"[music-catalog] Set YOUTUBE_DATA_API_KEY in Supabase to enable catalog contributions.",
+				);
+			contributionsPausedUntil = Date.now() + 60_000;
+			return "paused";
+		}
+	}
+	if (!contributionError && data) {
 		if ("videoId" in body) {
 			if (!catalogEdit(body.videoId)) tracks.delete(body.videoId);
 		} else artists.delete(body.channelId);
+		if (data.status === "unavailable") submitted.set(key, Date.now() + hitMs);
+		return data.status;
 	}
+}
+
+export function contributeCatalogBrowseTarget(
+	target: CatalogBrowseTarget,
+	owner: string,
+	signal: AbortSignal,
+) {
+	return contribute(target, signal, owner);
 }
 
 export async function contributeCatalogVideo(
@@ -408,6 +457,6 @@ export async function contributeCatalogVideo(
 export async function contributeCatalogArtist(
 	channelId: string,
 ): Promise<void> {
-	if (isChannelId(channelId))
+	if (isCatalogChannelId(channelId))
 		await contribute({ channelId }).catch(() => undefined);
 }

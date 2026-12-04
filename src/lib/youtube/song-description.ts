@@ -1,8 +1,12 @@
 import {
 	CATALOG_METADATA_VERSION,
-	contributeCatalogVideo,
+	type CatalogBrowseTarget,
+	isCatalogChannelId,
+	lookupCatalogArtists,
 	lookupCatalogTracks,
+	shouldCheckCatalogMatch,
 } from "@/lib/music/catalog";
+import { createCatalogBrowseContributions } from "@/lib/music/catalog-browse";
 import type { Song } from "@/lib/music/song";
 import {
 	applySongEnrichment,
@@ -37,15 +41,7 @@ async function fetchDescription(videoId: string): Promise<string | null> {
 	try {
 		const client = await getYoutubeClient();
 		const { basic_info: info } = await client.getBasicInfo(videoId);
-		const description = info.short_description?.trim();
-		if (
-			description &&
-			info.id === videoId &&
-			info.is_unlisted === false &&
-			!info.is_private
-		)
-			void contributeCatalogVideo(videoId).catch(() => undefined);
-		return description || null;
+		return info.short_description?.trim() || null;
 	} catch (error) {
 		console.warn("[descriptions] could not fetch description:", videoId, error);
 		return null;
@@ -152,6 +148,10 @@ export function createSongRowEnrichment(deliver: DeliverEnrichment) {
 		requested.set(videoId, { ...requested.get(videoId), ...enrichment });
 		deliver(videoId, enrichment);
 	};
+	const contributions = createCatalogBrowseContributions((track) => {
+		const patch = catalogSongEnrichment(track);
+		if (patch) publish(track.videoId, patch);
+	});
 	const descriptions = createEnrichmentQueue(async (videoId) => {
 		const description = await fetchSongDescription(videoId);
 		return description ? { description } : null;
@@ -166,17 +166,39 @@ export function createSongRowEnrichment(deliver: DeliverEnrichment) {
 			controller.signal,
 			AbortSignal.timeout(CATALOG_LOOKUP_MS),
 		]);
+		const credits = (song: Song) =>
+			[song.artistId, ...(song.artists ?? []).map(({ id }) => id)].filter(
+				isCatalogChannelId,
+			);
+		const artistLookup = lookupCatalogArtists(
+			{ channelIds: batch.flatMap(credits) },
+			signal,
+		).catch(() => []);
 		const tracks = await lookupCatalogTracks(
 			{ videoIds: batch.map(({ id }) => id) },
 			signal,
 		).catch(() => []);
 		if (controller.signal.aborted) return;
 		const byId = new Map(tracks.map((track) => [track.videoId, track]));
+		const targets: Array<{ video?: CatalogBrowseTarget; channels: string[] }> =
+			[];
 		for (const original of batch) {
 			if (controller.signal.aborted) return;
-			const catalog = catalogSongEnrichment(byId.get(original.id));
+			const track = byId.get(original.id);
+			const catalog = catalogSongEnrichment(track);
 			const song = catalog ? applySongEnrichment(original, catalog) : original;
 			if (catalog) publish(song.id, catalog);
+			targets.push({
+				video:
+					!track?.editedAt &&
+					(!catalog ||
+						(!track?.recording &&
+							shouldCheckCatalogMatch(track?.recordingCheckedAt)) ||
+						(track?.recording && !track.recordingCheckedAt))
+						? { videoId: song.id }
+						: undefined,
+				channels: credits(song),
+			});
 			// Playback supplies the current track's description on a catalog miss.
 			if (
 				song.id !== playingId &&
@@ -199,6 +221,21 @@ export function createSongRowEnrichment(deliver: DeliverEnrichment) {
 			}
 			if (needsUploadCheck(song)) uploads.add(song.id);
 		}
+		const artists = new Map(
+			(await artistLookup).map((artist) => [artist.channelId, artist]),
+		);
+		contributions.add(
+			targets.flatMap(({ video, channels }) => [
+				...(video ? [video] : []),
+				...channels.flatMap((channelId) => {
+					const artist = artists.get(channelId);
+					return (!artist?.musicbrainzId || !artist.checkedAt) &&
+						shouldCheckCatalogMatch(artist?.checkedAt)
+						? [{ channelId }]
+						: [];
+				}),
+			]),
+		);
 	}
 
 	return {
@@ -220,19 +257,10 @@ export function createSongRowEnrichment(deliver: DeliverEnrichment) {
 		},
 		cancel() {
 			controller.abort();
+			contributions.cancel();
 			requested.clear();
 			descriptions.cancel();
 			uploads.cancel();
 		},
 	};
-}
-
-export function enrichSongRows(
-	songs: Song[],
-	deliver: DeliverEnrichment,
-	playingId?: string,
-) {
-	const enrichment = createSongRowEnrichment(deliver);
-	enrichment.add(songs, playingId);
-	return enrichment.cancel;
 }

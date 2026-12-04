@@ -28,8 +28,12 @@ if (!projectUrl || !serverKey)
 const admin = createClient<Database>(projectUrl, serverKey, {
 	auth: { persistSession: false, autoRefreshToken: false },
 });
-const apiKey = env.get("YOUTUBE_DATA_API_KEY");
-const musicBrainzAgent = env.get("MUSIC_CATALOG_USER_AGENT");
+const apiKey = env.get("YOUTUBE_DATA_API_KEY")?.trim();
+const musicBrainzAgent =
+	env.get("MUSIC_CATALOG_USER_AGENT")?.trim() ||
+	"YuMusic/1.2.2 (https://git.yumeo.dev/Yumeo/YuMusic)";
+if (!apiKey)
+	console.warn("[music-catalog] YOUTUBE_DATA_API_KEY is not configured");
 const trustedContributors = new Set(
 	(env.get("MUSIC_CATALOG_TIMING_CONTRIBUTORS") ?? "")
 		.split(",")
@@ -46,15 +50,13 @@ const cors = {
 const reply = (status: number, body: unknown) =>
 	Response.json(body, { status, headers: cors });
 
-const musicBrainz = musicBrainzAgent
-	? musicBrainzProvider(async () => {
-			const { data, error } = await admin.rpc(
-				"reserve_music_catalog_provider_slot",
-			);
-			if (error) throw error;
-			return data === true;
-		}, musicBrainzAgent)
-	: undefined;
+const musicBrainz = musicBrainzProvider(async () => {
+	const { data, error } = await admin.rpc(
+		"reserve_music_catalog_provider_slot",
+	);
+	if (error) throw error;
+	return data === true;
+}, musicBrainzAgent);
 
 function requireSuccess(result: { error: unknown }) {
 	if (result.error) throw result.error;
@@ -89,7 +91,6 @@ async function submitVideo(
 		existing?.metadata_version !== CATALOG_METADATA_VERSION;
 	const needsRecording =
 		!existing?.edited_at &&
-		!!musicBrainz &&
 		(!existing?.recording_checked_at ||
 			(!existing.recording_mbid &&
 				shouldCheckCatalogMatch(existing.recording_checked_at)));
@@ -128,7 +129,7 @@ async function submitVideo(
 			return reply(422, { status: "timing_duration_mismatch" });
 	}
 	let resolution: Awaited<ReturnType<typeof findPublicRecording>> | undefined;
-	if (needsRecording && musicBrainz) {
+	if (needsRecording) {
 		try {
 			resolution = await findPublicRecording(musicBrainz, id, song);
 		} catch {
@@ -194,7 +195,6 @@ async function submitArtist(id: string, userId: string, key: string) {
 			!shouldCheckCatalogMatch(existing.checked_at))
 	)
 		return reply(200, { status: "cached" });
-	if (!musicBrainz) return reply(503, { status: "resolver_unavailable" });
 	if (!(await allowWork(userId))) return reply(429, { status: "rate_limited" });
 	const artist = await fetchPublicSource("channels", id, key);
 	if (!artist) {
@@ -205,7 +205,23 @@ async function submitArtist(id: string, userId: string, key: string) {
 	}
 	const name = artist.snippet?.title?.replace(/\s+-\s+Topic$/i, "").trim();
 	if (!name) return reply(502, { status: "source_metadata_unavailable" });
-	const match = await findPublicArtist(musicBrainz, artist);
+	let match: string | undefined;
+	try {
+		match = await findPublicArtist(musicBrainz, artist);
+	} catch {
+		// Keep the verified YouTube channel while the MusicBrainz check can retry.
+		requireSuccess(
+			await admin.from("music_catalog_artist_channels").upsert(
+				{
+					youtube_id: id,
+					name: name.slice(0, 512),
+					verified_at: new Date().toISOString(),
+				},
+				{ onConflict: "youtube_id", ignoreDuplicates: true },
+			),
+		);
+		return reply(202, { status: "artist_pending" });
+	}
 	requireSuccess(
 		await admin.rpc("publish_music_catalog_artist", {
 			p_youtube_id: id,
@@ -261,7 +277,7 @@ Deno.serve(async (request: Request) => {
 		return reply(400, { status: "invalid_request" });
 	}
 	if (!input) return reply(400, { status: "invalid_request" });
-	if (!apiKey) return reply(503, { status: "resolver_unavailable" });
+	if (!apiKey) return reply(503, { status: "youtube_key_unconfigured" });
 	let token: string | null = null;
 	try {
 		const lease = await admin.rpc("claim_music_catalog_job", {
