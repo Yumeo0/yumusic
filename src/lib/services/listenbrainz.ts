@@ -1,10 +1,6 @@
 /**
- * ListenBrainz scrobbling with MusicBrainz track lookup: recordings are
- * searched on MusicBrainz first so the submitted listen carries the
- * recording MBID and ListenBrainz doesn't have to match it itself. The
- * artist is resolved on MusicBrainz first, because the queue's credit is
- * often a romanization/alias ("Sakamata Chloe") that the recording's artist
- * credit doesn't carry ("沙花叉クロヱ").
+ * ListenBrainz scrobbling resolves a recording by catalog entry or video URL
+ * before using a title and artist search.
  */
 
 import packageJson from "../../../package.json";
@@ -14,6 +10,12 @@ import {
 	getCatalogTrack,
 	shouldCheckCatalogMatch,
 } from "../music/catalog";
+import {
+	type MusicBrainzUrlLookup,
+	mbid,
+	urlRelationshipIds,
+	youtubeRecordingLookupParams,
+} from "../music/musicbrainz";
 import {
 	type MusicBrainzRecording as MbRecording,
 	recordingScore,
@@ -50,6 +52,7 @@ export interface ListenPayload {
 }
 
 const memoryCache = new LruCache<string, RecordingMbids | null>(CACHE_MAX);
+const videoLookups = new Map<string, Promise<RecordingMbids | null>>();
 /** Session-scoped negative cache so failed lookups aren't hammered. */
 const failedLookups = new LruCache<string, true>(CACHE_MAX);
 
@@ -292,18 +295,58 @@ function creditsArtist(rec: MbRecording, names: string[]): boolean {
 	});
 }
 
-/**
- * Finds the MusicBrainz recording for a track. `trackName` is the parsed
- * main title and `artistName` the primary credit; the artist is resolved to
- * MusicBrainz' canonical name first, and the recording is then searched with
- * that name (falling back to the given one). Results are cached in
- * localStorage (keyed by artist+track) so each track is looked up once.
- * Candidate selection requires the recording to credit the track's artist —
- * the title search also returns other artists' recordings, and an artist
- * that isn't on MusicBrainz must yield no match — then scores title
- * equality, qualifier penalties (instrumental/karaoke/…), featured-artist
- * matches and duration proximity.
- */
+function rememberRecording(key: string, pick: MbRecording): RecordingMbids {
+	const ids = {
+		recording: pick.id,
+		artists: (pick["artist-credit"] ?? [])
+			.map((credit) => credit.artist?.id)
+			.filter((id): id is string => Boolean(id)),
+		release: pick.releases?.[0]?.id,
+	};
+	memoryCache.set(key, ids);
+	const cache = readCache<RecordingMbids>(MBID_CACHE_KEY);
+	cache[key] = ids;
+	writeCache(MBID_CACHE_KEY, cache);
+	return ids;
+}
+
+async function lookupVideoRecording(
+	videoId: string,
+	key: string,
+): Promise<RecordingMbids | null> {
+	const params = new URLSearchParams({
+		...youtubeRecordingLookupParams(videoId),
+		fmt: "json",
+	});
+	let linked: MusicBrainzUrlLookup;
+	try {
+		linked = await mbRequest<MusicBrainzUrlLookup>(
+			`${MB_API}/url?${params}`,
+			0,
+			AbortSignal.timeout(5_000),
+		);
+	} catch (error) {
+		if (error instanceof MbRequestError && error.status === 404)
+			memoryCache.set(key, null);
+		return null;
+	}
+
+	const [recording, ...otherIds] = urlRelationshipIds(linked, "recording");
+	if (!recording || otherIds.length) {
+		memoryCache.set(key, null);
+		return null;
+	}
+
+	const details = await mbRequest<MbRecording>(
+		`${MB_API}/recording/${recording}?inc=artist-credits+releases&fmt=json`,
+		0,
+		AbortSignal.timeout(5_000),
+	).catch(() => undefined);
+	if (!details || mbid(details.id) !== recording) return { recording };
+	return rememberRecording(key, details);
+}
+
+/** Finds a scrobble's recording by catalog entry, then by exact URL, then by text. */
 export async function findRecording(
 	trackName: string,
 	artistName: string,
@@ -314,8 +357,12 @@ export async function findRecording(
 	const key =
 		`${artistName}::${trackName}::${[...featuringArtists].sort().join(",")}`.toLowerCase();
 	const memory = memoryCache.get(key);
-	const stored = readCache<RecordingMbids>(MBID_CACHE_KEY)[key];
+	const stored = readCache<RecordingMbids>(MBID_CACHE_KEY);
 	const catalogVideoId = isVideoId(videoId) ? videoId : undefined;
+	const videoKey = catalogVideoId ? `video:${catalogVideoId}` : undefined;
+	const cachedVideo = videoKey ? memoryCache.get(videoKey) : undefined;
+	const exactVideo =
+		videoKey && cachedVideo === undefined ? stored[videoKey] : cachedVideo;
 	const linked = catalogVideoId
 		? await getCatalogTrack(catalogVideoId).catch(() => null)
 		: null;
@@ -323,7 +370,10 @@ export async function findRecording(
 		if (linked?.recording) {
 			if (!linked.recordingCheckedAt)
 				void contributeCatalogVideo(catalogVideoId);
-			const local = memory ?? stored;
+			const local =
+				exactVideo?.recording === linked.recording
+					? exactVideo
+					: (memory ?? stored[key]);
 			const sameRecording =
 				local?.recording === linked.recording ? local : undefined;
 			const artists = [
@@ -346,20 +396,33 @@ export async function findRecording(
 		if (linked?.editedAt) return null;
 	}
 
-	let local = memory;
-	if (local === undefined) {
-		if (failedLookups.has(key)) local = null;
-		else if (stored) {
-			memoryCache.set(key, stored);
-			local = stored;
-		} else {
-			local = await lookupLocalRecording(
-				key,
-				trackName,
-				artistName,
-				durationSec,
-				featuringArtists,
+	let local = exactVideo;
+	if (catalogVideoId && videoKey && local === undefined) {
+		let pending = videoLookups.get(videoKey);
+		if (!pending) {
+			pending = lookupVideoRecording(catalogVideoId, videoKey).finally(() =>
+				videoLookups.delete(videoKey),
 			);
+			videoLookups.set(videoKey, pending);
+		}
+		local = await pending;
+	}
+	if (!local) {
+		local = memory;
+		if (local === undefined) {
+			if (failedLookups.has(key)) local = null;
+			else if (stored[key]) {
+				local = stored[key];
+				memoryCache.set(key, local);
+			} else {
+				local = await lookupLocalRecording(
+					key,
+					trackName,
+					artistName,
+					durationSec,
+					featuringArtists,
+				);
+			}
 		}
 	}
 	if (catalogVideoId) {
@@ -367,7 +430,7 @@ export async function findRecording(
 		else if (shouldCheckCatalogMatch(linked?.recordingCheckedAt))
 			void contributeCatalogVideo(catalogVideoId);
 	}
-	return local;
+	return local ?? null;
 }
 
 async function lookupLocalRecording(
@@ -452,18 +515,7 @@ async function lookupLocalRecording(
 				pick = rec;
 			}
 		}
-		const mbids: RecordingMbids = {
-			recording: pick.id,
-			artists: (pick["artist-credit"] ?? [])
-				.map((credit) => credit.artist?.id)
-				.filter((id): id is string => Boolean(id)),
-			release: pick.releases?.[0]?.id,
-		};
-		memoryCache.set(key, mbids);
-		const cache = readCache<RecordingMbids>(MBID_CACHE_KEY);
-		cache[key] = mbids;
-		writeCache(MBID_CACHE_KEY, cache);
-		return mbids;
+		return rememberRecording(key, pick);
 	} catch (error) {
 		// MusicBrainz busy/failed: resolve to null for this call, but don't
 		// remember a miss — the scrobble's own lookup, or the next play,

@@ -69,8 +69,10 @@ describe("findRecording artist resolution", () => {
 			catalog,
 			"contributeCatalogRecording",
 		).mockResolvedValue(undefined);
-		stubMusicBrainz((url) =>
-			url.pathname.endsWith("/artist")
+		stubMusicBrainz((url) => {
+			if (url.pathname.endsWith("/url"))
+				return new Response(null, { status: 404 });
+			return url.pathname.endsWith("/artist")
 				? { artists: [{ name: artist }] }
 				: {
 						recordings: [
@@ -81,8 +83,8 @@ describe("findRecording artist resolution", () => {
 								"artist-credit": [{ name: artist }],
 							},
 						],
-					},
-		);
+					};
+		});
 		try {
 			expect(
 				await findRecording(title, artist, 209, ["ChiliChill"], videoId),
@@ -118,7 +120,14 @@ describe("findRecording artist resolution", () => {
 				"catalog artist::catalog song::": { recording: previouslyMatched },
 			}),
 		);
-		stubMusicBrainz(() => {
+		stubMusicBrainz((url) => {
+			if (url.pathname.endsWith("/url"))
+				return {
+					relations: [
+						{ recording: { id: recording } },
+						{ recording: { id: previouslyMatched } },
+					],
+				};
 			throw new Error("An exact catalog hit should skip MusicBrainz search");
 		});
 		try {
@@ -132,6 +141,7 @@ describe("findRecording artist resolution", () => {
 				),
 			).toEqual({ recording, artists: [artist] });
 			expect(lookup).toHaveBeenCalledWith("abcdefghijk");
+			expect(requests).toEqual([]);
 			lookup.mockResolvedValue(null);
 			expect(
 				await findRecording(
@@ -142,9 +152,59 @@ describe("findRecording artist resolution", () => {
 					"lmnopqrstuv",
 				),
 			).toEqual({ recording: previouslyMatched });
-			expect(requests).toEqual([]);
+			expect(requests).toEqual([
+				"/ws/2/url?resource=https://www.youtube.com/watch?v=lmnopqrstuv&inc=recording-rels&fmt=json",
+			]);
 		} finally {
 			lookup.mockRestore();
+		}
+	});
+
+	test("scrobbling prefers the exact video link over a cached title match", async () => {
+		const videoId = "K0WRNxEgnoE";
+		const recording = "732b9b10-33d1-4aaf-a753-f8190f4aac1c";
+		const artist = "6ac7acd1-2720-4733-9f98-cc5163bdce21";
+		const lookup = spyOn(catalog, "getCatalogTrack").mockResolvedValue(null);
+		const contribute = spyOn(
+			catalog,
+			"contributeCatalogRecording",
+		).mockResolvedValue(undefined);
+		store.set(
+			"yumusic:mbids",
+			JSON.stringify({
+				"muto::flos::": { recording: "08bece8d-8695-47d0-b361-61fd1955987f" },
+			}),
+		);
+		stubMusicBrainz((url) => {
+			if (url.pathname === "/ws/2/url") {
+				expect(url.searchParams.get("resource")).toBe(
+					`https://www.youtube.com/watch?v=${videoId}`,
+				);
+				expect(url.searchParams.get("inc")).toBe("recording-rels");
+				return {
+					id: "af151c92-7d2a-47a8-a1f7-2aad35aa32d7",
+					relations: [{ recording: { id: recording } }],
+				};
+			}
+			expect(url.pathname).toBe(`/ws/2/recording/${recording}`);
+			return { id: recording, "artist-credit": [{ artist: { id: artist } }] };
+		});
+		try {
+			const [playing, finished] = await Promise.all([
+				findRecording("flos", "Muto", 257, [], videoId),
+				findRecording("flos", "Muto", 257, [], videoId),
+			]);
+			expect(playing).toMatchObject({ recording, artists: [artist] });
+			expect(finished).toEqual(playing);
+			// A localized credit for the same video reuses the verified match.
+			expect(await findRecording("flos", "むﾄ", 257, [], videoId)).toEqual(
+				playing,
+			);
+			expect(contribute).toHaveBeenLastCalledWith(videoId, recording);
+			expect(requests).toHaveLength(2);
+		} finally {
+			lookup.mockRestore();
+			contribute.mockRestore();
 		}
 	});
 

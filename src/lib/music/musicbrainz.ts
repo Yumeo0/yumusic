@@ -4,3 +4,30 @@ export function mbid(value: unknown): string | undefined {
 		? value.toLowerCase()
 		: undefined;
 }
+
+export type MusicBrainzUrlLookup = {
+	relations?: {
+		recording?: { id?: string };
+		artist?: { id?: string };
+	}[];
+};
+
+export function youtubeRecordingLookupParams(videoId: string) {
+	return {
+		resource: `https://www.youtube.com/watch?v=${videoId}`,
+		inc: "recording-rels",
+	};
+}
+
+export function urlRelationshipIds(
+	lookup: MusicBrainzUrlLookup | undefined,
+	kind: "recording" | "artist",
+) {
+	return [
+		...new Set(
+			(lookup?.relations ?? []).flatMap(
+				(relation) => mbid(relation[kind]?.id) ?? [],
+			),
+		),
+	];
+}

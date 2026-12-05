@@ -3,7 +3,12 @@ import {
 	affiliatedArtistCredit,
 	WRAPPED_ANALYZER,
 } from "../../../src/lib/music/catalog-policy.ts";
-import { mbid } from "../../../src/lib/music/musicbrainz.ts";
+import {
+	type MusicBrainzUrlLookup,
+	mbid,
+	urlRelationshipIds,
+	youtubeRecordingLookupParams,
+} from "../../../src/lib/music/musicbrainz.ts";
 import {
 	catalogIdentityKey,
 	type MusicBrainzRecording,
@@ -318,7 +323,6 @@ export function readSourceSong(
 	};
 }
 
-type Relationship = { recording?: { id?: string }; artist?: { id?: string } };
 type RecordingSource = "youtube_url" | "metadata";
 type RecordingResolution =
 	| { status: "no_match" }
@@ -408,15 +412,6 @@ export function musicBrainzProvider(
 			);
 		}
 	};
-}
-
-function relationshipIds(
-	relations: Relationship[],
-	kind: "recording" | "artist",
-) {
-	return [
-		...new Set(relations.flatMap((relation) => mbid(relation[kind]?.id) ?? [])),
-	];
 }
 
 function searchValue(value: string) {
@@ -519,19 +514,16 @@ export async function findPublicRecording(
 	recordingHint?: string,
 ): Promise<RecordingResolution> {
 	let linkError: unknown;
-	const linked = await get<{ relations?: Relationship[] }>(
+	const linked = await get<MusicBrainzUrlLookup>(
 		"url",
-		{
-			resource: `https://www.youtube.com/watch?v=${videoId}`,
-			inc: "recording-rels",
-		},
+		youtubeRecordingLookupParams(videoId),
 		true,
 	).catch((error: unknown) => {
 		// Metadata search can still verify a match if the URL endpoint is busy.
 		linkError = error;
 		return undefined;
 	});
-	const ids = relationshipIds(linked?.relations ?? [], "recording");
+	const ids = urlRelationshipIds(linked, "recording");
 	const names = song.credits.map(({ name }) => name);
 	if (ids.length > 1)
 		return {
@@ -712,13 +704,12 @@ export async function findPublicArtist(
 		);
 	const matches = new Set<string>();
 	for (const resource of urls) {
-		const linked = await get<{ relations?: Relationship[] }>(
+		const linked = await get<MusicBrainzUrlLookup>(
 			"url",
 			{ resource, inc: "artist-rels" },
 			true,
 		);
-		for (const id of relationshipIds(linked?.relations ?? [], "artist"))
-			matches.add(id);
+		for (const id of urlRelationshipIds(linked, "artist")) matches.add(id);
 	}
 	return matches.size === 1 ? matches.values().next().value : undefined;
 }
