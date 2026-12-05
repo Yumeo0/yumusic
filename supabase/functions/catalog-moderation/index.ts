@@ -47,6 +47,7 @@ class RequestError extends Error {
 const sections = new Set([
 	"songs",
 	"artists",
+	"grouped-artists",
 	"corrections",
 	"timings",
 	"users",
@@ -213,11 +214,14 @@ async function checkVisibility(
 }
 
 async function list(section: string, query: string, offset: number) {
-	const { data, error } = await admin.rpc("catalog_admin_list", {
-		p_section: section,
-		p_query: query,
-		p_offset: offset,
-	});
+	const search = { p_query: query, p_offset: offset };
+	const { data, error } =
+		section === "grouped-artists"
+			? await admin.rpc("catalog_admin_list_artists", search)
+			: await admin.rpc("catalog_admin_list", {
+					...search,
+					p_section: section,
+				});
 	if (error) throw error;
 	return Array.isArray(data) ? data : [];
 }

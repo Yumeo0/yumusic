@@ -306,6 +306,10 @@ export type Database = {
 				Args: { p_section: string; p_query: string; p_offset: number };
 				Returns: Json;
 			};
+			catalog_admin_list_artists: {
+				Args: { p_query: string; p_offset: number };
+				Returns: Json;
+			};
 			catalog_admin_update: {
 				Args: { p_actor: string; p_action: string; p_data: Json };
 				Returns: string;

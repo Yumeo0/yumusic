@@ -321,7 +321,7 @@ function CatalogBrowser({ owner }: { owner: string }) {
 									action={action}
 									busy={busy}
 									entry={entry}
-									key={entry.channelId ?? entry.id}
+									key={entry.id}
 								/>
 							))}
 						{section === "corrections" &&
@@ -857,6 +857,52 @@ function ArtistRow({
 	action: RunAction;
 	busy: boolean;
 }) {
+	const [unlinked] = entry.artistId ? [] : entry.channels;
+	return (
+		<article className="flex flex-col gap-3 py-4">
+			<ArtistDetails
+				action={action}
+				busy={busy}
+				entry={unlinked ? { ...entry, ...unlinked } : entry}
+			/>
+			{entry.artistId && entry.channels.length > 0 && (
+				<ul
+					aria-label="YouTube channels"
+					className="ml-1 divide-y divide-border border-l border-border pl-3 sm:pl-4"
+				>
+					{entry.channels.map((channel) => (
+						<li className="py-2" key={channel.channelId}>
+							<ArtistDetails
+								action={action}
+								busy={busy}
+								entry={{
+									...channel,
+									id: entry.id,
+									musicbrainzId: entry.musicbrainzId,
+								}}
+							/>
+						</li>
+					))}
+				</ul>
+			)}
+		</article>
+	);
+}
+
+function ArtistDetails({
+	entry,
+	action,
+	busy,
+}: {
+	entry: Pick<
+		CatalogArtistEntry,
+		"id" | "name" | "alternativeNames" | "musicbrainzId"
+	> & {
+		channelId?: string;
+	};
+	action: RunAction;
+	busy: boolean;
+}) {
 	const [editing, setEditing] = useState(false);
 	const [name, setName] = useState(entry.name);
 	const [mbid, setMbid] = useState(entry.musicbrainzId ?? "");
@@ -877,7 +923,7 @@ function ArtistRow({
 							alternativeNames,
 						}),
 					},
-					"Artist details saved",
+					"Channel details saved",
 				)
 			: await action(
 					"save-artist-aliases",
@@ -887,7 +933,7 @@ function ArtistRow({
 		if (saved) setEditing(false);
 	}
 	return (
-		<article className="flex flex-col gap-3 py-4">
+		<div className="flex flex-col gap-3">
 			<div className="flex flex-col gap-3 sm:flex-row sm:justify-between">
 				<div className="min-w-0">
 					<p className="text-sm font-medium wrap-anywhere">{entry.name}</p>
@@ -904,7 +950,7 @@ function ArtistRow({
 								{entry.channelId}
 							</ReferenceLink>
 						)}
-						{entry.musicbrainzId && (
+						{entry.musicbrainzId && !entry.channelId && (
 							<ReferenceLink
 								href={`https://musicbrainz.org/artist/${entry.musicbrainzId}`}
 							>
@@ -926,22 +972,22 @@ function ArtistRow({
 							size="sm"
 							variant="outline"
 						>
-							{entry.channelId ? "Edit details" : "Edit alternative names"}
+							{entry.channelId ? "Edit channel" : "Edit alternative names"}
 						</Button>
 						{entry.channelId && (
 							<ClearEntryButton
 								disabled={busy}
-								label="Clear artist entry"
+								label="Clear channel entry"
 								onClick={() => {
 									if (
 										window.confirm(
-											`Clear the catalog entry for “${entry.name}”?`,
+											`Clear the YouTube channel entry for “${entry.name}”?`,
 										)
 									)
 										void action(
 											"clear-artist",
 											{ channelId: entry.channelId },
-											"Artist entry cleared",
+											"Channel entry cleared",
 										);
 								}}
 							/>
@@ -959,7 +1005,7 @@ function ArtistRow({
 							<>
 								<Field>
 									<FieldLabel htmlFor={`catalog-name-${entry.channelId}`}>
-										Artist name
+										Channel name
 									</FieldLabel>
 									<Input
 										id={`catalog-name-${entry.channelId}`}
@@ -1005,7 +1051,7 @@ function ArtistRow({
 					</FieldGroup>
 				</form>
 			)}
-		</article>
+		</div>
 	);
 }
 

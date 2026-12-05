@@ -38,10 +38,15 @@ export type CatalogSongEntry = {
 };
 export type CatalogArtistEntry = {
 	id: string;
-	channelId: string | null;
+	artistId: string | null;
 	name: string;
 	musicbrainzId: string | null;
 	alternativeNames: string[];
+	channels: {
+		channelId: string;
+		name: string;
+		alternativeNames: string[];
+	}[];
 };
 export type CatalogCorrectionEntry = {
 	id: string;
@@ -206,7 +211,12 @@ export function listCatalogAdmin<S extends CatalogSection>(
 	signal: AbortSignal,
 ) {
 	return catalogRequest<{ rows: CatalogSections[S][]; more: boolean }>(
-		{ operation: "list", section, query, offset },
+		{
+			operation: "list",
+			section: section === "artists" ? "grouped-artists" : section,
+			query,
+			offset,
+		},
 		signal,
 		owner,
 	);

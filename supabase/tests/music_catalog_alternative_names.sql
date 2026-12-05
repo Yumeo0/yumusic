@@ -64,6 +64,26 @@ select public.catalog_admin_update('d94cc178-1922-4c8f-a485-ddd551a7b250','save-
 select pg_temp.assert_names((public.catalog_admin_list('artists','unlinked artist alias',0)->0->'alternativeNames')
   = '["Unlinked artist alias"]', 'MusicBrainz-only artist aliases were not saved');
 
+select public.publish_music_catalog_artist_names('UC0123456789012345678902','Second channel',
+  'ed59bfd7-1c35-4115-91d7-52828ddb0b88',array['Second channel alias','Shared catalog alias'],true);
+select public.publish_music_catalog_artist_names('UC0123456789012345678903','Unknown channel',
+  null,array['Shared catalog alias'],true);
+select public.catalog_admin_update('d94cc178-1922-4c8f-a485-ddd551a7b250','save-artist-aliases',
+  jsonb_build_object('id', (select id from public.music_catalog_artists where musicbrainz_id = 'ed59bfd7-1c35-4115-91d7-52828ddb0b88'),
+    'alternativeNames', jsonb_build_array('Shared catalog alias')));
+select pg_temp.assert_names(jsonb_array_length(public.catalog_admin_list_artists('shared catalog alias',0)) = 2,
+  'shared names should group by artist identity and preserve an unlinked channel');
+select pg_temp.assert_names(jsonb_array_length(public.catalog_admin_list_artists('shared catalog alias',1)) = 1
+  and public.catalog_admin_list_artists('shared catalog alias',2) = '[]',
+  'artist search should paginate by identity');
+select pg_temp.assert_names(jsonb_array_length(public.catalog_admin_list_artists('second channel alias',0)->0->'channels') = 2
+  and public.catalog_admin_list_artists('second channel alias',0)->0->'alternativeNames' = '["Shared catalog alias"]'
+  and public.catalog_admin_list_artists('second channel alias',0)->0->'channels' @>
+    '[{"channelId":"UC0123456789012345678901","alternativeNames":["Manual Alias"]}]',
+  'a match on one channel should include its sibling and preserve channel overrides');
+select pg_temp.assert_names(public.catalog_admin_list_artists('unlinked artist alias',0)->0->'channels' = '[]',
+  'a MusicBrainz-only artist should still be searchable');
+
 reset role;
 set local role anon;
 select pg_temp.assert_names((select alternative_titles_override = array[]::text[] from public.music_catalog_songs
@@ -71,7 +91,9 @@ select pg_temp.assert_names((select alternative_titles_override = array[]::text[
 select pg_temp.assert_names((select alternative_names_override = array['Manual Alias'] from public.music_catalog_artist_channels
   where youtube_id = 'UC0123456789012345678901'), 'the public reader cannot see artist aliases');
 select pg_temp.assert_names(not has_column_privilege('authenticated','public.music_catalog_artist_channels','alternative_names_override','update')
-  and not has_function_privilege('authenticated','public.publish_music_catalog_artist_names(text,text,uuid,text[],boolean)','execute'),
+  and not has_function_privilege('authenticated','public.publish_music_catalog_artist_names(text,text,uuid,text[],boolean)','execute')
+  and not has_function_privilege('authenticated','public.catalog_admin_list_artists(text,integer)','execute')
+  and not has_function_privilege('anon','public.catalog_admin_list_artists(text,integer)','execute'),
   'an app client can bypass the artist alias workflow');
 reset role;
 select 'PASS: alternative names, review, search, automatic refresh, and read permissions' as result;
