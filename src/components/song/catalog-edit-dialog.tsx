@@ -1,6 +1,7 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { Plus, X } from "lucide-react";
 import { type FormEvent, useEffect, useId, useState } from "react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
 	Field,
@@ -12,7 +13,12 @@ import {
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { getCatalogTrack, refreshCatalogTrack } from "@/lib/music/catalog";
+import {
+	type CatalogCredit,
+	getCatalogTrack,
+	refreshCatalogTrack,
+} from "@/lib/music/catalog";
+import { catalogAliases } from "@/lib/music/catalog-aliases";
 import {
 	type CorrectionCredit,
 	catalogMusicBrainzInput,
@@ -28,20 +34,81 @@ import {
 	deriveSongTitleMetadata,
 	readSongClassification,
 } from "@/lib/music/song-title-metadata";
+import { useCatalogArtist } from "@/lib/music/use-catalog-artist";
 import { showToast } from "@/lib/stores/toast";
-import { CatalogAliasField, catalogAliasLines } from "./catalog-alias-field";
+import { CatalogAliasField } from "./catalog-alias-field";
 import {
 	CatalogClassificationFields,
 	classificationDraft,
 	classificationFromDraft,
 } from "./catalog-classification-fields";
+import { catalogListDraft, catalogListValues } from "./catalog-list-field";
 import { CatalogYouTubeSource } from "./catalog-youtube-source";
 
-type EditorCredit = CorrectionCredit & { key: string };
-const newCredit = (credit: CorrectionCredit): EditorCredit => ({
+type EditorCredit = CorrectionCredit & {
+	key: string;
+	alternativeNames?: string[];
+};
+const newCredit = (
+	credit: CorrectionCredit & { alternativeNames?: string[] },
+): EditorCredit => ({
 	...credit,
 	key: crypto.randomUUID(),
 });
+
+function channelIdFromInput(value?: string) {
+	return (
+		value
+			?.trim()
+			.replace(/^https?:\/\/(?:www\.)?youtube\.com\/channel\//i, "")
+			.replace(/\/$/, "") || undefined
+	);
+}
+
+function ArtistCreditAliases({
+	credit,
+	knownCredits,
+}: {
+	credit: EditorCredit;
+	knownCredits: CatalogCredit[];
+}) {
+	const artistMbid = catalogMusicBrainzInput(credit.artistMbid ?? "", "artist");
+	const channelId = channelIdFromInput(credit.channelId);
+	const known = knownCredits.find(
+		(candidate) =>
+			(artistMbid && candidate.musicbrainzId === artistMbid) ||
+			(channelId && candidate.youtubeId === channelId),
+	);
+	const artist = useCatalogArtist(channelId || known?.youtubeId);
+	const aliases = catalogAliases(
+		[
+			...(credit.alternativeNames ?? []),
+			known?.name,
+			...(known?.alternativeNames ?? []),
+			artist?.name,
+			...(artist?.alternativeNames ?? []),
+		],
+		credit.name,
+	);
+	if (!aliases.length) return null;
+	return (
+		<div className="flex flex-col gap-1">
+			<p className="text-xs text-muted-foreground">Alternative names</p>
+			<ul aria-label="Alternative names" className="flex flex-wrap gap-1">
+				{aliases.map((name) => (
+					<li className="min-w-0" key={name}>
+						<Badge
+							className="h-auto max-w-full whitespace-normal wrap-anywhere"
+							variant="outline"
+						>
+							{name}
+						</Badge>
+					</li>
+				))}
+			</ul>
+		</div>
+	);
+}
 
 export function CatalogEditDialog({
 	song,
@@ -59,18 +126,24 @@ export function CatalogEditDialog({
 	const id = useId();
 	const [title, setTitle] = useState(initial?.title ?? song.title);
 	const [originalAliases, setOriginalAliases] = useState(
-		(initial?.alternativeTitles ?? song.alternativeTitles ?? []).join("\n"),
+		initial?.alternativeTitles ?? song.alternativeTitles ?? [],
 	);
-	const [aliasText, setAliasText] = useState(originalAliases);
+	const [aliases, setAliases] = useState(() =>
+		catalogListDraft(originalAliases),
+	);
+	const [knownCredits, setKnownCredits] = useState<CatalogCredit[]>([]);
 	const [credits, setCredits] = useState(() => {
 		const source = initial?.credits.length
 			? initial.credits
 			: song.artists?.length
-				? song.artists.map(({ name, id: channelId, role }) => ({
-						name,
-						channelId,
-						role,
-					}))
+				? song.artists.map(
+						({ name, id: channelId, role, alternativeNames }) => ({
+							name,
+							channelId,
+							role,
+							alternativeNames,
+						}),
+					)
 				: [{ name: song.artist, channelId: song.artistId }];
 		return source.map(newCredit);
 	});
@@ -104,10 +177,11 @@ export function CatalogEditDialog({
 	const [error, setError] = useState("");
 
 	useEffect(() => {
-		if (initial) return;
 		let active = true;
 		void getCatalogTrack(song.id).then((track) => {
 			if (!active) return;
+			setKnownCredits(track?.credits ?? []);
+			if (initial) return;
 			if (track?.metadataVersion || track?.editedAt) {
 				setTitle(track.title);
 				if (track.credits.length)
@@ -120,6 +194,7 @@ export function CatalogEditDialog({
 									? undefined
 									: credit.youtubeId,
 								artistMbid: credit.musicbrainzId,
+								alternativeNames: credit.alternativeNames,
 							}),
 						),
 					);
@@ -127,9 +202,8 @@ export function CatalogEditDialog({
 			setRecording(track?.recording ?? "");
 			if (track) setEditedAt(track.editedAt ?? null);
 			if (track?.alternativeTitles) {
-				const aliases = track.alternativeTitles.join("\n");
-				setOriginalAliases(aliases);
-				setAliasText(aliases);
+				setOriginalAliases(track.alternativeTitles);
+				setAliases(catalogListDraft(track.alternativeTitles));
 			}
 			const published = track?.classificationOverride ?? track?.titleMetadata;
 			if (published) {
@@ -147,7 +221,15 @@ export function CatalogEditDialog({
 	function updateCredit(key: string, patch: Partial<CorrectionCredit>) {
 		setCredits((items) =>
 			items.map((credit) =>
-				credit.key === key ? { ...credit, ...patch } : credit,
+				credit.key === key
+					? {
+							...credit,
+							...patch,
+							...(("channelId" in patch || "artistMbid" in patch) && {
+								alternativeNames: undefined,
+							}),
+						}
+					: credit,
 			),
 		);
 	}
@@ -162,6 +244,7 @@ export function CatalogEditDialog({
 			const changedClassification =
 				JSON.stringify(version) !==
 				JSON.stringify(classificationFromDraft(originalClassification));
+			const alternativeTitles = catalogListValues(aliases);
 			const proposed = {
 				title: title.trim(),
 				reason: reason.trim(),
@@ -169,17 +252,14 @@ export function CatalogEditDialog({
 				credits: credits.map(({ name, channelId, artistMbid, role }) => ({
 					name: name.trim(),
 					role,
-					channelId:
-						channelId
-							?.trim()
-							.replace(/^https?:\/\/(?:www\.)?youtube\.com\/channel\//i, "")
-							.replace(/\/$/, "") || undefined,
+					channelId: channelIdFromInput(channelId),
 					artistMbid:
 						catalogMusicBrainzInput(artistMbid ?? "", "artist") ?? undefined,
 				})),
 				...(changedClassification && { classification: version }),
-				...(aliasText !== originalAliases && {
-					alternativeTitles: catalogAliasLines(aliasText),
+				...(JSON.stringify(alternativeTitles) !==
+					JSON.stringify(originalAliases) && {
+					alternativeTitles,
 				}),
 			};
 			const { status } = await submitSongCorrection(
@@ -281,13 +361,8 @@ export function CatalogEditDialog({
 										<CatalogAliasField
 											disabled={loading || saving}
 											kind="titles"
-											onChange={setAliasText}
-											value={aliasText}
-										/>
-										<CatalogClassificationFields
-											disabled={loading || saving}
-											onChange={setClassification}
-											value={classification}
+											onChange={setAliases}
+											value={aliases}
 										/>
 										<FieldSet>
 											<FieldLegend>Artist credits</FieldLegend>
@@ -298,10 +373,11 @@ export function CatalogEditDialog({
 												>
 													<Field>
 														<FieldLabel htmlFor={`${credit.key}-name`}>
-															Artist {index + 1}
+															Credited name
 														</FieldLabel>
 														<div className="flex gap-2">
 															<Input
+																aria-label={`Artist ${index + 1} credited name`}
 																disabled={loading || saving}
 																id={`${credit.key}-name`}
 																maxLength={512}
@@ -333,6 +409,10 @@ export function CatalogEditDialog({
 															)}
 														</div>
 													</Field>
+													<ArtistCreditAliases
+														credit={credit}
+														knownCredits={knownCredits}
+													/>
 													<div className="grid gap-2 sm:grid-cols-2">
 														<Field className="sm:col-span-2">
 															<FieldLabel htmlFor={`${credit.key}-role`}>
@@ -417,6 +497,11 @@ export function CatalogEditDialog({
 												Add artist
 											</Button>
 										</FieldSet>
+										<CatalogClassificationFields
+											disabled={loading || saving}
+											onChange={setClassification}
+											value={classification}
+										/>
 										<Field>
 											<FieldLabel htmlFor={`${id}-recording`}>
 												MusicBrainz recording (optional)

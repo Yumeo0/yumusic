@@ -8,11 +8,12 @@ import {
 } from "lucide-react";
 import { type FormEvent, Fragment, useEffect, useState } from "react";
 import { Link, Navigate } from "react-router-dom";
-import {
-	CatalogAliasField,
-	catalogAliasLines,
-} from "@/components/song/catalog-alias-field";
+import { CatalogAliasField } from "@/components/song/catalog-alias-field";
 import { CatalogEditDialog } from "@/components/song/catalog-edit-dialog";
+import {
+	catalogListDraft,
+	catalogListValues,
+} from "@/components/song/catalog-list-field";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -847,11 +848,11 @@ function ArtistRow({
 	const [editing, setEditing] = useState(false);
 	const [name, setName] = useState(entry.name);
 	const [mbid, setMbid] = useState(entry.musicbrainzId ?? "");
-	const savedAliases = (entry.alternativeNames ?? []).join("\n");
-	const [aliasText, setAliasText] = useState(savedAliases);
+	const savedAliases = entry.alternativeNames ?? [];
+	const [aliases, setAliases] = useState(() => catalogListDraft(savedAliases));
 	async function save(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
-		const alternativeNames = catalogAliasLines(aliasText);
+		const alternativeNames = catalogListValues(aliases);
 		const saved = entry.channelId
 			? await action(
 					"save-artist",
@@ -859,7 +860,10 @@ function ArtistRow({
 						channelId: entry.channelId,
 						name,
 						musicbrainzId: catalogMusicBrainzInput(mbid, "artist"),
-						...(aliasText !== savedAliases && { alternativeNames }),
+						...(JSON.stringify(alternativeNames) !==
+							JSON.stringify(savedAliases) && {
+							alternativeNames,
+						}),
 					},
 					"Artist details saved",
 				)
@@ -904,7 +908,7 @@ function ArtistRow({
 							onClick={() => {
 								setName(entry.name);
 								setMbid(entry.musicbrainzId ?? "");
-								setAliasText(savedAliases);
+								setAliases(catalogListDraft(savedAliases));
 								setEditing(true);
 							}}
 							size="sm"
@@ -969,8 +973,8 @@ function ArtistRow({
 						<CatalogAliasField
 							disabled={busy}
 							kind="names"
-							onChange={setAliasText}
-							value={aliasText}
+							onChange={setAliases}
+							value={aliases}
 						/>
 						<div className="flex gap-2">
 							<Button disabled={busy || !name.trim()} size="sm">
