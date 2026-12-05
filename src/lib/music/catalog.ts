@@ -7,7 +7,7 @@ import {
 import { LruCache } from "../utils/lru-cache";
 import type { WrappedHighlight } from "../wrapped/highlights";
 import { isVideoId } from "../youtube/youtube.utils";
-import { catalogAliases } from "./catalog-aliases";
+import { catalogAliases, withoutYouTubeTopicAliases } from "./catalog-aliases";
 import {
 	CATALOG_METADATA_VERSION,
 	CATALOG_RECORDING_CREDIT_VERSION,
@@ -158,8 +158,10 @@ export function catalogCreditChannel(
 		[
 			channel.name,
 			...(channel.alternative_names_override ??
-				channel.alternative_names ??
-				[]),
+				withoutYouTubeTopicAliases(
+					channel.alternative_names ?? [],
+					channel.name,
+				)),
 		].some((name) => key(name) === wanted),
 	);
 	return matches.length === 1 ? matches[0].youtube_id : undefined;
@@ -179,7 +181,10 @@ export function catalogCreditAliases(
 			artist.name,
 			channel?.name,
 			...(artist.alternative_names ?? []),
-			...(channel?.alternative_names ?? []),
+			...withoutYouTubeTopicAliases(
+				channel?.alternative_names ?? [],
+				channel?.name,
+			),
 		],
 		name,
 	);
@@ -492,7 +497,10 @@ async function queryArtists(
 				name,
 				alternativeNames: catalogAliases(
 					row.alternative_names_override ?? [
-						...(row.alternative_names ?? []),
+						...withoutYouTubeTopicAliases(
+							row.alternative_names ?? [],
+							row.name,
+						),
 						...(identity?.alternative_names ?? []),
 						row.name,
 					],

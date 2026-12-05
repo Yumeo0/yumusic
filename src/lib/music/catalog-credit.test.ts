@@ -62,6 +62,23 @@ test("song credits carry display aliases from their catalog identity and chosen 
 			channel.youtube_id,
 		),
 	).toEqual(["Miku"]);
+
+	expect(
+		catalogCreditAliases(
+			"Hatsune Miku",
+			{
+				...artist,
+				music_catalog_artist_channels: [
+					{
+						...channel,
+						alternative_names: ["Hatsune Miku – Thema", "Тема", "初音未来"],
+						alternative_names_override: null,
+					},
+				],
+			},
+			channel.youtube_id,
+		),
+	).toEqual(["初音ミク", "Miku Hatsune", "初音未来"]);
 });
 
 test("multiple verified channels require a unique match to the credited name or alias", () => {

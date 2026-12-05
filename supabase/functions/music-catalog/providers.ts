@@ -1,4 +1,8 @@
-import { catalogAliases } from "../../../src/lib/music/catalog-aliases.ts";
+import {
+	catalogAliases,
+	withoutYouTubeTopicAliases,
+	youtubeArtistName,
+} from "../../../src/lib/music/catalog-aliases.ts";
 import {
 	affiliatedArtistCredit,
 	WRAPPED_ANALYZER,
@@ -147,10 +151,7 @@ function videoDurationMs(duration?: string): number {
 }
 
 export function catalogArtistName(name: string | undefined): string {
-	return formatArtistName(name?.replace(/\s+-\s+Topic$/i, "") ?? "").slice(
-		0,
-		512,
-	);
+	return formatArtistName(youtubeArtistName(name ?? "")).slice(0, 512);
 }
 
 function localizedTitles(source: SourceDetails) {
@@ -161,14 +162,12 @@ function localizedTitles(source: SourceDetails) {
 
 export function sourceArtistAliases(source: SourceDetails, name: string) {
 	const title = source.snippet?.title ?? "";
-	// Auto-generated Topic channels localize the channel label along with the artist.
-	const localizations = /\s+-\s+Topic$/i.test(title)
-		? []
-		: localizedTitles(source);
+	const localizations = withoutYouTubeTopicAliases(
+		localizedTitles(source),
+		title,
+	);
 	return catalogAliases(
-		[title, ...localizations].flatMap((title) =>
-			artistNameVariants(title.replace(/\s+-\s+Topic$/i, "")),
-		),
+		[youtubeArtistName(title), ...localizations].flatMap(artistNameVariants),
 		name,
 	);
 }

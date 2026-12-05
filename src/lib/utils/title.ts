@@ -1,3 +1,7 @@
+import {
+	withoutYouTubeTopicAliases,
+	youtubeArtistName,
+} from "../music/catalog-aliases.ts";
 import type { Song } from "../music/song.ts";
 
 export type TitleMode = "both" | "original" | "translation";
@@ -220,12 +224,12 @@ export function displayArtistName(
 	mode: TitleMode,
 	alternativeNames: readonly string[] = [],
 ) {
-	const unbranded = (value: string) => value.replace(/\s+-\s+Topic$/i, "");
-	return displayDualLanguageAlias(formatArtistName(unbranded(name)), mode, [
-		...alternativeNames.flatMap((alias) =>
-			artistNameVariants(unbranded(alias)),
+	const artist = youtubeArtistName(name);
+	return displayDualLanguageAlias(formatArtistName(artist), mode, [
+		...withoutYouTubeTopicAliases(alternativeNames, name).flatMap(
+			artistNameVariants,
 		),
-		...artistNameVariants(unbranded(name)),
+		...artistNameVariants(artist),
 	]);
 }
 

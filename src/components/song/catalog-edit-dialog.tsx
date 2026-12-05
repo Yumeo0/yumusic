@@ -18,7 +18,10 @@ import {
 	getCatalogTrack,
 	refreshCatalogTrack,
 } from "@/lib/music/catalog";
-import { catalogAliases } from "@/lib/music/catalog-aliases";
+import {
+	catalogAliases,
+	withoutYouTubeTopicAliases,
+} from "@/lib/music/catalog-aliases";
 import {
 	type CorrectionCredit,
 	catalogMusicBrainzInput,
@@ -82,7 +85,7 @@ function ArtistCreditAliases({
 	const artist = useCatalogArtist(channelId || known?.youtubeId);
 	const aliases = catalogAliases(
 		[
-			...(credit.alternativeNames ?? []),
+			...withoutYouTubeTopicAliases(credit.alternativeNames ?? [], credit.name),
 			known?.name,
 			...(known?.alternativeNames ?? []),
 			artist?.name,

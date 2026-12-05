@@ -338,6 +338,28 @@ test("translated Topic labels do not become artist aliases", () => {
 	).toEqual([]);
 });
 
+test("an official channel with a clean title still has generated Topic localizations", () => {
+	const title = "Nakuru Aitsuki";
+	const source = {
+		id: "UCFuipONWugAXoz4eqzuaN3A",
+		snippet: { title },
+		localizations: {
+			ja: { title: "藍月なくる" },
+			"zh-Hant": { title: "Nakuru Aitsuki - 主題" },
+			nb: { title: "Nakuru Aitsuki – Emne" },
+			az: { title: "Mavzu – Nakuru Aitsuki" },
+			"en-XA": { title: "[ᐅNakuru Aitsukiᐊ - Ţöþîç one two three]" },
+			ar: { title: "الموضوع" },
+			"ar-XB": { title: "Nakuru Aitsuki - \u200f\u202eTopic\u202c\u200f" },
+			"pt-BR": { title: "Nakuru Aitsuki: Tema" },
+			lo: { title: "Nakuru Aitsuki - ຫົວ\u200bຂໍ້" },
+			hy: { title: "Nakuru Aitsuki՝ թեմա" },
+		},
+	};
+	expect(sourceArtistAliases(source, title)).toEqual(["藍月なくる"]);
+	expect(catalogArtistName("Nakuru Aitsuki — თემა")).toBe(title);
+});
+
 test("catalog song aliases keep parsed, localized, and matched recording titles", () => {
 	const title = "試験曲 - Test Song";
 	const source = {
