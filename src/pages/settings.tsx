@@ -934,9 +934,8 @@ export default function SettingsPage({
 						<div className="min-w-0">
 							<p className="text-sm font-medium">Developer mode</p>
 							<p className="mt-0.5 text-xs text-muted-foreground">
-								Add extra copy actions to song context menus (original title,
-								video ID, thumbnail URL, raw song data) and show available
-								developer tools.
+								Show metadata queue activity above downloads, extra copy actions
+								in song menus, and developer tools.
 							</p>
 						</div>
 						<button

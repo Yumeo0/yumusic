@@ -8,6 +8,7 @@ import { prioritizeCatalogVideo } from "@/lib/music/catalog-browse";
 import type { Song } from "@/lib/music/song";
 import { rememberSongVersion } from "@/lib/stores/song-versions";
 import { biggestThumb, hiResThumb, parseDuration } from "@/lib/utils/utils";
+import { rememberCatalogYouTubeVideo } from "@/lib/youtube/catalog-source";
 import {
 	getPlaybackStream,
 	getSongStream,
@@ -175,6 +176,7 @@ async function prepareStreamTrack<T>(
 	};
 	const prepared = await prepare(source);
 	signal.throwIfAborted();
+	if (videoId === song.id) rememberCatalogYouTubeVideo(videoInfo);
 	const description = info.short_description?.trim();
 	if (description && videoId === song.id)
 		rememberSongDescription(videoId, description);

@@ -8,6 +8,8 @@ on:
       - ".forgejo/workflows/supabase.yml"
       - "supabase/**"
       - "src/lib/music/catalog-policy.ts"
+      - "src/lib/music/catalog-resolver.ts"
+      - "src/lib/music/catalog-submission.ts"
       - "src/lib/music/musicbrainz.ts"
       - "src/lib/music/recording-match.ts"
       - "src/lib/music/song-title-metadata.ts"

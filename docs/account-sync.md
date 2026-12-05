@@ -192,20 +192,18 @@ Google success, cancellation and denial on Windows, Linux, and Android.
 YuMusic reads the shared catalog with the publishable key. Playback, song lists,
 link previews, the correction editor, and ListenBrainz use the published title
 and ordered credits for the exact YouTube video. Artist names, aliases, channel
-links, and MusicBrainz IDs come from Supabase. The client looks up recording
-candidates in MusicBrainz and sends their IDs to the `music-catalog` Edge
-Function. Supabase verifies those candidates before publishing them. The
-function can run a deeper match when a client search is inconclusive.
+links, and MusicBrainz IDs come from Supabase. The client resolves missing
+metadata directly with YouTube and MusicBrainz and submits a complete snapshot.
+The `music-catalog` Edge Function checks the submission format and permissions,
+then publishes it through Supabase. Client submissions preserve manual edits.
 
 Each parsed video also stores its source title, prepared title modes, duration,
 featured and cover credits, cover/remix/edit tags, and any explicitly identified
 remix types or version labels. Songs awaiting published details show a warning
-with provisional titles and artist names parsed locally. The resolver publishes
-YouTube details in batches, then verifies recordings and missing artist links in
-follow-up jobs. The app marks incomplete links while those checks are pending. Visible
-songs refresh when the app returns to the foreground and periodically while it
-stays open. A signed-in client can queue older recording and channel checks for
-reprocessing as updated resolvers become available.
+with provisional titles and artist names parsed locally. Finished recording and
+artist checks publish together with the song. A successful search can finish with
+no match. Temporary provider failures leave the song queued for retry. Visible
+songs refresh when the app returns to the foreground and periodically while it stays open.
 
 Loaded playlist, home, search, artist, queue, and autoplay entries are read from
 Supabase in batches and cached for the session. With a matching Google sync
@@ -214,23 +212,19 @@ videos per MusicBrainz URL request using both YouTube domains. Playback and open
 rows awaiting their first catalog details receive priority. Wrapped cues belong
 to the exact video and analyzer version.
 
-Apply the catalog migrations before deploying `music-catalog` and releasing
-the updated app. The function uses the Supabase runtime's service-role key and
-verifies the caller's Auth token on each submission.
+Developer Mode shows active client lookups, Supabase publication, and the next retry.
 
-Set these Edge Function secrets on the backend:
+Apply the catalog migrations before deploying `music-catalog` and
+`catalog-moderation` alongside the updated app. The functions use the Supabase
+runtime's service-role key and verify the caller's Auth token on each submission.
 
-- `YOUTUBE_DATA_API_KEY` is a server-side key for YouTube Data API v3. The
-  function checks that the supplied video or channel is public and derives its
-  metadata from YouTube. Keep the key out of the app.
-- `MUSIC_CATALOG_USER_AGENT` optionally overrides the app's default MusicBrainz
-  identification, for example `YuMusic/1.2.2 (https://your-project.example/contact)`.
-- `MUSIC_CATALOG_TIMING_CONTRIBUTORS` is a comma-separated list of Supabase Auth
-  user UUIDs whose timings can publish automatically. Other signed-in users'
-  timings remain private until reviewed.
+The optional `MUSIC_CATALOG_TIMING_CONTRIBUTORS` Edge Function secret lists the
+Supabase Auth user UUIDs whose timings can publish automatically. Other signed-in
+users' timings remain private until reviewed.
 
 ```sh
 supabase functions deploy music-catalog
+supabase functions deploy catalog-moderation
 ```
 
 Review ambiguous recording matches in

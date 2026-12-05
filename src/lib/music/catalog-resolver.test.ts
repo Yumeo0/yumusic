@@ -1,10 +1,5 @@
 import { expect, test } from "bun:test";
 import {
-	readSongTitleMetadata,
-	songTitleParts,
-	songVersions,
-} from "../../../src/lib/music/song-title-metadata.ts";
-import {
 	catalogArtistName,
 	findMusicBrainzArtistChannel,
 	findPublicArtist,
@@ -13,13 +8,18 @@ import {
 	readRecordingLinkedToVideo,
 	readRecordingMetadataHint,
 	readSourceSong,
-	readTiming,
 	reconcileRecordingCredits,
 	resolveRecordingContributors,
 	songCatalogMetadata,
 	sourceArtistAliases,
 	sourceSongAliases,
-} from "./providers.ts";
+} from "./catalog-resolver.ts";
+import { readTiming } from "./catalog-submission.ts";
+import {
+	readSongTitleMetadata,
+	songTitleParts,
+	songVersions,
+} from "./song-title-metadata.ts";
 
 const videoId = "abcdefghijk";
 const channelId = "UC0123456789012345678901";

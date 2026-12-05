@@ -823,7 +823,7 @@ function CorrectionRow({
 						onClick={() =>
 							void action(
 								"approve",
-								{ id: entry.id },
+								{ id: entry.id, videoId: entry.videoId },
 								"Correction published",
 								entry.videoId,
 							)

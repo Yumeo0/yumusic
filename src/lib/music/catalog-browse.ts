@@ -6,36 +6,30 @@ import {
 	CATALOG_PLAYBACK_RETRY_MS,
 	type CatalogBrowseTarget,
 	cachedCatalogTrack,
-	catalogArtistNeedsEnrichment,
 	catalogContributionResumeAt,
 	catalogNeedsEnrichment,
-	catalogRecordingNeedsEnrichment,
-	catalogRecordingSearch,
 	contributeCatalogBrowseTarget,
 	contributeCatalogVideoSources,
 	isCatalogChannelId,
-	isCatalogFollowup,
-	isPublishedCatalogTrack,
-	lookupCatalogArtists,
 	lookupCatalogTracks,
-	refreshCatalogTrack,
 } from "./catalog";
 import {
-	prefetchRecordingHints,
-	recordingLinksBatchSize,
-} from "./catalog-recording-links";
+	rememberCatalogActivityTitles,
+	setCatalogQueueWait,
+} from "./catalog-activity";
+import { CATALOG_SUBMISSION_BATCH_SIZE } from "./catalog-policy";
 import type { Song } from "./song";
 
 const maxPending = 5_000;
 const pendingRetryMs = 30_000;
 const recentMs = 5 * 60_000;
+const queueVersion = 3;
 const observedVideos = new Set<string>();
 type QueuedContribution = {
 	target: CatalogBrowseTarget;
 	attempts: number;
 	readyAt: number;
 };
-type CatalogQueueEntry = { key: string; item: QueuedContribution };
 
 function targetKey(target: CatalogBrowseTarget) {
 	if ("videoId" in target && isVideoId(target.videoId))
@@ -50,9 +44,8 @@ function storageKey(owner: string) {
 
 function restoreQueue(owner: string) {
 	try {
-		const items: QueuedContribution[] = JSON.parse(
-			localStorage.getItem(storageKey(owner)) ?? "[]",
-		);
+		const items: (QueuedContribution & { queueVersion?: number })[] =
+			JSON.parse(localStorage.getItem(storageKey(owner)) ?? "[]");
 		return items.slice(0, maxPending).flatMap((item) => {
 			const target = item?.target;
 			const key = target && typeof target === "object" && targetKey(target);
@@ -60,7 +53,19 @@ function restoreQueue(owner: string) {
 				Number.isSafeInteger(item.attempts) &&
 				item.attempts >= 0 &&
 				Number.isFinite(item.readyAt)
-				? [[key, { ...item, attempts: Math.min(item.attempts, 5) }] as const]
+				? [
+						[
+							key,
+							{
+								target,
+								attempts:
+									item.queueVersion === queueVersion
+										? Math.min(item.attempts, 5)
+										: 0,
+								readyAt: item.queueVersion === queueVersion ? item.readyAt : 0,
+							},
+						] as const,
+					]
 				: [];
 		});
 	} catch {
@@ -77,7 +82,6 @@ function createCatalogBrowseQueue() {
 	let previousOwner: string | undefined;
 	let draining = false;
 	let retryTimer: ReturnType<typeof setTimeout> | undefined;
-	let batchSupported = true;
 
 	function persist() {
 		if (!owner) return;
@@ -85,7 +89,9 @@ function createCatalogBrowseQueue() {
 			if (pending.size)
 				localStorage.setItem(
 					storageKey(owner),
-					JSON.stringify([...pending.values()]),
+					JSON.stringify(
+						[...pending.values()].map((item) => ({ ...item, queueVersion })),
+					),
 				);
 			else localStorage.removeItem(storageKey(owner));
 		} catch {
@@ -112,20 +118,9 @@ function createCatalogBrowseQueue() {
 			const prior = pending.get(key)?.target;
 			const playback = "videoId" in target && target.playback;
 			if (prior) {
-				if (
-					!playback ||
-					!("videoId" in prior) ||
-					(prior.playback &&
-						(!target.recordingHint ||
-							prior.recordingHint === target.recordingHint))
-				)
-					continue;
+				if (!playback || !("videoId" in prior) || prior.playback) continue;
 			} else {
-				if (
-					!(playback && target.recordingHint) &&
-					(recent.get(key) ?? 0) > Date.now()
-				)
-					continue;
+				if ((recent.get(key) ?? 0) > Date.now()) continue;
 				if (pending.size >= maxPending) {
 					if (!("videoId" in target)) continue;
 					const oldestBrowse = [...pending].find(
@@ -142,75 +137,44 @@ function createCatalogBrowseQueue() {
 		if (added) persist();
 	}
 
-	async function publishReadySources(
-		ready: CatalogQueueEntry[],
-		submittingOwner: string,
-	) {
-		const jobs = ready
-			.flatMap((job) => {
-				const target = job.item.target;
-				return "videoId" in target &&
-					!target.playback &&
-					!isPublishedCatalogTrack(cachedCatalogTrack(target.videoId))
-					? [{ ...job, videoId: target.videoId }]
-					: [];
-			})
-			.slice(0, recordingLinksBatchSize);
-		if (jobs.length < 2) return false;
-		const ids = jobs.map(({ videoId }) => videoId);
-		const { signal } = controller;
-		const result = await contributeCatalogVideoSources(
-			ids,
-			submittingOwner,
-			signal,
-		).catch(() => "pending" as const);
-		if (owner !== submittingOwner || signal.aborted || result === "paused")
-			return true;
-		if (!result) {
-			batchSupported = false;
-			return false;
-		}
-		if (result !== "pending")
-			await lookupCatalogTracks({ videoIds: ids, refresh: true }, signal).catch(
-				() => [],
-			);
-		if (owner !== submittingOwner || signal.aborted) return true;
-		for (const { key, item, videoId } of jobs) {
-			if (pending.get(key) !== item) continue;
-			const status = result === "pending" ? result : result.get(videoId);
-			const track = cachedCatalogTrack(videoId);
-			if (
-				status === "unavailable" ||
-				(track && !catalogNeedsEnrichment(track))
-			) {
-				pending.delete(key);
-				recent.set(key, Date.now() + recentMs);
-			} else if (isPublishedCatalogTrack(track)) {
-				item.readyAt = 0;
-			} else {
-				item.readyAt = Date.now() + pendingRetryMs * 2 ** item.attempts;
-				item.attempts = Math.min(item.attempts + 1, 5);
-			}
-		}
-		persist();
-		return true;
+	function retryLater(item: QueuedContribution) {
+		const { target, attempts } = item;
+		const foreground =
+			"videoId" in target &&
+			(target.playback || observedVideos.has(target.videoId));
+		const delay =
+			foreground && attempts < 2
+				? CATALOG_PLAYBACK_RETRY_MS * 2 ** attempts
+				: pendingRetryMs * 2 ** (foreground ? attempts - 2 : attempts);
+		item.readyAt = Date.now() + delay;
+		item.attempts = Math.min(attempts + 1, 5);
 	}
 
 	async function drain() {
-		if (draining || !owner || controller.signal.aborted) return;
+		if (draining || controller.signal.aborted) return;
+		if (!owner) {
+			const songCount = [...pending.values()].filter(
+				({ target }) => "videoId" in target,
+			).length;
+			setCatalogQueueWait(
+				songCount ? { songCount, reason: "account" } : undefined,
+			);
+			return;
+		}
 		draining = true;
 		try {
 			while (owner && !controller.signal.aborted) {
-				if (!pending.size) return;
+				if (!pending.size) {
+					setCatalogQueueWait();
+					return;
+				}
 				const now = Date.now();
-				const queue = [...pending].map(([key, item]) => {
-					const followup = isCatalogFollowup(item.target);
-					const readyAt = Math.max(
-						item.readyAt,
-						catalogContributionResumeAt(followup),
-					);
-					return { key, item, followup, readyAt };
-				});
+				const pausedUntil = catalogContributionResumeAt();
+				const queue = [...pending].map(([key, item]) => ({
+					key,
+					item,
+					readyAt: Math.max(item.readyAt, pausedUntil),
+				}));
 				const ready = queue.filter(({ readyAt }) => readyAt <= now);
 				const next =
 					ready.find(
@@ -218,131 +182,89 @@ function createCatalogBrowseQueue() {
 					) ??
 					ready.find(
 						({ item: { target } }) =>
-							"videoId" in target &&
-							observedVideos.has(target.videoId) &&
-							!isPublishedCatalogTrack(cachedCatalogTrack(target.videoId)),
+							"videoId" in target && observedVideos.has(target.videoId),
 					) ??
-					ready.find(
-						({ item: { target } }) =>
-							"videoId" in target &&
-							!isPublishedCatalogTrack(cachedCatalogTrack(target.videoId)),
-					) ??
-					ready.find(({ followup }) => followup) ??
-					ready.find(({ item }) => "videoId" in item.target) ??
+					ready.find(({ item: { target } }) => "videoId" in target) ??
 					ready[0];
 				if (!next) {
+					const songs = queue.filter(({ item }) => "videoId" in item.target);
+					const resumeAt = Math.min(...songs.map(({ readyAt }) => readyAt));
+					setCatalogQueueWait(
+						songs.length
+							? {
+									songCount: songs.length,
+									reason: pausedUntil >= resumeAt ? "limit" : "retry",
+									resumeAt,
+								}
+							: undefined,
+					);
 					schedule(Math.min(...queue.map(({ readyAt }) => readyAt)));
 					return;
 				}
-				const { key, item: queued } = next;
-				const { target } = queued;
-				const submittingOwner: string = owner;
-				if ("videoId" in target) {
-					const prioritized = [
-						next,
-						...ready.filter((entry) => entry !== next),
-					];
-					const recordingWork = prioritized.flatMap(({ item: { target } }) => {
-						if (!("videoId" in target)) return [];
-						const track = cachedCatalogTrack(target.videoId);
-						return track?.verifiedAt && catalogRecordingNeedsEnrichment(track)
-							? [
-									{
-										videoId: target.videoId,
-										search: catalogRecordingSearch(track),
-									},
-								]
-							: [];
-					});
-					prefetchRecordingHints(
-						recordingWork.map(({ videoId }) => videoId),
-						recordingWork.flatMap(({ search }) => search ?? []),
-					);
-					if (
-						batchSupported &&
-						!target.playback &&
-						!isPublishedCatalogTrack(cachedCatalogTrack(target.videoId)) &&
-						(await publishReadySources(prioritized, submittingOwner))
-					)
-						continue;
-				}
-				const status = await contributeCatalogBrowseTarget(
-					target,
-					submittingOwner,
-					controller.signal,
-				).catch(() => "pending" as const);
-				if (
-					controller.signal.aborted ||
-					owner !== submittingOwner ||
-					pending.get(key) !== queued
-				)
-					continue;
-				if (status === "paused") {
-					const resumeAt = catalogContributionResumeAt(next.followup);
-					const now = Date.now();
-					queued.readyAt = resumeAt > now ? resumeAt : now + 1_000;
+				setCatalogQueueWait();
+				const { target } = next.item;
+				const track =
+					"videoId" in target ? cachedCatalogTrack(target.videoId) : undefined;
+				if (track && !catalogNeedsEnrichment(track)) {
+					pending.delete(next.key);
 					persist();
 					continue;
 				}
-				const unfinished =
-					status === "pending" ||
-					status === "recording_pending" ||
-					status === "artist_pending";
-				if (unfinished) {
-					const foreground =
-						"videoId" in target &&
-						(target.playback || observedVideos.has(target.videoId));
-					const delay =
-						foreground && queued.attempts < 2
-							? CATALOG_PLAYBACK_RETRY_MS * 2 ** queued.attempts
-							: pendingRetryMs *
-								2 ** (foreground ? queued.attempts - 2 : queued.attempts);
-					queued.readyAt = Date.now() + delay;
-					queued.attempts = Math.min(queued.attempts + 1, 5);
-				} else {
-					pending.delete(key);
-					if (status) recent.set(key, Date.now() + recentMs);
+				const submittingOwner: string = owner;
+				const { signal } = controller;
+				const videos =
+					"videoId" in target && !target.playback
+						? [
+								{ ...next, videoId: target.videoId },
+								...ready.flatMap((job) => {
+									const candidate = job.item.target;
+									return job !== next &&
+										"videoId" in candidate &&
+										!candidate.playback &&
+										catalogNeedsEnrichment(
+											cachedCatalogTrack(candidate.videoId),
+										)
+										? [{ ...job, videoId: candidate.videoId }]
+										: [];
+								}),
+							].slice(0, CATALOG_SUBMISSION_BATCH_SIZE)
+						: [];
+				const batched = videos.length > 1;
+				const result = await (batched
+					? contributeCatalogVideoSources(
+							videos.map(({ videoId }) => videoId),
+							submittingOwner,
+							signal,
+						)
+					: contributeCatalogBrowseTarget(target, submittingOwner, signal)
+				).catch(() => "pending" as const);
+				if (owner !== submittingOwner || signal.aborted) continue;
+				const completed = batched ? videos : [next];
+				for (const job of completed) {
+					const { key, item } = job;
+					if (pending.get(key) !== item) continue;
+					const status =
+						result instanceof Map
+							? "videoId" in item.target
+								? result.get(item.target.videoId)
+								: undefined
+							: result;
+					if (status === "paused") {
+						const now = Date.now();
+						const retryAt = catalogContributionResumeAt();
+						item.readyAt = retryAt > now ? retryAt : now + 1_000;
+					} else if (!status || status === "pending") {
+						retryLater(item);
+					} else {
+						pending.delete(key);
+						recent.set(key, Date.now() + recentMs);
+					}
 				}
 				persist();
-				if (
-					"videoId" in target &&
-					(status === "accepted" ||
-						status === "cached" ||
-						status === "recording_pending" ||
-						status === "artist_pending")
-				) {
-					const track = await refreshCatalogTrack(target.videoId);
-					if (!track || controller.signal.aborted || owner !== submittingOwner)
-						continue;
-					const channels = track.credits
-						.filter(({ musicbrainzId }) => !musicbrainzId)
-						.map(({ youtubeId }) => youtubeId)
-						.filter(isCatalogChannelId)
-						.filter(
-							(id) =>
-								!pending.has(`artist:${id}`) &&
-								(recent.get(`artist:${id}`) ?? 0) <= Date.now(),
-						);
-					if (!channels.length) continue;
-					const known = await lookupCatalogArtists(
-						{ channelIds: channels },
-						controller.signal,
-					).catch(() => []);
-					if (controller.signal.aborted || owner !== submittingOwner) continue;
-					const complete = new Set(
-						known
-							.filter((artist) => !catalogArtistNeedsEnrichment(artist))
-							.map(({ channelId }) => channelId),
-					);
-					enqueue(
-						channels
-							.filter((id) => !complete.has(id))
-							.map((channelId) => ({ channelId })),
-					);
-				}
 			}
 		} finally {
 			draining = false;
+			if (!owner && !controller.signal.aborted) void drain();
 		}
 	}
 
@@ -385,6 +307,7 @@ function createCatalogBrowseQueue() {
 			if (retryTimer !== undefined) clearTimeout(retryTimer);
 			unsubscribe?.();
 			pending.clear();
+			setCatalogQueueWait();
 		},
 	};
 }
@@ -436,18 +359,16 @@ export async function loadCatalogVideoIds(
 		for (const videoId of batch) {
 			const track = byId.get(videoId) ?? cachedCatalogTrack(videoId);
 			if (catalogNeedsEnrichment(track)) targets.push({ videoId });
-			for (const { youtubeId, musicbrainzId } of track?.credits ?? []) {
-				if (youtubeId && !musicbrainzId) targets.push({ channelId: youtubeId });
-			}
 		}
 		queueCatalogBrowseTargets(targets);
 	}
 }
 
 export function prefetchCatalogSongs(
-	songs: readonly Pick<Song, "id">[],
+	songs: readonly (Pick<Song, "id"> & Partial<Pick<Song, "title">>)[],
 	signal?: AbortSignal,
 ) {
+	rememberCatalogActivityTitles(songs);
 	return loadCatalogVideoIds(
 		songs.map(({ id }) => id),
 		{ signal },

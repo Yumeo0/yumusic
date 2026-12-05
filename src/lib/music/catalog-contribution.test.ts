@@ -1,5 +1,5 @@
 import { beforeEach, expect, spyOn, test } from "bun:test";
-import { FunctionsHttpError, type Session } from "@supabase/supabase-js";
+import type { Session } from "@supabase/supabase-js";
 import * as syncClient from "../sync/client";
 import { supabase, type watchSyncAccount } from "../sync/client";
 import * as youtubeAccount from "../sync/youtube-account";
@@ -7,23 +7,27 @@ import {
 	getYouTubeSyncAccount,
 	setYouTubeSyncAccount,
 } from "../sync/youtube-account";
+import * as youtubeSource from "../youtube/catalog-source";
 import * as catalog from "./catalog";
 import {
 	cachedCatalogTrack,
-	catalogContributionResumeAt,
 	contributeCatalogBrowseTarget,
 	getCatalogTrack,
 	refreshCatalogTrack,
 	watchCatalogTrack,
 } from "./catalog";
 import {
+	catalogActivitySnapshot,
+	watchCatalogActivity,
+} from "./catalog-activity";
+import {
 	loadCatalogVideoIds,
-	prioritizeCatalogVideo,
 	queueCatalogBrowseTargets,
 	startCatalogBrowseQueue,
 	watchCatalogBrowseVideo,
 } from "./catalog-browse";
 import * as catalogRecordingLinks from "./catalog-recording-links";
+import { readCatalogVideoSnapshot } from "./catalog-submission";
 
 beforeEach(() => {
 	const prefetch = spyOn(
@@ -33,59 +37,104 @@ beforeEach(() => {
 	return () => prefetch.mockRestore();
 });
 
-test("preloading a collection queues all missing videos together and refreshes the whole batch", async () => {
-	const videoIds = ["BatchSong01", "BatchSong02", "BatchSong03"];
-	const windowBefore = Object.getOwnPropertyDescriptor(globalThis, "window");
-	Object.defineProperty(globalThis, "window", {
-		configurable: true,
-		value: new EventTarget(),
-	});
-	const account = spyOn(syncClient, "watchSyncAccount").mockImplementation(
-		(onChange) => {
-			onChange({ user: { id: "batch-owner" } } as Session);
-			return () => undefined;
+test("private and unlisted player data stays outside the shared catalog", () => {
+	const video = {
+		basic_info: {
+			id: "PrivateX001",
+			title: "Local only",
+			is_private: true,
+			is_unlisted: false,
 		},
+		playability_status: { status: "OK" },
+	} as Parameters<typeof youtubeSource.rememberCatalogYouTubeVideo>[0];
+	expect(youtubeSource.rememberCatalogYouTubeVideo(video)).toBeUndefined();
+	video.basic_info.is_private = false;
+	video.basic_info.is_unlisted = true;
+	expect(youtubeSource.rememberCatalogYouTubeVideo(video)).toBeUndefined();
+	video.basic_info.is_unlisted = false;
+	expect(youtubeSource.rememberCatalogYouTubeVideo(video)?.id).toBe(
+		video.basic_info.id,
 	);
-	const matches = spyOn(
-		youtubeAccount,
-		"matchesYouTubeAccount",
-	).mockReturnValue(true);
-	const cooldown = spyOn(
-		catalog,
-		"catalogContributionResumeAt",
-	).mockReturnValue(0);
-	const refreshed = Promise.withResolvers<string[]>();
-	const lookup = spyOn(catalog, "lookupCatalogTracks").mockImplementation(
-		async ({ videoIds = [], refresh }) => {
-			if (refresh) refreshed.resolve(videoIds);
-			return [];
-		},
-	);
-	const bulk = spyOn(
-		catalog,
-		"contributeCatalogVideoSources",
-	).mockImplementation(
-		async (ids) => new Map(ids.map((id) => [id, "unavailable" as const])),
-	);
-	const stop = startCatalogBrowseQueue();
-	try {
-		await loadCatalogVideoIds([...videoIds, videoIds[0]]);
-		expect(await refreshed.promise).toEqual(videoIds);
-		expect(bulk).toHaveBeenCalledTimes(1);
-		expect(bulk.mock.calls[0]?.[0]).toEqual(videoIds);
-		expect(lookup.mock.calls[0]?.[0].videoIds).toEqual(videoIds);
-	} finally {
-		stop();
-		for (const spy of [account, matches, cooldown, lookup, bulk])
-			spy.mockRestore();
-		if (windowBefore) Object.defineProperty(globalThis, "window", windowBefore);
-		else Reflect.deleteProperty(globalThis, "window");
-	}
 });
 
-test("playback can publish and refresh a song after the browse quota is exhausted", async () => {
+test.each(["source", "enrichment"] as const)(
+	"preloading a collection batches client lookups for %s work",
+	async (mode) => {
+		const videoIds =
+			mode === "source"
+				? ["BatchSong01", "BatchSong02", "BatchSong03"]
+				: ["EnrichSong1", "EnrichSong2", "EnrichSong3"];
+		const windowBefore = Object.getOwnPropertyDescriptor(globalThis, "window");
+		Object.defineProperty(globalThis, "window", {
+			configurable: true,
+			value: new EventTarget(),
+		});
+		const account = spyOn(syncClient, "watchSyncAccount").mockImplementation(
+			(onChange) => {
+				onChange({ user: { id: "batch-owner" } } as Session);
+				return () => undefined;
+			},
+		);
+		const matches = spyOn(
+			youtubeAccount,
+			"matchesYouTubeAccount",
+		).mockReturnValue(true);
+		const cooldown = spyOn(
+			catalog,
+			"catalogContributionResumeAt",
+		).mockReturnValue(0);
+		const tracks = new Map(
+			videoIds.map((videoId) => [
+				videoId,
+				{
+					videoId,
+					title: "Verified song",
+					artistCredit: "Artist",
+					credits: [],
+					metadataVersion: catalog.CATALOG_METADATA_VERSION,
+					verifiedAt: new Date().toISOString(),
+				},
+			]),
+		);
+		const cache = spyOn(catalog, "cachedCatalogTrack").mockImplementation(
+			(id) => (mode === "enrichment" ? tracks.get(id) : undefined),
+		);
+		const collected = Promise.withResolvers<string[]>();
+		const lookup = spyOn(catalog, "lookupCatalogTracks").mockImplementation(
+			async () => {
+				return mode === "enrichment" ? [...tracks.values()] : [];
+			},
+		);
+		const bulk = spyOn(
+			catalog,
+			"contributeCatalogVideoSources",
+		).mockImplementation(async (ids) => {
+			collected.resolve(ids);
+			return new Map(ids.map((id) => [id, "unavailable" as const]));
+		});
+		const stop = startCatalogBrowseQueue();
+		try {
+			await loadCatalogVideoIds([...videoIds, videoIds[0]]);
+			expect(await collected.promise).toEqual(videoIds);
+			expect(bulk).toHaveBeenCalledTimes(1);
+			expect(bulk.mock.calls[0]?.[0]).toEqual(videoIds);
+			expect(lookup.mock.calls[0]?.[0].videoIds).toEqual(videoIds);
+		} finally {
+			stop();
+			for (const spy of [account, matches, cooldown, cache, lookup, bulk])
+				spy.mockRestore();
+			if (windowBefore)
+				Object.defineProperty(globalThis, "window", windowBefore);
+			else Reflect.deleteProperty(globalThis, "window");
+		}
+	},
+);
+
+test("the client submits a complete song and linked artist snapshot", async () => {
 	const videoId = "tLfXkvQ-ZDg";
 	const recording = "d885830c-1c4c-47e5-ae8d-457e66764383";
+	const artistMbid = "439f95cd-0799-4090-b6e3-f2a9fa331fcb";
+	const channelId = "UCFuipONWugAXoz4eqzuaN3A";
 	const owner = "test-catalog-account";
 	const email = "test@example.com";
 	const windowBefore = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -95,7 +144,46 @@ test("playback can publish and refresh a song after the browse quota is exhauste
 		value: new EventTarget(),
 	});
 	setYouTubeSyncAccount({ status: "ready", email });
-	const time = spyOn(Date, "now").mockReturnValue(Date.now() - 15_000);
+	const source = spyOn(
+		youtubeSource,
+		"getCatalogYouTubeVideo",
+	).mockResolvedValue({
+		id: videoId,
+		status: { privacyStatus: "public" },
+		snippet: {
+			title: "Catalog song",
+			channelId,
+			channelTitle: "Fixture artist - Topic",
+			description:
+				"Provided to YouTube by Fixture\n\nCatalog song · Fixture artist\n\nAuto-generated by YouTube.",
+		},
+		contentDetails: { duration: "PT3M" },
+	});
+	const musicBrainz = spyOn(
+		catalogRecordingLinks,
+		"getCatalogMusicBrainz",
+	).mockImplementation(async <T>(path: string) => {
+		if (path === "url")
+			return { relations: [{ recording: { id: recording } }] } as T;
+		if (path === `recording/${recording}`)
+			return {
+				id: recording,
+				title: "Catalog song",
+				relations: [],
+				"artist-credit": [
+					{
+						name: "Fixture artist",
+						artist: { name: "Fixture artist", id: artistMbid },
+					},
+				],
+			} as T;
+		if (path === `artist/${artistMbid}`)
+			return {
+				name: "Fixture artist",
+				aliases: [{ name: "An alias", type: "Artist name" }],
+			} as T;
+		throw new Error(`Unexpected client lookup ${path}`);
+	});
 	const sessionResult: Awaited<ReturnType<typeof supabase.auth.getSession>> = {
 		data: {
 			session: {
@@ -138,17 +226,10 @@ test("playback can publish and refresh a song after the browse quota is exhauste
 		value: {
 			async invoke(_name: string, { body }: { body: unknown }) {
 				requests.push(body);
-				if (requests.length === 1)
-					return {
-						data: null,
-						error: new FunctionsHttpError(
-							Response.json(
-								{ status: "rate_limited", followup: false },
-								{ status: 429, headers: { "Retry-After": "1" } },
-							),
-						),
-					};
-				return { data: { status: "accepted" }, error: null };
+				return {
+					data: { items: [{ videoId, status: "accepted" }] },
+					error: null,
+				};
 			},
 		},
 	});
@@ -181,15 +262,22 @@ test("playback can publish and refresh a song after the browse quota is exhauste
 				owner,
 				new AbortController().signal,
 			),
-		).toBe("paused");
-		expect(catalogContributionResumeAt()).toBeGreaterThan(Date.now());
-		queueCatalogBrowseTargets([{ videoId }]);
-		prioritizeCatalogVideo(videoId);
+		).toBe("accepted");
 		expect(await published.promise).toBe(recording);
-		expect(requests).toEqual([
-			{ videoId, sourceFirst: true },
-			{ videoId, playback: true, sourceFirst: true },
-		]);
+		expect(requests).toHaveLength(1);
+		const payload = requests[0] as { videos: unknown[] };
+		expect(readCatalogVideoSnapshot(payload.videos[0])).toMatchObject({
+			videoId,
+			metadata: {
+				title: "Catalog song",
+				recordingMbid: recording,
+				credits: [{ name: "Fixture artist", artistMbid, channelId }],
+			},
+			artists: [
+				{ youtubeId: channelId, artistMbid, alternativeNames: ["An alias"] },
+			],
+			channelChecks: [{ artistMbid, channel: { youtubeId: channelId } }],
+		});
 		expect(from).toHaveBeenCalledWith("music_catalog_songs");
 		expect((await getCatalogTrack(videoId))?.recording).toBe(recording);
 	} finally {
@@ -199,7 +287,8 @@ test("playback can publish and refresh a song after the browse quota is exhauste
 		from.mockRestore();
 		Reflect.deleteProperty(supabase, "functions");
 		session.mockRestore();
-		time.mockRestore();
+		source.mockRestore();
+		musicBrainz.mockRestore();
 		setYouTubeSyncAccount(accountBefore);
 		if (windowBefore) Object.defineProperty(globalThis, "window", windowBefore);
 		else Reflect.deleteProperty(globalThis, "window");
@@ -248,7 +337,7 @@ test("clearing a correction updates the shared song even if an older request fin
 	}
 });
 
-test("catalog jobs resume after a quota pause and prioritize a newly opened, uncataloged row", async () => {
+test("catalog jobs resume after a publication pause and prioritize a newly opened row", async () => {
 	const ids = ["BrowseSong1", "BrowseSong2"];
 	const windowDescriptor = Object.getOwnPropertyDescriptor(
 		globalThis,
@@ -289,37 +378,39 @@ test("catalog jobs resume after a quota pause and prioritize a newly opened, unc
 	).mockImplementation(() => resumeAt);
 	const complete = Promise.withResolvers<void>();
 	const paused = Promise.withResolvers<void>();
+	const stopWatching = watchCatalogActivity(() => {
+		if (catalogActivitySnapshot().wait?.reason === "limit") paused.resolve();
+	});
 	const submitted: unknown[] = [];
 	const submit = spyOn(
 		catalog,
-		"contributeCatalogBrowseTarget",
-	).mockImplementation(async (target) => {
-		submitted.push(target);
+		"contributeCatalogVideoSources",
+	).mockImplementation(async (videoIds) => {
+		submitted.push(videoIds);
 		if (submitted.length === 1) {
-			resumeAt = Date.now() + 10;
-			paused.resolve();
+			resumeAt = Date.now() + 100;
 			return "paused";
 		}
-		if (submitted.length === 3) complete.resolve();
-		return "unavailable";
+		complete.resolve();
+		return new Map(videoIds.map((id) => [id, "unavailable" as const]));
 	});
 	let stopCatalogQueue = startCatalogBrowseQueue();
 	let unwatchVisible: (() => void) | undefined;
 	try {
 		queueCatalogBrowseTargets(ids.map((videoId) => ({ videoId })));
 		await paused.promise;
-		// Let the queue persist the retry before simulating a restart.
-		await Promise.resolve();
+		expect(catalogActivitySnapshot().wait).toEqual({
+			songCount: 2,
+			reason: "limit",
+			resumeAt,
+		});
 		stopCatalogQueue();
 		unwatchVisible = watchCatalogBrowseVideo(ids[1]);
 		stopCatalogQueue = startCatalogBrowseQueue();
 		await complete.promise;
-		expect(submitted).toEqual([
-			{ videoId: ids[0] },
-			{ videoId: ids[1] },
-			{ videoId: ids[0] },
-		]);
+		expect(submitted).toEqual([ids, [ids[1], ids[0]]]);
 	} finally {
+		stopWatching();
 		unwatchVisible?.();
 		stopCatalogQueue();
 		for (const spy of [watchAccount, matches, cooldown, submit])

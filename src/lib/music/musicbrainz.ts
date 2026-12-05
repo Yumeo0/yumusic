@@ -14,6 +14,12 @@ export type MusicBrainzUrlLookup = {
 	}[];
 };
 
+export type MusicBrainzGet = <T>(
+	path: string,
+	params: Record<string, string>,
+	allowMissing?: boolean,
+) => Promise<T | undefined>;
+
 export function youtubeRecordingLookupParams(videoId: string, music = false) {
 	return {
 		resource: `https://${music ? "music" : "www"}.youtube.com/watch?v=${videoId}`,

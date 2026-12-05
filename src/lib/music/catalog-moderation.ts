@@ -5,6 +5,10 @@ import {
 	matchesYouTubeAccount,
 	syncSessionToken,
 } from "../sync/youtube-account";
+import {
+	getCatalogYouTubeChannel,
+	getCatalogYouTubeVideo,
+} from "../youtube/catalog-source";
 import type { CatalogCredit } from "./catalog";
 import { mbid } from "./musicbrainz";
 import type { SongArtistRole } from "./song-artist-role";
@@ -193,14 +197,22 @@ export function useCatalogAdmin(enabled: boolean) {
 	return enabled ? owner : null;
 }
 
-export function submitSongCorrection(
+export async function submitSongCorrection(
 	videoId: string,
 	editedAt: string | null,
 	proposed: SongCorrection,
 	signal?: AbortSignal,
 ) {
+	const sourceTitle = (await getCatalogYouTubeVideo(videoId))?.snippet?.title;
+	if (!sourceTitle) throw new Error(errors.not_public);
 	return catalogRequest<{ status: "pending" | "published" | "unchanged" }>(
-		{ operation: "submit", videoId, editedAt, proposed },
+		{
+			operation: "submit",
+			videoId,
+			editedAt,
+			proposed,
+			sourceTitle: sourceTitle.slice(0, 512),
+		},
 		signal,
 	);
 }
@@ -224,11 +236,23 @@ export function listCatalogAdmin<S extends CatalogSection>(
 	);
 }
 
-export function updateCatalogAdmin(
+export async function updateCatalogAdmin(
 	owner: string,
 	action: CatalogAction,
 	data: object,
 ) {
+	if (action === "save-artist") {
+		const channelId = "channelId" in data ? data.channelId : undefined;
+		if (typeof channelId !== "string") throw new Error(errors.invalid_id);
+		if (!(await getCatalogYouTubeChannel(channelId)))
+			throw new Error(errors.not_public);
+	}
+	if (action === "approve" || action === "approve-timing") {
+		const videoId = "videoId" in data ? data.videoId : undefined;
+		if (typeof videoId !== "string") throw new Error(errors.invalid_id);
+		if (!(await getCatalogYouTubeVideo(videoId)))
+			throw new Error(errors.not_public);
+	}
 	return catalogRequest<{ status: string }>(
 		{ operation: "update", action, data },
 		undefined,

@@ -5,23 +5,21 @@ import {
 	MAX_CATALOG_ALIASES,
 } from "../../../src/lib/music/catalog-aliases.ts";
 import { CATALOG_METADATA_VERSION } from "../../../src/lib/music/catalog-policy.ts";
+import {
+	channelIdPattern,
+	videoIdPattern,
+} from "../../../src/lib/music/catalog-submission.ts";
 import { mbid } from "../../../src/lib/music/musicbrainz.ts";
 import { readSongArtistRole } from "../../../src/lib/music/song-artist-role.ts";
 import { readSongClassification } from "../../../src/lib/music/song-title-metadata.ts";
 import type { Database, Json } from "../../../src/lib/sync/database.types.ts";
 import { isCatalogAdmin } from "../_shared/catalog-admin.ts";
-import {
-	channelIdPattern,
-	fetchPublicSource,
-	videoIdPattern,
-} from "../music-catalog/providers.ts";
 
 // biome-ignore lint/correctness/noUndeclaredVariables: Supabase Edge runtime global.
 const env = Deno.env;
 const url = env.get("SUPABASE_URL");
 const key = env.get("SUPABASE_SERVICE_ROLE_KEY");
 if (!url || !key) throw new Error("Missing Supabase runtime configuration");
-const youtubeKey = env.get("YOUTUBE_DATA_API_KEY");
 const admin = createClient<Database>(url, key, {
 	auth: { persistSession: false, autoRefreshToken: false },
 });
@@ -65,7 +63,6 @@ const actions = new Set([
 	"reject-timing",
 	"clear-timing",
 ]);
-const recent = 24 * 60 * 60_000;
 
 function record(value: unknown): Record<string, unknown> {
 	if (!value || typeof value !== "object" || Array.isArray(value))
@@ -187,30 +184,16 @@ function proposedCorrection(raw: unknown) {
 	};
 }
 
-async function checkVisibility(
-	kind: "videos" | "channels",
-	id: string,
-	userId: string,
-) {
-	const table =
-		kind === "videos" ? "music_catalog_songs" : "music_catalog_artist_channels";
+async function correctionSourceTitle(videoId: string, value: unknown) {
+	if (value !== undefined) return requiredText(value, 512);
 	const { data, error } = await admin
-		.from(table)
+		.from("music_catalog_songs")
 		.select("verified_at")
-		.eq("youtube_id", id)
+		.eq("youtube_id", videoId)
 		.maybeSingle();
 	if (error) throw error;
-	if (data?.verified_at && Date.now() - Date.parse(data.verified_at) < recent)
-		return null;
-	if (!youtubeKey) throw new RequestError(503, "visibility_unavailable");
-	const budget = await admin.rpc("allow_music_catalog_submission", {
-		p_user_id: userId,
-	});
-	if (budget.error) throw budget.error;
-	if (!budget.data) throw new RequestError(429, "rate_limited");
-	const source = await fetchPublicSource(kind, id, youtubeKey);
-	if (!source) throw new RequestError(422, "not_public");
-	return source.snippet?.title?.slice(0, 512) ?? null;
+	if (!data?.verified_at) throw new RequestError(422, "visibility_unavailable");
+	return null;
 }
 
 async function list(section: string, query: string, offset: number) {
@@ -232,19 +215,7 @@ async function update(action: string, input: unknown, actor: string) {
 	switch (action) {
 		case "approve":
 		case "reject": {
-			const id = requiredUuid(body.id);
-			if (action === "approve") {
-				const [correction] = await list("corrections", id, 0);
-				const match = correction && record(correction);
-				if (!match || match.id !== id) throw new RequestError(404, "missing");
-				if (match.state === "pending")
-					await checkVisibility(
-						"videos",
-						identifier(match.videoId, videoIdPattern),
-						actor,
-					);
-			}
-			data = { id };
+			data = { id: requiredUuid(body.id) };
 			break;
 		}
 		case "trust":
@@ -277,7 +248,6 @@ async function update(action: string, input: unknown, actor: string) {
 					alternativeNames: requiredAliases(body.alternativeNames, name),
 				}),
 			};
-			await checkVisibility("channels", channelId, actor);
 			break;
 		}
 		case "clear-song":
@@ -299,8 +269,6 @@ async function update(action: string, input: unknown, actor: string) {
 				!["chorus", "verse", "bridge", "solo", "inst", "start"].includes(label)
 			)
 				throw new RequestError(400, "invalid_timing");
-			if (action === "approve-timing")
-				await checkVisibility("videos", videoId, actor);
 			data = { videoId, analyzer, startMs, endMs, durationMs, label };
 		}
 	}
@@ -359,7 +327,7 @@ Deno.serve(async (request: Request) => {
 					!Number.isFinite(Date.parse(base)))
 			)
 				throw new RequestError(400, "invalid_request");
-			const title = await checkVisibility("videos", video, user.id);
+			const title = await correctionSourceTitle(video, input.sourceTitle);
 			const result = await admin.rpc("catalog_submit_correction", {
 				p_actor: user.id,
 				p_video: video,

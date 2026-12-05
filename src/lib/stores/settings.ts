@@ -62,7 +62,7 @@ export interface Settings {
 	downloadQuality: DownloadQuality;
 	/** Report played songs (with progress) to the YouTube watch history. */
 	watchHistory: boolean;
-	/** Show extra debug/copy actions in song context menus. */
+	/** Show catalog activity and extra debugging controls. */
 	developerMode: boolean;
 }
 

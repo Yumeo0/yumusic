@@ -338,6 +338,26 @@ export type Database = {
 					| { p_user_id: string; p_followup: boolean };
 				Returns: boolean;
 			};
+			publish_client_catalog_artist: {
+				Args: {
+					p_youtube_id: string;
+					p_name: string;
+					p_musicbrainz_id: string | null;
+					p_alternative_names: string[];
+				};
+				Returns: undefined;
+			};
+			publish_client_catalog_video: {
+				Args: {
+					p_youtube_id: string;
+					p_base_verified_at: string | null;
+					p_metadata: Json;
+					p_artists: Json;
+					p_channel_checks: Json;
+					p_channel_check_version: number;
+				};
+				Returns: string;
+			};
 			claim_music_catalog_job: {
 				Args: { p_key: string; p_kind: string };
 				Returns: string | null;

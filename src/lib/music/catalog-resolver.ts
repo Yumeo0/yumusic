@@ -1,21 +1,34 @@
+import { applySongDescription } from "../utils/description.ts";
+import {
+	artistNameVariants,
+	creditedVideoArtist,
+	formatArtistName,
+	formatTitleParts,
+} from "../utils/title.ts";
+import { findYouTubeLink } from "../youtube/entity-links.ts";
+import {
+	expandReleaseArtistCredit,
+	readYouTubeReleaseCredit,
+} from "../youtube/release-credits.ts";
 import {
 	catalogAliases,
 	withoutYouTubeTopicAliases,
 	youtubeArtistName,
-} from "../../../src/lib/music/catalog-aliases.ts";
+} from "./catalog-aliases.ts";
 import {
 	affiliatedArtistCredit,
 	CATALOG_METADATA_VERSION,
-	WRAPPED_ANALYZER,
-} from "../../../src/lib/music/catalog-policy.ts";
+} from "./catalog-policy.ts";
+import { channelIdPattern } from "./catalog-submission.ts";
 import {
+	type MusicBrainzGet,
 	type MusicBrainzUrlLookup,
 	mbid,
 	musicBrainzSearchValue,
 	recordingSearchQuery,
 	urlRelationshipIds,
 	youtubeRecordingLookupParams,
-} from "../../../src/lib/music/musicbrainz.ts";
+} from "./musicbrainz.ts";
 import {
 	catalogIdentityKey,
 	type MusicBrainzRecording,
@@ -23,37 +36,13 @@ import {
 	matchRecordingArtists,
 	recordingMatchesMetadata,
 	recordingVersion,
-} from "../../../src/lib/music/recording-match.ts";
-import type { Song } from "../../../src/lib/music/song.ts";
-import type { SongArtistRole } from "../../../src/lib/music/song-artist-role.ts";
+} from "./recording-match.ts";
+import type { Song } from "./song.ts";
+import type { SongArtistRole } from "./song-artist-role.ts";
 import {
 	deriveSongTitleMetadata,
 	type SongTitleMetadata,
-} from "../../../src/lib/music/song-title-metadata.ts";
-import { applySongDescription } from "../../../src/lib/utils/description.ts";
-import {
-	artistNameVariants,
-	creditedVideoArtist,
-	formatArtistName,
-	formatTitleParts,
-} from "../../../src/lib/utils/title.ts";
-import { findYouTubeLink } from "../../../src/lib/youtube/entity-links.ts";
-import {
-	expandReleaseArtistCredit,
-	readYouTubeReleaseCredit,
-} from "../../../src/lib/youtube/release-credits.ts";
-
-export const channelIdPattern = /^UC[A-Za-z0-9_-]{22}$/;
-export const videoIdPattern = /^[A-Za-z0-9_-]{11}$/;
-const timingLabels = ["chorus", "verse", "bridge", "solo", "inst", "start"];
-
-export type Timing = {
-	analyzer: string;
-	startMs: number;
-	endMs: number;
-	durationMs: number;
-	label: string;
-};
+} from "./song-title-metadata.ts";
 
 export type SourceDetails = {
 	id: string;
@@ -68,7 +57,7 @@ export type SourceDetails = {
 	contentDetails?: { duration?: string };
 	localizations?: Record<string, { title?: string }>;
 };
-type YouTubeSourceFilter = "id" | "forHandle" | "forUsername";
+export type YouTubeSourceFilter = "id" | "forHandle" | "forUsername";
 
 export type Credit = {
 	name: string;
@@ -109,92 +98,6 @@ function readContributorRoles(description: string) {
 		if (name && roles.size) credits.set(name, roles);
 	}
 	return credits;
-}
-
-export function readTiming(value: unknown): Timing | undefined {
-	if (!value || typeof value !== "object") return;
-	const { analyzer, durationMs, startMs, endMs, label } = value as Timing;
-	if (
-		analyzer !== WRAPPED_ANALYZER ||
-		!timingLabels.includes(label) ||
-		!Number.isInteger(durationMs) ||
-		!Number.isInteger(startMs) ||
-		!Number.isInteger(endMs) ||
-		durationMs < 1_000 ||
-		durationMs > 480_000 ||
-		startMs < 0 ||
-		endMs > durationMs ||
-		(label === "start"
-			? startMs !== 0 || endMs !== durationMs
-			: endMs - startMs < 8_000)
-	)
-		return;
-	return { analyzer, durationMs, startMs, endMs, label };
-}
-
-async function fetchSourceItems(
-	kind: "videos" | "channels",
-	id: string,
-	apiKey: string,
-	filter: YouTubeSourceFilter = "id",
-): Promise<SourceDetails[]> {
-	const params = new URLSearchParams({
-		[filter]: id,
-		part:
-			kind === "videos"
-				? "snippet,status,contentDetails,localizations"
-				: "snippet,status,localizations",
-		key: apiKey,
-	});
-	const response = await fetch(
-		`https://www.googleapis.com/youtube/v3/${kind}?${params}`,
-		{
-			signal: AbortSignal.timeout(4_000),
-		},
-	);
-	if (!response.ok)
-		throw new Error(`YouTube responded with ${response.status}`);
-	const data = (await response.json()) as { items?: SourceDetails[] };
-	if (!Array.isArray(data.items))
-		throw new Error("YouTube returned an invalid source response");
-	return data.items;
-}
-
-export async function fetchPublicSource(
-	kind: "videos" | "channels",
-	id: string,
-	apiKey: string,
-	filter: YouTubeSourceFilter = "id",
-): Promise<SourceDetails | undefined> {
-	const items = await fetchSourceItems(kind, id, apiKey, filter);
-	if (filter !== "id" && items.length > 1)
-		throw new Error(
-			"YouTube returned more than one channel for the identifier",
-		);
-	const source =
-		filter === "id" ? items.find((item) => item.id === id) : items[0];
-	if (
-		!source ||
-		["private", "unlisted"].includes(source.status?.privacyStatus ?? "")
-	)
-		return;
-	if (source.status?.privacyStatus !== "public")
-		throw new Error("YouTube returned no visibility status");
-	return source;
-}
-
-export async function fetchPublicVideos(ids: string[], apiKey: string) {
-	const sources = await fetchSourceItems("videos", ids.join(","), apiKey);
-	const requested = new Set(ids);
-	return new Map(
-		sources.flatMap((source) => {
-			if (!requested.has(source.id)) return [];
-			const visibility = source.status?.privacyStatus;
-			if (visibility === "public") return [[source.id, source] as const];
-			if (visibility === "private" || visibility === "unlisted") return [];
-			throw new Error("YouTube returned no visibility status");
-		}),
-	);
 }
 
 function videoDurationMs(duration?: string): number {
@@ -378,12 +281,6 @@ type RecordingResolution =
 			source: RecordingSource;
 			recording: MusicBrainzRecording;
 	  };
-type MusicBrainzGet = <T>(
-	path: string,
-	params: Record<string, string>,
-	allowMissing?: boolean,
-) => Promise<T | undefined>;
-
 type MusicBrainzArtist = {
 	id?: string;
 	name?: string;
@@ -418,46 +315,6 @@ function isBandMember(artist: MusicBrainzArtist, band: string) {
 				(name) => !!name && catalogIdentityKey(name) === key,
 			),
 	);
-}
-
-export function musicBrainzProvider(
-	reserve: () => Promise<boolean>,
-	userAgent: string,
-): MusicBrainzGet {
-	return async (path, params, allowMissing) => {
-		const query = new URLSearchParams({ ...params, fmt: "json" });
-		if (params.inc) query.set("inc", params.inc.replaceAll("+", " "));
-		for (let attempt = 0; ; attempt++) {
-			let reserved = false;
-			for (let check = 0; check < 8 && !reserved; check++) {
-				if (check) await new Promise((resolve) => setTimeout(resolve, 200));
-				reserved = await reserve();
-			}
-			if (!reserved) throw new Error("MusicBrainz request budget is busy");
-			const response = await fetch(
-				`https://musicbrainz.org/ws/2/${path}?${query}`,
-				{
-					headers: { Accept: "application/json", "User-Agent": userAgent },
-					signal: AbortSignal.timeout(3_500),
-				},
-			);
-			if (allowMissing && response.status === 404) return;
-			if (response.ok) return await response.json();
-			const retry = response.headers.get("Retry-After");
-			const delay = retry === null ? 1_500 : Number(retry) * 1_000;
-			if (
-				response.status !== 503 ||
-				attempt ||
-				!Number.isFinite(delay) ||
-				delay > 2_500
-			)
-				throw new Error(`MusicBrainz responded with ${response.status}`);
-			await response.body?.cancel();
-			await new Promise((resolve) =>
-				setTimeout(resolve, Math.max(delay, 1_100)),
-			);
-		}
-	};
 }
 
 async function withAffiliatedRecordingCredits(
@@ -593,11 +450,16 @@ export async function findPublicRecording(
 	videoId: string,
 	song: SourceSong,
 	recordingHint?: string,
+	linkedIds?: readonly string[],
 ): Promise<RecordingResolution> {
 	let linkError: unknown;
 	const names = song.credits.map(({ name }) => name);
-	let ids: string[] = [];
-	for (const music of song.upload === false ? [true, false] : [false, true]) {
+	let ids = linkedIds ?? [];
+	for (const music of linkedIds
+		? []
+		: song.upload === false
+			? [true, false]
+			: [false, true]) {
 		const linked = await get<MusicBrainzUrlLookup>(
 			"url",
 			youtubeRecordingLookupParams(videoId, music),

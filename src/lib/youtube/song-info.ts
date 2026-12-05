@@ -2,6 +2,7 @@ import { catalogNeedsEnrichment, getCatalogTrack } from "@/lib/music/catalog";
 import { prioritizeCatalogVideo } from "@/lib/music/catalog-browse";
 import type { Song } from "@/lib/music/song";
 import { biggestThumb, formatDuration, hiResThumb } from "@/lib/utils/utils";
+import { rememberCatalogYouTubeVideo } from "./catalog-source";
 import { getYoutubeClient } from "./client-session";
 import { rememberSongDescription } from "./song-description";
 import { getTrackMeta } from "./track-meta";
@@ -44,7 +45,10 @@ export async function getSongPreview(
 		? null
 		: await client
 				.getBasicInfo(videoId)
-				.then((info) => info.basic_info)
+				.then((info) => {
+					if (info.basic_info.id === videoId) rememberCatalogYouTubeVideo(info);
+					return info.basic_info;
+				})
 				.catch(() => null);
 	if (!basic && !meta) return null;
 

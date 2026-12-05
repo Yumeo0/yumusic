@@ -117,7 +117,7 @@ export function ArtistLinks({
 	interactive?: boolean;
 }) {
 	const [{ titleMode }] = useSettings();
-	const track = useCatalogTrack(song.id);
+	const track = useCatalogTrack(song.id, song.title);
 	const published = isPublishedCatalogTrack(track);
 	const credits = (
 		published ? track.credits : provisionalArtistCredits(song)

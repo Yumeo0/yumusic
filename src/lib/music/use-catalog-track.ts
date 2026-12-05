@@ -11,6 +11,7 @@ import {
 	cachedCatalogTrack,
 	watchCatalogTrack,
 } from "./catalog";
+import { rememberCatalogActivityTitles } from "./catalog-activity";
 import {
 	loadCatalogVideoIds,
 	prefetchCatalogSongs,
@@ -81,7 +82,10 @@ function observeTrack(id: string, listener: () => void) {
 	};
 }
 
-export function useCatalogTrack(id?: string) {
+export function useCatalogTrack(id?: string, title?: string) {
+	useEffect(() => {
+		if (isVideoId(id) && title) rememberCatalogActivityTitles([{ id, title }]);
+	}, [id, title]);
 	const subscribe = useCallback(
 		(listener: () => void) =>
 			isVideoId(id) ? observeTrack(id, listener) : () => undefined,
@@ -96,7 +100,7 @@ export function useCatalogTrack(id?: string) {
 }
 
 export function useCatalogSong<S extends Song | null | undefined>(song: S): S {
-	const track = useCatalogTrack(song?.id);
+	const track = useCatalogTrack(song?.id, song?.title);
 	return useMemo(
 		() => (song ? applyCatalogSong(song, track) : song),
 		[song, track],

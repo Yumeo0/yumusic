@@ -1,8 +1,4 @@
-import {
-	FunctionsFetchError,
-	FunctionsHttpError,
-	FunctionsRelayError,
-} from "@supabase/supabase-js";
+import { FunctionsHttpError } from "@supabase/supabase-js";
 import { supabase } from "../sync/client";
 import {
 	getYouTubeSyncAccount,
@@ -11,7 +7,13 @@ import {
 import { LruCache } from "../utils/lru-cache";
 import type { WrappedHighlight } from "../wrapped/highlights";
 import { isVideoId } from "../youtube/youtube.utils";
+import { trackCatalogActivity } from "./catalog-activity";
 import { catalogAliases, withoutYouTubeTopicAliases } from "./catalog-aliases";
+import {
+	collectCatalogArtist,
+	collectCatalogSources,
+	collectCatalogVideo,
+} from "./catalog-collector";
 import {
 	CATALOG_METADATA_VERSION,
 	CATALOG_RECORDING_CREDIT_VERSION,
@@ -21,10 +23,6 @@ import {
 	uncheckedReleaseCredit,
 	unresolvedCatalogArtistChannel,
 } from "./catalog-policy";
-import {
-	type CatalogRecordingSearch,
-	recordingHintFor,
-} from "./catalog-recording-links";
 import { mbid } from "./musicbrainz";
 import { readSongArtistRole, type SongArtistRole } from "./song-artist-role";
 import {
@@ -394,6 +392,7 @@ export function catalogSongPending(track: CatalogTrack | null | undefined) {
 }
 
 export function catalogNeedsEnrichment(track: CatalogTrack | null | undefined) {
+	if (track?.editedAt) return !!track.artistChannelsPending;
 	return (
 		!track?.titleMetadata ||
 		track.aliasesPending ||
@@ -419,27 +418,6 @@ export function catalogRecordingNeedsEnrichment(
 					track.titleMetadata.recordingMatchVersion,
 				)))
 	);
-}
-
-export function catalogRecordingSearch(
-	track?: CatalogTrack,
-): CatalogRecordingSearch | undefined {
-	const title = track?.titleMetadata;
-	if (
-		track?.upload !== false ||
-		!title?.durationMs ||
-		!track.credits.length ||
-		title.titles.original.length > 200 ||
-		track.credits[0].name.length > 200
-	)
-		return;
-	return {
-		videoId: track.videoId,
-		title: title.titles.original,
-		sourceTitle: title.sourceTitle,
-		durationMs: title.durationMs,
-		artists: track.credits.map(({ name }) => name),
-	};
 }
 
 export function catalogArtistNeedsEnrichment(
@@ -510,9 +488,12 @@ async function queryTracks(
 		.select(analyzer ? `${trackColumns},${highlightColumns}` : trackColumns)
 		.in(column, ids);
 	if (analyzer) query = query.eq("music_catalog_highlights.analyzer", analyzer);
-	const { data, error } = await query
-		.abortSignal(signal)
-		.overrideTypes<TrackRow[], { merge: false }>();
+	const { data, error } = await trackCatalogActivity(
+		column === "youtube_id" ? ids : [],
+		"supabase",
+		() =>
+			query.abortSignal(signal).overrideTypes<TrackRow[], { merge: false }>(),
+	);
 	if (error) throw error;
 	const found = (data ?? [])
 		.filter(({ youtube_id }) => isVideoId(youtube_id))
@@ -705,45 +686,16 @@ export async function getCatalogArtist(
 	return request;
 }
 
-const submitted = new LruCache<string, number>(256);
 export const CATALOG_PLAYBACK_RETRY_MS = 4_000;
-let contributionsPausedUntil = 0;
-let discoveriesPausedUntil = 0;
+let publicationPausedUntil = 0;
 
-export function catalogContributionResumeAt(followup = false) {
-	return followup
-		? contributionsPausedUntil
-		: Math.max(contributionsPausedUntil, discoveriesPausedUntil);
+export function catalogContributionResumeAt() {
+	return publicationPausedUntil;
 }
 
-export function isCatalogFollowup(target: CatalogBrowseTarget) {
-	return (
-		"videoId" in target &&
-		(!!target.playback ||
-			!!target.recordingHint ||
-			!!cachedCatalogTrack(target.videoId))
-	);
-}
-
-type ContributionStatus =
-	| "accepted"
-	| "cached"
-	| "unavailable"
-	| "pending"
-	| "recording_pending"
-	| "artist_pending";
+type ContributionStatus = "accepted" | "cached" | "unavailable" | "pending";
 export type CatalogBrowseTarget =
-	| { videoId: string; recordingHint?: string; playback?: true }
-	| { channelId: string };
-type Contribution =
-	| {
-			videoId: string;
-			highlight?: WrappedHighlight & { analyzer: string };
-			recordingHint?: string;
-			recordingHintSource?: "youtube_url" | "metadata";
-			playback?: true;
-			sourceFirst?: true;
-	  }
+	| { videoId: string; playback?: true }
 	| { channelId: string };
 
 async function catalogContributionToken(owner?: string, signal?: AbortSignal) {
@@ -753,138 +705,83 @@ async function catalogContributionToken(owner?: string, signal?: AbortSignal) {
 		error,
 	} = await supabase.auth.getSession();
 	if (error || !session) return;
-	return {
-		token: syncSessionToken(owner ?? session.user.id, session),
-		userId: session.user.id,
-	};
+	return syncSessionToken(owner ?? session.user.id, session);
 }
 
-async function catalogContributionPause(response: Response) {
-	const details = (await response.json().catch(() => undefined)) as
-		| { status?: string; followup?: boolean }
-		| undefined;
-	if (response.status === 429) {
-		const retryAfter = Number(response.headers.get("Retry-After"));
-		const resumeAt =
+async function publishCatalog<T>(
+	body: object,
+	videoIds: string[],
+	owner?: string,
+	signal?: AbortSignal,
+): Promise<T | "paused" | undefined> {
+	if (Date.now() < catalogContributionResumeAt()) return "paused";
+	const token = await catalogContributionToken(owner, signal);
+	if (!token || signal?.aborted) return;
+	const { data, error } = await trackCatalogActivity(videoIds, "catalog", () =>
+		supabase.functions.invoke<T>("music-catalog", {
+			body,
+			headers: { Authorization: `Bearer ${token}` },
+			timeout: 18_000,
+			signal,
+		}),
+	);
+	if (error instanceof FunctionsHttpError && error.context.status === 429) {
+		const retryAfter = Number(error.context.headers.get("Retry-After"));
+		publicationPausedUntil =
 			Date.now() +
 			(Number.isFinite(retryAfter) && retryAfter > 0
-				? Math.min(retryAfter, 3600) * 1_000
+				? Math.min(retryAfter, 86_400) * 1_000
 				: 60_000);
-		if (details?.followup) contributionsPausedUntil = resumeAt;
-		else discoveriesPausedUntil = resumeAt;
-		return true;
+		return "paused";
 	}
-	if (details?.status === "youtube_key_unconfigured") {
-		console.warn(
-			"[music-catalog] Set YOUTUBE_DATA_API_KEY in Supabase to enable catalog contributions.",
-		);
-		contributionsPausedUntil = Date.now() + 60_000;
-		return true;
-	}
-	return false;
+	return error ? undefined : (data ?? undefined);
 }
 
 export async function contributeCatalogVideoSources(
 	videoIds: string[],
-	owner: string,
-	signal: AbortSignal,
+	owner?: string,
+	signal?: AbortSignal,
 ) {
 	if (Date.now() < catalogContributionResumeAt()) return "paused" as const;
-	const auth = await catalogContributionToken(owner, signal);
-	if (!auth || signal.aborted) return;
-	const { data, error } = await supabase.functions.invoke<{
-		items: { videoId: string; status: ContributionStatus }[];
-	}>("music-catalog", {
-		body: { sourceVideos: videoIds },
-		headers: { Authorization: `Bearer ${auth.token}` },
-		timeout: 18_000,
-		signal,
-	});
-	if (
-		error instanceof FunctionsHttpError &&
-		(await catalogContributionPause(error.context))
-	)
-		return "paused" as const;
-	if (!error && Array.isArray(data?.items))
-		return new Map(data.items.map(({ videoId, status }) => [videoId, status]));
-	if (
-		error instanceof FunctionsFetchError ||
-		error instanceof FunctionsRelayError ||
-		(error instanceof FunctionsHttpError && error.context.status >= 500)
-	)
-		return "pending" as const;
-}
-
-async function contribute(
-	body: Contribution,
-	signal?: AbortSignal,
-	owner?: string,
-): Promise<ContributionStatus | "paused" | undefined> {
-	if (getYouTubeSyncAccount().status !== "ready" || signal?.aborted) return;
-	const playback =
-		"videoId" in body &&
-		(body.playback || (!!body.recordingHint && !body.recordingHintSource));
-	if (
-		Date.now() <
-			catalogContributionResumeAt(playback || isCatalogFollowup(body)) &&
-		!("highlight" in body && body.highlight)
-	)
-		return "paused";
-	const auth = await catalogContributionToken(owner, signal);
-	if (!auth) return;
-	const { token, userId } = auth;
-	const key =
-		"videoId" in body
-			? `${userId}:video:${body.videoId}:${body.recordingHint && !body.recordingHintSource ? "recording" : (body.highlight?.analyzer ?? (playback ? "playback" : "metadata"))}`
-			: `${userId}:artist:${body.channelId}`;
-	if ((submitted.get(key) ?? 0) > Date.now()) return "pending";
-	submitted.set(key, Date.now() + missMs);
-	const { data, error: contributionError } = await supabase.functions.invoke<{
-		status: ContributionStatus;
-	}>("music-catalog", {
-		body,
-		headers: { Authorization: `Bearer ${token}` },
-		timeout: 18_000,
-		signal,
-	});
-	if (signal?.aborted) {
-		submitted.delete(key);
-		return;
-	}
-	if (contributionError instanceof FunctionsHttpError) {
-		const response = contributionError.context;
-		if (response.status === 429 || response.status >= 500) {
-			if (await catalogContributionPause(response)) return "paused";
-			if (playback) submitted.set(key, Date.now() + CATALOG_PLAYBACK_RETRY_MS);
-			return "pending";
+	if (!(await catalogContributionToken(owner, signal)))
+		return new Map<string, ContributionStatus>();
+	const prior = new Map(videoIds.map((id) => [id, cachedCatalogTrack(id)]));
+	const sources = await collectCatalogSources(videoIds);
+	const statuses = new Map<string, ContributionStatus>();
+	for (const [index, result] of sources.entries()) {
+		if (signal?.aborted) break;
+		const videoId = videoIds[index];
+		if (result.status === "rejected") {
+			statuses.set(videoId, "pending");
+			continue;
+		}
+		if (!result.value) {
+			statuses.set(videoId, "unavailable");
+			continue;
+		}
+		try {
+			const snapshot = await collectCatalogVideo(
+				result.value,
+				prior.get(videoId),
+			);
+			const published = await publishCatalog<{
+				items: { videoId: string; status: ContributionStatus }[];
+			}>({ videos: [snapshot] }, [videoId], owner, signal);
+			if (published === "paused") return published;
+			let status =
+				published?.items.find((item) => item.videoId === videoId)?.status ??
+				"pending";
+			if (status === "accepted" || status === "cached") {
+				const refreshed = await refreshCatalogTrack(videoId);
+				if (status === "cached" && catalogNeedsEnrichment(refreshed))
+					status = "pending";
+			}
+			statuses.set(videoId, status);
+		} catch {
+			statuses.set(videoId, "pending");
 		}
 	}
-	if (
-		contributionError instanceof FunctionsFetchError ||
-		contributionError instanceof FunctionsRelayError
-	)
-		return "pending";
-	if (!contributionError && data) {
-		if ("videoId" in body) {
-			const cached = tracks.get(body.videoId);
-			if (cached) cached.expires = 0;
-			if (
-				data.status === "pending" ||
-				data.status === "recording_pending" ||
-				data.status === "artist_pending"
-			)
-				submitted.set(key, Date.now() + CATALOG_PLAYBACK_RETRY_MS);
-		} else {
-			const cached = artists.get(body.channelId);
-			if (cached) cached.expires = 0;
-			if (data.status === "accepted" || data.status === "unavailable") {
-				void refreshCatalogArtist({ channelId: body.channelId });
-			} else if (artistListeners.has(body.channelId))
-				void getCatalogArtist(body.channelId);
-		}
-		if (data.status === "unavailable") submitted.set(key, Date.now() + hitMs);
-		return data.status;
-	}
+	return statuses;
 }
 
 export async function contributeCatalogBrowseTarget(
@@ -892,25 +789,17 @@ export async function contributeCatalogBrowseTarget(
 	owner: string,
 	signal: AbortSignal,
 ) {
-	if (!("videoId" in target)) return contribute(target, signal, owner);
-	const track = cachedCatalogTrack(target.videoId);
-	const hint =
-		isPublishedCatalogTrack(track) && catalogRecordingNeedsEnrichment(track)
-			? await recordingHintFor(target.videoId)
-			: undefined;
-	return contribute(
-		{
-			...target,
-			sourceFirst: true,
-			...(hint &&
-				!target.recordingHint && {
-					recordingHint: hint.id,
-					recordingHintSource: hint.source,
-				}),
-		},
-		signal,
-		owner,
-	);
+	if ("videoId" in target) {
+		const result = await contributeCatalogVideoSources(
+			[target.videoId],
+			owner,
+			signal,
+		);
+		return result === "paused"
+			? result
+			: (result.get(target.videoId) ?? "pending");
+	}
+	return publishCatalogArtist(target.channelId, owner, signal);
 }
 
 export async function contributeCatalogVideo(
@@ -919,15 +808,40 @@ export async function contributeCatalogVideo(
 	signal?: AbortSignal,
 	owner?: string,
 ): Promise<void> {
-	if (isVideoId(videoId))
-		await contribute({ videoId, highlight }, signal, owner).catch(
-			() => undefined,
-		);
+	if (!isVideoId(videoId)) return;
+	if (!highlight || !isPublishedCatalogTrack(await getCatalogTrack(videoId)))
+		await contributeCatalogVideoSources([videoId], owner, signal);
+	if (highlight && !signal?.aborted)
+		await publishCatalog({ videoId, highlight }, [], owner, signal);
+}
+
+async function publishCatalogArtist(
+	channelId: string,
+	owner?: string,
+	signal?: AbortSignal,
+) {
+	if (Date.now() < catalogContributionResumeAt()) return "paused" as const;
+	if (!(await catalogContributionToken(owner, signal)))
+		return "pending" as const;
+	const profile = await collectCatalogArtist(
+		channelId,
+		cachedCatalogArtist(channelId)?.musicbrainzId,
+	);
+	if (!profile) return "unavailable" as const;
+	const result = await publishCatalog<{ status: ContributionStatus }>(
+		{ artist: profile },
+		[],
+		owner,
+		signal,
+	);
+	if (result === "paused") return result;
+	if (result?.status === "accepted") await refreshCatalogArtist({ channelId });
+	return result?.status ?? "pending";
 }
 
 export async function contributeCatalogArtist(
 	channelId: string,
 ): Promise<void> {
 	if (isCatalogChannelId(channelId))
-		await contribute({ channelId }).catch(() => undefined);
+		await publishCatalogArtist(channelId).catch(() => undefined);
 }

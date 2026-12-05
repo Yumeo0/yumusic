@@ -33,7 +33,7 @@ export function SongTitle({
 	showWarning?: boolean;
 }) {
 	const [{ titleMode, cleanTitles }] = useSettings();
-	const track = useCatalogTrack(song.id);
+	const track = useCatalogTrack(song.id, song.title);
 	const {
 		title,
 		artist,

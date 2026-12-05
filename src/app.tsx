@@ -20,6 +20,7 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { installMobileHaptics } from "@/lib/utils/haptics";
 import { AmbientSync } from "./components/app/ambient-sync";
+import { CatalogActivityPanel } from "./components/app/catalog-activity-panel";
 import { CloudSync } from "./components/app/cloud-sync";
 import { NativeBackNavigation } from "./components/app/native-back-navigation";
 import { Titlebar } from "./components/app/titlebar";
@@ -226,6 +227,7 @@ function AppShell({
 
 						<div className="mt-auto pt-3 pb-4">
 							<div className="border-t border-foreground/6 pt-3">
+								<CatalogActivityPanel className="mb-2" />
 								<DownloadQueueButton />
 							</div>
 						</div>
@@ -290,12 +292,15 @@ function AppShell({
 			</div>
 			<MobileNav />
 			{/* Mobile has no sidebar: the active download queue floats top-right */}
-			<DownloadQueueButton
-				align="end"
-				className="fixed top-[calc(var(--safe-area-top)+0.5rem)] right-3 z-40 md:hidden"
-				compact
-				side="bottom"
-			/>
+			<div className="pointer-events-none fixed top-[calc(var(--safe-area-top)+0.5rem)] right-3 z-40 flex flex-col items-end gap-1.5 md:hidden">
+				<CatalogActivityPanel className="pointer-events-auto w-56 max-w-[calc(100vw-1.5rem)] shadow-lg" />
+				<DownloadQueueButton
+					align="end"
+					className="pointer-events-auto"
+					compact
+					side="bottom"
+				/>
+			</div>
 		</>
 	);
 }
