@@ -81,7 +81,7 @@ export function matchRecordingArtists(
 			credit.name,
 			credit.artist?.name,
 			...(credit.artist?.aliases ?? [])
-				.filter(({ type }) => type === "Artist name")
+				.filter(({ type }) => type === "Artist name" || type === null)
 				.map(({ name }) => name),
 		]) {
 			const nameKey = name && catalogIdentityKey(name);

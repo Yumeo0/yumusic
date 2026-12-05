@@ -9,6 +9,7 @@ import {
 	type MusicBrainzRecording,
 	matchingRecordings,
 	matchRecordingArtists,
+	recordingVersion,
 } from "../../../src/lib/music/recording-match.ts";
 import type { Song } from "../../../src/lib/music/song.ts";
 import type { SongArtistRole } from "../../../src/lib/music/song-artist-role.ts";
@@ -24,6 +25,7 @@ import {
 	formatTitleParts,
 	splitFeaturedTitle,
 } from "../../../src/lib/utils/title.ts";
+import { findYouTubeLink } from "../../../src/lib/youtube/entity-links.ts";
 
 export const channelIdPattern = /^UC[A-Za-z0-9_-]{22}$/;
 export const videoIdPattern = /^[A-Za-z0-9_-]{11}$/;
@@ -484,6 +486,32 @@ export async function readPublicRecording(
 	return withAffiliatedRecordingCredits(get, recording, names);
 }
 
+async function recordingsWithVideoLink(
+	get: MusicBrainzGet,
+	candidates: MusicBrainzRecording[],
+	videoId: string,
+	durationMs: number,
+) {
+	const nearby = candidates
+		.filter(({ length }) => length && Math.abs(length - durationMs) <= 7_000)
+		.map(({ id }) => id);
+	const matches: MusicBrainzRecording[] = [];
+	for (const id of [...new Set(nearby)].slice(0, 3)) {
+		const recording = await get<
+			MusicBrainzRecording & {
+				relations?: { ended?: boolean; url?: { resource?: string } }[];
+			}
+		>(`recording/${id}`, { inc: "artist-credits+aliases+url-rels" }, true);
+		if (!recording || mbid(recording.id) !== id) continue;
+		const linked = recording.relations?.some(({ ended, url }) => {
+			const link = !ended && url?.resource && findYouTubeLink(url.resource);
+			return link && link.kind === "video" && link.id === videoId;
+		});
+		if (linked) matches.push(recording);
+	}
+	return matches;
+}
+
 export async function findPublicRecording(
 	get: MusicBrainzGet,
 	videoId: string,
@@ -572,14 +600,31 @@ export async function findPublicRecording(
 		}
 		matches = findMatches(verified);
 	}
+	let source: RecordingSource = "metadata";
+	// Covers and remixes can carry version or work credits outside the title.
+	// Confirm the exact upload from the recording when metadata alone is insufficient.
+	if (
+		!matches.length &&
+		recordingVersion(song.sourceTitle)
+			.split(",")
+			.some((version) => version === "cover" || version === "remix")
+	) {
+		matches = await recordingsWithVideoLink(
+			get,
+			candidates,
+			videoId,
+			song.durationMs,
+		);
+		source = "youtube_url";
+	}
 	if (matches.length > 1)
 		return {
 			status: "ambiguous",
-			source: "metadata",
+			source,
 			candidates: matches.map(({ id }) => id),
 		};
 	if (matches.length)
-		return { status: "matched", source: "metadata", recording: matches[0] };
+		return { status: "matched", source, recording: matches[0] };
 	if (linkError) throw linkError;
 	return { status: "no_match" };
 }

@@ -491,6 +491,65 @@ test("a public recording relationship beats matching by display text", async () 
 	});
 });
 
+test("Muto's remix cover can be verified by the recording's exact video link", async () => {
+	const id = "K0WRNxEgnoE";
+	const muto = "6ac7acd1-2720-4733-9f98-cc5163bdce21";
+	const source = readSourceSong({
+		id,
+		snippet: {
+			title: "flos (Remix ver.) / R Sound Design - むﾄ (cover)",
+			channelTitle: "むﾄ / Muto",
+			channelId: "UCD1AGlNVnwOZP6Aqt4gfJkg",
+		},
+		contentDetails: { duration: "PT4M17S" },
+	});
+	if (!source) throw new Error("Missing source song");
+	const candidate = {
+		id: "732b9b10-33d1-4aaf-a753-f8190f4aac1c",
+		title: "flos (Remix ver.)",
+		disambiguation: "music video",
+		length: 257_000,
+		"artist-credit": [
+			{
+				name: "むﾄ",
+				artist: {
+					id: muto,
+					name: "むﾄ",
+					aliases: [{ name: "Muto", type: null }],
+				},
+			},
+		],
+	};
+	const resolve = (resource: string) => {
+		const lookedUp = { ...candidate, relations: [{ url: { resource } }] };
+		return findPublicRecording(
+			provider((path, params) => {
+				if (path === "url") throw new Error("MusicBrainz is busy");
+				if (path === "recording") return { recordings: [candidate] };
+				expect(path).toBe(`recording/${candidate.id}`);
+				expect(params.inc).toContain("url-rels");
+				return lookedUp;
+			}),
+			id,
+			source,
+		);
+	};
+	const result = await resolve(`https://www.youtube.com/watch?v=${id}`);
+	expect(result).toMatchObject({
+		status: "matched",
+		source: "youtube_url",
+		recording: { id: candidate.id },
+	});
+	if (result.status !== "matched") throw new Error("Missing matched recording");
+	const withAlias = { ...source, credits: [{ name: "Muto" }] };
+	expect(
+		reconcileRecordingCredits(withAlias, result.recording).credits,
+	).toEqual([{ name: "Muto", channelId: undefined, artistMbid: muto }]);
+	await expect(
+		resolve("https://www.youtube.com/watch?v=bUbOc97FpUA"),
+	).rejects.toThrow("MusicBrainz is busy");
+});
+
 test("metadata matching rejects different versions and records ambiguity for review", async () => {
 	const excluded = [
 		{ ...recording, id: anotherId, disambiguation: "live" },
