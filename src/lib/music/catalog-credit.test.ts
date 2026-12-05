@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 import { catalogCreditAliases, catalogCreditChannel } from "./catalog";
-import { unresolvedCatalogArtistChannel } from "./catalog-policy";
+import {
+	releaseCreditCheckKey,
+	uncheckedReleaseCredit,
+	unresolvedCatalogArtistChannel,
+} from "./catalog-policy";
 
 const directId = "UC0123456789012345678901";
 const official = {
@@ -104,4 +108,17 @@ test("a missing channel can be discovered once per artist check window", () => {
 			music_catalog_artist_channels: [{ verified_at: checked }],
 		}),
 	).toBeUndefined();
+});
+
+test("old misses for qualified credits are retried without reopening ordinary misses", () => {
+	const oldChecks = ["kahocafromemptyoldcity", "crywolf"];
+	const qualified = "kahoca from Empty old City";
+	expect(uncheckedReleaseCredit(qualified, null, null, oldChecks)).toBe(true);
+	expect(uncheckedReleaseCredit("Crywolf", null, null, oldChecks)).toBe(false);
+	expect(
+		uncheckedReleaseCredit(qualified, null, null, [
+			...oldChecks,
+			releaseCreditCheckKey(qualified),
+		]),
+	).toBe(false);
 });

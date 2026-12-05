@@ -1,8 +1,10 @@
 import { createClient } from "npm:@supabase/supabase-js@2.119.2";
 import { catalogAliases } from "../../../src/lib/music/catalog-aliases.ts";
 import {
+	affiliatedArtistCredit,
 	CATALOG_METADATA_VERSION,
 	CATALOG_RECORDING_CREDIT_VERSION,
+	releaseCreditCheckKey,
 	shouldCheckCatalogMatch,
 	uncheckedReleaseCredit,
 	unresolvedCatalogArtistChannel,
@@ -191,17 +193,21 @@ async function submitVideo(
 	const savedTitle = readSongTitleMetadata(existing?.title_metadata);
 	const checkedArtistCredits = new Set(savedTitle?.checkedArtistCredits);
 	const existingCredits = existing?.music_catalog_song_credits ?? [];
-	const needsCreditArtists =
-		existing?.upload === false &&
-		!existing.edited_at &&
-		existingCredits.some((credit) =>
-			uncheckedReleaseCredit(
-				credit.credited_name,
-				credit.channel_id,
-				credit.music_catalog_artists?.musicbrainz_id,
-				savedTitle?.checkedArtistCredits,
-			),
-		);
+	const uncheckedCredits =
+		existing?.upload === false && !existing.edited_at
+			? existingCredits.filter((credit) =>
+					uncheckedReleaseCredit(
+						credit.credited_name,
+						credit.channel_id,
+						credit.music_catalog_artists?.musicbrainz_id,
+						savedTitle?.checkedArtistCredits,
+					),
+				)
+			: [];
+	const needsCreditArtists = uncheckedCredits.length > 0;
+	const needsAffiliationCheck = uncheckedCredits.some(({ credited_name }) =>
+		affiliatedArtistCredit(credited_name),
+	);
 	const needsMetadata =
 		!savedTitle ||
 		(!existing?.edited_at &&
@@ -213,6 +219,7 @@ async function submitVideo(
 		!existing?.edited_at &&
 		(needsMetadata ||
 			needsAliases ||
+			needsAffiliationCheck ||
 			savedTitle?.recordingCreditVersion !== CATALOG_RECORDING_CREDIT_VERSION ||
 			!existing?.recording_checked_at ||
 			(!existing.recording_mbid &&
@@ -284,6 +291,7 @@ async function submitVideo(
 						recording: await readPublicRecording(
 							musicBrainz,
 							publishedRecording,
+							song.credits.map(({ name }) => name),
 						),
 					}
 				: await findPublicRecording(musicBrainz, id, song, recordingHint);
@@ -326,7 +334,7 @@ async function submitVideo(
 				({ name, channelId, artistMbid }) =>
 					!channelId &&
 					!artistMbid &&
-					!checkedArtistCredits.has(catalogIdentityKey(name)),
+					!checkedArtistCredits.has(releaseCreditCheckKey(name)),
 			)
 			.sort(
 				(a, b) => Number(b.role === "featured") - Number(a.role === "featured"),
@@ -339,7 +347,7 @@ async function submitVideo(
 					credit.name,
 					(value, filter) => fetchPublicSource("channels", value, key, filter),
 				);
-				checkedArtistCredits.add(catalogIdentityKey(credit.name));
+				checkedArtistCredits.add(releaseCreditCheckKey(credit.name));
 				if (match) {
 					credit.artistMbid = match.artistMbid;
 					resolvedChannels.push(match);

@@ -1,5 +1,8 @@
 import { catalogAliases } from "../../../src/lib/music/catalog-aliases.ts";
-import { WRAPPED_ANALYZER } from "../../../src/lib/music/catalog-policy.ts";
+import {
+	affiliatedArtistCredit,
+	WRAPPED_ANALYZER,
+} from "../../../src/lib/music/catalog-policy.ts";
 import { mbid } from "../../../src/lib/music/musicbrainz.ts";
 import {
 	catalogIdentityKey,
@@ -334,6 +337,13 @@ type MusicBrainzArtist = {
 	name?: string;
 	"sort-name"?: string;
 	aliases?: { name?: string; type?: string | null }[];
+	relations?: {
+		type?: string;
+		direction?: string;
+		ended?: boolean;
+		artist?: { name?: string; "sort-name"?: string };
+		url?: { resource?: string };
+	}[];
 };
 
 function musicBrainzArtistNames(artist: MusicBrainzArtist) {
@@ -343,6 +353,19 @@ function musicBrainzArtistNames(artist: MusicBrainzArtist) {
 			.filter(({ type }) => type === "Artist name")
 			.map(({ name }) => name),
 	].filter((name): name is string => !!name);
+}
+
+function isBandMember(artist: MusicBrainzArtist, band: string) {
+	const key = catalogIdentityKey(band);
+	return artist.relations?.some(
+		(relation) =>
+			relation.type === "member of band" &&
+			relation.direction === "forward" &&
+			!relation.ended &&
+			[relation.artist?.name, relation.artist?.["sort-name"]].some(
+				(name) => !!name && catalogIdentityKey(name) === key,
+			),
+	);
 }
 
 export function musicBrainzProvider(
@@ -398,13 +421,67 @@ function searchValue(value: string) {
 	return `"${value.replace(/["\\]/g, "\\$&")}"`;
 }
 
-export async function readPublicRecording(get: MusicBrainzGet, id: string) {
+async function withAffiliatedRecordingCredits(
+	get: MusicBrainzGet,
+	recording: MusicBrainzRecording,
+	names: string[],
+	memberships = new Map<string, MusicBrainzArtist>(),
+) {
+	const { matches } = matchRecordingArtists(recording, names);
+	const aliases = new Map<string, string[]>();
+	for (const [index, name] of names.entries()) {
+		if (matches[index]) continue;
+		const credit = affiliatedArtistCredit(name);
+		if (!credit) continue;
+		const artistId = matchRecordingArtists(recording, [credit.artist])
+			.matches[0]?.id;
+		if (!artistId) continue;
+		let artist = memberships.get(artistId);
+		if (!artist) {
+			artist = await get<MusicBrainzArtist>(`artist/${artistId}`, {
+				inc: "artist-rels",
+			});
+			if (!artist || mbid(artist.id) !== artistId)
+				throw new Error("MusicBrainz returned a different artist");
+			memberships.set(artistId, artist);
+		}
+		if (isBandMember(artist, credit.group))
+			aliases.set(artistId, [...(aliases.get(artistId) ?? []), name]);
+	}
+	if (!aliases.size) return recording;
+	return {
+		...recording,
+		"artist-credit": recording["artist-credit"]?.map((credit) => {
+			const artist = credit.artist;
+			const id = mbid(artist?.id);
+			const names = id && aliases.get(id);
+			return artist && names
+				? {
+						...credit,
+						artist: {
+							...artist,
+							aliases: [
+								...(artist.aliases ?? []),
+								...names.map((name) => ({ name, type: "Artist name" })),
+							],
+						},
+					}
+				: credit;
+		}),
+	};
+}
+
+export async function readPublicRecording(
+	get: MusicBrainzGet,
+	id: string,
+	names: string[] = [],
+) {
 	const recording = await get<MusicBrainzRecording>(`recording/${id}`, {
 		inc: "artist-credits+aliases",
 	});
 	if (!recording || !mbid(recording.id))
 		throw new Error("MusicBrainz returned an invalid recording");
-	return recording;
+	return withAffiliatedRecordingCredits(get, recording, names);
 }
 
 export async function findPublicRecording(
@@ -427,6 +504,7 @@ export async function findPublicRecording(
 		return undefined;
 	});
 	const ids = relationshipIds(linked?.relations ?? [], "recording");
+	const names = song.credits.map(({ name }) => name);
 	if (ids.length > 1)
 		return {
 			status: "ambiguous",
@@ -434,7 +512,7 @@ export async function findPublicRecording(
 			candidates: ids.slice(0, 20),
 		};
 	if (ids.length === 1) {
-		const recording = await readPublicRecording(get, ids[0]);
+		const recording = await readPublicRecording(get, ids[0], names);
 		return { status: "matched", source: "youtube_url", recording };
 	}
 	if (!song.credits.length || !song.durationMs) {
@@ -464,13 +542,36 @@ export async function findPublicRecording(
 		);
 		if (hinted && mbid(hinted.id) === recordingHint) candidates.push(hinted);
 	}
-	const matches = matchingRecordings(
-		candidates,
-		song.searchTitle,
-		song.sourceTitle,
-		song.durationMs,
-		song.credits.map(({ name }) => name),
-	);
+	const findMatches = (recordings: MusicBrainzRecording[], credits = names) =>
+		matchingRecordings(
+			recordings,
+			song.searchTitle,
+			song.sourceTitle,
+			song.durationMs,
+			credits,
+		);
+	let matches = findMatches(candidates);
+	if (!matches.length && names.some(affiliatedArtistCredit)) {
+		const memberships = new Map<string, MusicBrainzArtist>();
+		const verified: MusicBrainzRecording[] = [];
+		for (const candidate of candidates) {
+			const exact = matchRecordingArtists(candidate, names).matches;
+			const tentative = names.map((name, index) =>
+				exact[index] ? name : (affiliatedArtistCredit(name)?.artist ?? name),
+			);
+			// Check memberships only for otherwise plausible recordings.
+			if (findMatches([candidate], tentative).length)
+				verified.push(
+					await withAffiliatedRecordingCredits(
+						get,
+						candidate,
+						names,
+						memberships,
+					),
+				);
+		}
+		matches = findMatches(verified);
+	}
 	if (matches.length > 1)
 		return {
 			status: "ambiguous",
@@ -615,19 +716,17 @@ export async function findMusicBrainzArtistChannel(
 		filter: YouTubeSourceFilter,
 	) => Promise<SourceDetails | undefined>,
 	requireNameMatch = false,
+	band?: string,
 ) {
-	const artist = await get<
-		MusicBrainzArtist & {
-			relations?: {
-				type?: string;
-				ended?: boolean;
-				url?: { resource?: string };
-			}[];
-		}
-	>(`artist/${id}`, { inc: "url-rels+aliases" }, true);
+	const artist = await get<MusicBrainzArtist>(
+		`artist/${id}`,
+		{ inc: band ? "url-rels+aliases+artist-rels" : "url-rels+aliases" },
+		true,
+	);
 	if (!artist) return;
 	if (mbid(artist.id) !== id)
 		throw new Error("MusicBrainz returned a different artist");
+	if (band && !isBandMember(artist, band)) return;
 	const artistNames = musicBrainzArtistNames(artist);
 	const artistKeys = new Set(
 		[...artistNames, artist["sort-name"] ?? ""]
@@ -694,11 +793,7 @@ export async function findMusicBrainzArtistChannel(
 	}
 }
 
-export async function findReleaseCreditChannel(
-	get: MusicBrainzGet,
-	name: string,
-	fetchChannel: Parameters<typeof findMusicBrainzArtistChannel>[2],
-) {
+async function findArtistIds(get: MusicBrainzGet, name: string) {
 	const nameQuery = searchValue(name);
 	const result = await get<{ artists?: MusicBrainzArtist[] }>("artist", {
 		query: `artist:${nameQuery} OR alias:${nameQuery}`,
@@ -718,6 +813,18 @@ export async function findReleaseCreditChannel(
 				: [];
 		}),
 	);
+	return matches;
+}
+
+export async function findReleaseCreditChannel(
+	get: MusicBrainzGet,
+	name: string,
+	fetchChannel: Parameters<typeof findMusicBrainzArtistChannel>[2],
+) {
+	let matches = await findArtistIds(get, name);
+	const affiliation =
+		matches.size === 0 ? affiliatedArtistCredit(name) : undefined;
+	if (affiliation) matches = await findArtistIds(get, affiliation.artist);
 	const artistMbid =
 		matches.size === 1 ? matches.values().next().value : undefined;
 	if (!artistMbid) return;
@@ -726,6 +833,7 @@ export async function findReleaseCreditChannel(
 		artistMbid,
 		fetchChannel,
 		true,
+		affiliation?.group,
 	);
 	return channel && { ...channel, artistMbid };
 }

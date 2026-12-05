@@ -38,5 +38,22 @@ export function uncheckedReleaseCredit(
 	artistId: string | null | undefined,
 	checked: readonly string[] = [],
 ) {
-	return !channelId && !artistId && !checked.includes(catalogIdentityKey(name));
+	return (
+		!channelId && !artistId && !checked.includes(releaseCreditCheckKey(name))
+	);
+}
+
+export function affiliatedArtistCredit(name: string) {
+	const parts =
+		/^(.+?)\s+\(\s*from\s+([^()]+)\s*\)$/iu.exec(name.trim()) ??
+		/^(.+?)\s+from\s+(.+)$/iu.exec(name.trim());
+	if (!parts) return;
+	const [, artist, group] = parts;
+	if (catalogIdentityKey(artist) && catalogIdentityKey(group))
+		return { artist: artist.trim(), group: group.trim() };
+}
+
+export function releaseCreditCheckKey(name: string) {
+	const key = catalogIdentityKey(name);
+	return affiliatedArtistCredit(name) ? `member:${key}` : key;
 }
