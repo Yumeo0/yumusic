@@ -21,6 +21,7 @@ import {
 	refreshCatalogTrack,
 } from "@/lib/music/catalog";
 import {
+	type CatalogMusicBrainzAlias,
 	catalogAliases,
 	withoutYouTubeTopicAliases,
 } from "@/lib/music/catalog-aliases";
@@ -41,7 +42,7 @@ import { readSongClassification } from "@/lib/music/song-title-metadata";
 import { useCatalogTrack } from "@/lib/music/use-catalog-track";
 import { showToast } from "@/lib/stores/toast";
 import { pendingSongDetails, pendingSongLinks } from "./artist-link";
-import { CatalogAliasField } from "./catalog-alias-field";
+import { CatalogAliasDetails, CatalogAliasField } from "./catalog-alias-field";
 import {
 	CatalogClassificationFields,
 	classificationDraft,
@@ -53,10 +54,9 @@ import { CatalogYouTubeSource } from "./catalog-youtube-source";
 type EditorCredit = CorrectionCredit & {
 	key: string;
 	alternativeNames?: string[];
+	musicbrainzAliases?: CatalogMusicBrainzAlias[];
 };
-const newCredit = (
-	credit: CorrectionCredit & { alternativeNames?: string[] },
-): EditorCredit => ({
+const newCredit = (credit: Omit<EditorCredit, "key">): EditorCredit => ({
 	...credit,
 	key: crypto.randomUUID(),
 });
@@ -92,22 +92,32 @@ function ArtistCreditAliases({
 		],
 		credit.name,
 	);
-	if (!aliases.length) return null;
+	const musicbrainzAliases =
+		known?.musicbrainzAliases ?? credit.musicbrainzAliases;
+	if (!aliases.length && !musicbrainzAliases?.length) return null;
 	return (
 		<div className="flex flex-col gap-1">
-			<p className="text-xs text-muted-foreground">Alternative names</p>
-			<ul aria-label="Alternative names" className="flex flex-wrap gap-1">
-				{aliases.map((name) => (
-					<li className="min-w-0" key={name}>
-						<Badge
-							className="h-auto max-w-full whitespace-normal wrap-anywhere"
-							variant="outline"
-						>
-							{name}
-						</Badge>
-					</li>
-				))}
-			</ul>
+			{aliases.length > 0 && (
+				<p className="text-xs text-muted-foreground">Alternative names</p>
+			)}
+			{aliases.length > 0 && (
+				<ul aria-label="Alternative names" className="flex flex-wrap gap-1">
+					{aliases.map((name) => (
+						<li className="min-w-0" key={name}>
+							<Badge
+								className="h-auto max-w-full whitespace-normal wrap-anywhere"
+								variant="outline"
+							>
+								{name}
+							</Badge>
+						</li>
+					))}
+				</ul>
+			)}
+			<CatalogAliasDetails
+				musicbrainzAliases={musicbrainzAliases}
+				values={aliases}
+			/>
 		</div>
 	);
 }
@@ -285,6 +295,7 @@ export function CatalogEditDialog({
 								? undefined
 								: credit.musicbrainzId,
 							alternativeNames: credit.alternativeNames,
+							musicbrainzAliases: credit.musicbrainzAliases,
 						}),
 					),
 				);
@@ -312,6 +323,7 @@ export function CatalogEditDialog({
 							...patch,
 							...(("channelId" in patch || "artistMbid" in patch) && {
 								alternativeNames: undefined,
+								musicbrainzAliases: undefined,
 							}),
 						}
 					: credit,
@@ -465,6 +477,10 @@ export function CatalogEditDialog({
 												setAliases(next);
 											}}
 											value={aliases}
+										/>
+										<CatalogAliasDetails
+											musicbrainzAliases={track?.musicbrainzAliases}
+											values={originalAliases}
 										/>
 										<FieldSet>
 											<FieldLegend>Artist credits</FieldLegend>

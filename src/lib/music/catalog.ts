@@ -5,10 +5,19 @@ import {
 	syncSessionToken,
 } from "../sync/youtube-account";
 import { LruCache } from "../utils/lru-cache";
+import { JAPANESE_CHARACTER_EP_TITLE } from "../utils/title";
 import type { WrappedHighlight } from "../wrapped/highlights";
 import { isVideoId } from "../youtube/youtube.utils";
-import { trackCatalogActivity } from "./catalog-activity";
-import { catalogAliases, withoutYouTubeTopicAliases } from "./catalog-aliases";
+import {
+	type CatalogRetryStage,
+	trackCatalogActivity,
+} from "./catalog-activity";
+import {
+	type CatalogMusicBrainzAlias,
+	catalogAliases,
+	readMusicBrainzAliases,
+	withoutYouTubeTopicAliases,
+} from "./catalog-aliases";
 import {
 	collectCatalogArtist,
 	collectCatalogSources,
@@ -41,6 +50,7 @@ export type CatalogCredit = {
 	name: string;
 	canonicalName?: string;
 	alternativeNames?: string[];
+	musicbrainzAliases?: CatalogMusicBrainzAlias[];
 	role?: SongArtistRole;
 	youtubeId?: string;
 	channelFromArtist?: boolean;
@@ -52,6 +62,7 @@ export type CatalogTrack = {
 	videoId: string;
 	title: string;
 	alternativeTitles?: string[];
+	musicbrainzAliases?: CatalogMusicBrainzAlias[];
 	aliasesPending?: boolean;
 	artistChannelsPending?: boolean;
 	artistCredit: string;
@@ -73,6 +84,7 @@ export type CatalogArtist = {
 	channelId: string;
 	name?: string;
 	alternativeNames?: string[];
+	musicbrainzAliases?: CatalogMusicBrainzAlias[];
 	aliasesPending?: boolean;
 	musicbrainzId?: string;
 	verifiedAt?: string;
@@ -83,6 +95,7 @@ type ArtistRow = {
 	name: string;
 	musicbrainz_id: string | null;
 	alternative_names: string[] | null;
+	musicbrainz_aliases?: unknown;
 };
 type CreditChannelRow = {
 	youtube_id: string;
@@ -114,6 +127,7 @@ type TrackRow = {
 	metadata_version: number | null;
 	upload: boolean | null;
 	recording_mbid: string | null;
+	recording_aliases?: { recordingMbid?: string; aliases?: unknown } | null;
 	recording_status: string | null;
 	recording_checked_at: string | null;
 	verified_at: string | null;
@@ -141,17 +155,41 @@ type TrackRow = {
 
 const creditChannels =
 	"music_catalog_artist_channels(youtube_id,name,verified_at,alternative_names,alternative_names_override)";
-const creditArtistColumns = `name,musicbrainz_id,alternative_names,youtube_checked_at,youtube_check_version,${creditChannels}`;
-const trackColumns = `youtube_id,title,alternative_titles,alternative_titles_override,artist_credit,metadata_version,upload,recording_mbid,recording_status,recording_checked_at,verified_at,edited_at,title_metadata,classification_override,music_catalog_artists(youtube_id,${creditArtistColumns}),music_catalog_song_credits(position,credited_name,channel_id,role,music_catalog_artists(${creditArtistColumns}),catalog_credit_channel_artist(${creditArtistColumns}))`;
+const creditArtistColumns = `name,musicbrainz_id,alternative_names,musicbrainz_aliases,youtube_checked_at,youtube_check_version,${creditChannels}`;
+const trackColumns = `youtube_id,title,alternative_titles,alternative_titles_override,artist_credit,metadata_version,upload,recording_mbid,recording_aliases,recording_status,recording_checked_at,verified_at,edited_at,title_metadata,classification_override,music_catalog_artists(youtube_id,${creditArtistColumns}),music_catalog_song_credits(position,credited_name,channel_id,role,music_catalog_artists(${creditArtistColumns}),catalog_credit_channel_artist(${creditArtistColumns}))`;
 const highlightColumns =
 	"music_catalog_highlights(duration_ms,start_ms,end_ms,label)";
 const channelColumns =
 	"youtube_id,name,checked_at,verified_at,alternative_names,alternative_names_override";
-const channelArtistColumns = "(name,musicbrainz_id,alternative_names)";
+const channelArtistColumns =
+	"(name,musicbrainz_id,alternative_names,musicbrainz_aliases)";
 const channelIdPattern = /^UC[A-Za-z0-9_-]{22}$/;
 const batchSize = 60;
 const hitMs = 5 * 60_000;
 const missMs = 30_000;
+let aliasColumnsAvailable = true;
+
+async function selectCatalogRows<
+	T extends { error: { code?: string; message: string } | null },
+>(columns: string, select: (columns: string) => PromiseLike<T>) {
+	const withoutAliasColumns = () =>
+		select(
+			columns
+				.replaceAll(",musicbrainz_aliases", "")
+				.replace(",recording_aliases", ""),
+		);
+	if (!aliasColumnsAvailable) return withoutAliasColumns();
+	const result = await select(columns);
+	if (
+		result.error?.code === "42703" &&
+		/\b(?:musicbrainz_aliases|recording_aliases)\b/.test(result.error.message)
+	) {
+		// Keep the catalog readable while the database migration rolls out.
+		aliasColumnsAvailable = false;
+		return withoutAliasColumns();
+	}
+	return result;
+}
 
 export function isCatalogChannelId(
 	value: string | null | undefined,
@@ -212,6 +250,10 @@ function readTrack(row: TrackRow): CatalogTrack {
 		canonicalName: primary.name,
 		youtubeId: legacyChannel,
 		alternativeNames: catalogCreditAliases(primary),
+		musicbrainzAliases: readMusicBrainzAliases(
+			primary.musicbrainz_aliases,
+			"artist",
+		),
 		musicbrainzId: mbid(primary.musicbrainz_id),
 	};
 	const credits = [...row.music_catalog_song_credits]
@@ -237,6 +279,10 @@ function readTrack(row: TrackRow): CatalogTrack {
 					name: credited_name,
 					canonicalName: artist?.name,
 					alternativeNames: catalogCreditAliases(artist),
+					musicbrainzAliases: readMusicBrainzAliases(
+						artist?.musicbrainz_aliases,
+						"artist",
+					),
 					role: readSongArtistRole(role),
 					youtubeId,
 					channelFromArtist: !!youtubeId && youtubeId !== channel_id,
@@ -273,6 +319,11 @@ function readTrack(row: TrackRow): CatalogTrack {
 		metadataVersion: row.metadata_version ?? undefined,
 		upload: row.upload ?? undefined,
 		recording: mbid(row.recording_mbid),
+		musicbrainzAliases:
+			row.recording_mbid &&
+			row.recording_aliases?.recordingMbid === row.recording_mbid
+				? readMusicBrainzAliases(row.recording_aliases.aliases, "recording")
+				: undefined,
 		recordingStatus:
 			row.recording_status === "matched" ||
 			row.recording_status === "ambiguous" ||
@@ -392,10 +443,19 @@ export function catalogSongPending(track: CatalogTrack | null | undefined) {
 }
 
 export function catalogNeedsEnrichment(track: CatalogTrack | null | undefined) {
-	if (track?.editedAt) return !!track.artistChannelsPending;
+	const aliasesPending =
+		aliasColumnsAvailable &&
+		track &&
+		((track.recording && !track.musicbrainzAliases) ||
+			track.credits.some(
+				({ musicbrainzId, musicbrainzAliases }) =>
+					musicbrainzId && !musicbrainzAliases,
+			));
+	if (track?.editedAt) return !!(track.artistChannelsPending || aliasesPending);
 	return (
 		!track?.titleMetadata ||
 		track.aliasesPending ||
+		aliasesPending ||
 		track.artistChannelsPending ||
 		catalogRecordingNeedsEnrichment(track)
 	);
@@ -404,6 +464,9 @@ export function catalogNeedsEnrichment(track: CatalogTrack | null | undefined) {
 export function catalogRecordingNeedsEnrichment(
 	track: CatalogTrack | undefined,
 ) {
+	const episode =
+		!track?.recording &&
+		track?.titleMetadata?.sourceTitle.match(JAPANESE_CHARACTER_EP_TITLE);
 	return (
 		!track?.editedAt &&
 		(track?.metadataVersion !== CATALOG_METADATA_VERSION ||
@@ -412,6 +475,9 @@ export function catalogRecordingNeedsEnrichment(
 			track.titleMetadata?.recordingMatchVersion !==
 				CATALOG_RECORDING_MATCH_VERSION ||
 			!track.recordingCheckedAt ||
+			!!(
+				episode && episode[1].trim() === track.titleMetadata.titles.original
+			) ||
 			(!track.recording &&
 				shouldRetryCatalogRecording(
 					track.recordingCheckedAt,
@@ -425,6 +491,9 @@ export function catalogArtistNeedsEnrichment(
 ) {
 	return (
 		artist?.aliasesPending ||
+		(aliasColumnsAvailable &&
+			!!artist?.musicbrainzId &&
+			!artist.musicbrainzAliases) ||
 		((!artist?.musicbrainzId || !artist.checkedAt) &&
 			shouldCheckCatalogMatch(artist?.checkedAt))
 	);
@@ -483,16 +552,24 @@ async function queryTracks(
 	analyzer?: string,
 ) {
 	const request = ++trackRequest;
-	let query = supabase
-		.from("music_catalog_songs")
-		.select(analyzer ? `${trackColumns},${highlightColumns}` : trackColumns)
-		.in(column, ids);
-	if (analyzer) query = query.eq("music_catalog_highlights.analyzer", analyzer);
 	const { data, error } = await trackCatalogActivity(
 		column === "youtube_id" ? ids : [],
 		"supabase",
 		() =>
-			query.abortSignal(signal).overrideTypes<TrackRow[], { merge: false }>(),
+			selectCatalogRows(
+				analyzer ? `${trackColumns},${highlightColumns}` : trackColumns,
+				(columns) => {
+					let query = supabase
+						.from("music_catalog_songs")
+						.select(columns)
+						.in(column, ids);
+					if (analyzer)
+						query = query.eq("music_catalog_highlights.analyzer", analyzer);
+					return query
+						.abortSignal(signal)
+						.overrideTypes<TrackRow[], { merge: false }>();
+				},
+			),
 	);
 	if (error) throw error;
 	const found = (data ?? [])
@@ -586,16 +663,20 @@ async function queryArtists(
 	ids: string[],
 	signal: AbortSignal,
 ) {
-	const { data, error } = await supabase
-		.from("music_catalog_artist_channels")
-		.select(
-			column === "youtube_id"
-				? `${channelColumns},music_catalog_artists${channelArtistColumns}`
-				: `${channelColumns},music_catalog_artists!inner${channelArtistColumns}`,
-		)
-		.in(column, ids)
-		.abortSignal(signal)
-		.overrideTypes<ChannelRow[], { merge: false }>();
+	const artistJoin =
+		column === "youtube_id"
+			? "music_catalog_artists"
+			: "music_catalog_artists!inner";
+	const { data, error } = await selectCatalogRows(
+		`${channelColumns},${artistJoin}${channelArtistColumns}`,
+		(columns) =>
+			supabase
+				.from("music_catalog_artist_channels")
+				.select(columns)
+				.in(column, ids)
+				.abortSignal(signal)
+				.overrideTypes<ChannelRow[], { merge: false }>(),
+	);
 	if (error) throw error;
 	const found = (data ?? [])
 		.filter(({ youtube_id }) => isCatalogChannelId(youtube_id))
@@ -619,6 +700,10 @@ async function queryArtists(
 					row.alternative_names_override ?? row.alternative_names
 				),
 				musicbrainzId: mbid(identity?.musicbrainz_id),
+				musicbrainzAliases: readMusicBrainzAliases(
+					identity?.musicbrainz_aliases,
+					"artist",
+				),
 				checkedAt: row.checked_at ?? undefined,
 				verifiedAt: row.verified_at ?? undefined,
 			};
@@ -694,6 +779,11 @@ export function catalogContributionResumeAt() {
 }
 
 type ContributionStatus = "accepted" | "cached" | "unavailable" | "pending";
+type VideoContributionResult =
+	| Exclude<ContributionStatus, "pending">
+	| {
+			retry: CatalogRetryStage;
+	  };
 export type CatalogBrowseTarget =
 	| { videoId: string; playback?: true }
 	| { channelId: string };
@@ -744,41 +834,52 @@ export async function contributeCatalogVideoSources(
 ) {
 	if (Date.now() < catalogContributionResumeAt()) return "paused" as const;
 	if (!(await catalogContributionToken(owner, signal)))
-		return new Map<string, ContributionStatus>();
+		return new Map<string, VideoContributionResult>(
+			videoIds.map((videoId) => [videoId, { retry: "account" }]),
+		);
 	const prior = new Map(videoIds.map((id) => [id, cachedCatalogTrack(id)]));
 	const sources = await collectCatalogSources(videoIds);
-	const statuses = new Map<string, ContributionStatus>();
+	const statuses = new Map<string, VideoContributionResult>();
 	for (const [index, result] of sources.entries()) {
 		if (signal?.aborted) break;
 		const videoId = videoIds[index];
 		if (result.status === "rejected") {
-			statuses.set(videoId, "pending");
+			statuses.set(videoId, { retry: "youtube" });
 			continue;
 		}
 		if (!result.value) {
 			statuses.set(videoId, "unavailable");
 			continue;
 		}
+		const snapshot = await collectCatalogVideo(
+			result.value,
+			prior.get(videoId),
+		).catch(() => undefined);
+		if (!snapshot) {
+			statuses.set(videoId, { retry: "musicbrainz" });
+			continue;
+		}
 		try {
-			const snapshot = await collectCatalogVideo(
-				result.value,
-				prior.get(videoId),
-			);
 			const published = await publishCatalog<{
 				items: { videoId: string; status: ContributionStatus }[];
 			}>({ videos: [snapshot] }, [videoId], owner, signal);
 			if (published === "paused") return published;
-			let status =
+			const status =
 				published?.items.find((item) => item.videoId === videoId)?.status ??
 				"pending";
 			if (status === "accepted" || status === "cached") {
 				const refreshed = await refreshCatalogTrack(videoId);
-				if (status === "cached" && catalogNeedsEnrichment(refreshed))
-					status = "pending";
+				if (status === "cached" && catalogNeedsEnrichment(refreshed)) {
+					statuses.set(videoId, { retry: "supabase" });
+					continue;
+				}
 			}
-			statuses.set(videoId, status);
+			statuses.set(
+				videoId,
+				status === "pending" ? { retry: "catalog" } : status,
+			);
 		} catch {
-			statuses.set(videoId, "pending");
+			statuses.set(videoId, { retry: "catalog" });
 		}
 	}
 	return statuses;

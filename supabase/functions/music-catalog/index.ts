@@ -115,6 +115,9 @@ Deno.serve(async (request: Request) => {
 				p_name: artist.name,
 				p_musicbrainz_id: artist.artistMbid ?? null,
 				p_alternative_names: artist.alternativeNames,
+				...(artist.musicbrainzAliases && {
+					p_musicbrainz_aliases: artist.musicbrainzAliases,
+				}),
 			});
 			if (result.error) throw result.error;
 			return reply(200, { status: "accepted" });

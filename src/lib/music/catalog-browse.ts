@@ -14,21 +14,26 @@ import {
 	lookupCatalogTracks,
 } from "./catalog";
 import {
+	type CatalogQueuedSong,
+	type CatalogRetryStage,
 	rememberCatalogActivityTitles,
-	setCatalogQueueWait,
+	setCatalogQueuedSongs,
 } from "./catalog-activity";
 import { CATALOG_SUBMISSION_BATCH_SIZE } from "./catalog-policy";
+import { catalogMusicBrainzResumeAt } from "./catalog-recording-links";
 import type { Song } from "./song";
 
 const maxPending = 5_000;
 const pendingRetryMs = 30_000;
 const recentMs = 5 * 60_000;
-const queueVersion = 3;
+// Let jobs deferred by the old provider requests try the new client path now.
+const queueVersion = 4;
 const observedVideos = new Set<string>();
 type QueuedContribution = {
 	target: CatalogBrowseTarget;
 	attempts: number;
 	readyAt: number;
+	retryStage?: CatalogRetryStage;
 };
 
 function targetKey(target: CatalogBrowseTarget) {
@@ -83,6 +88,28 @@ function createCatalogBrowseQueue() {
 	let draining = false;
 	let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
+	function publishQueue() {
+		const now = Date.now();
+		const pausedUntil = catalogContributionResumeAt();
+		const songs: CatalogQueuedSong[] = [];
+		for (const { target, readyAt, retryStage } of pending.values()) {
+			if (!("videoId" in target)) continue;
+			const { videoId } = target;
+			if (!owner) songs.push({ videoId, reason: "account" });
+			else if (pausedUntil > now && pausedUntil >= readyAt)
+				songs.push({ videoId, reason: "limit", resumeAt: pausedUntil });
+			else if (readyAt > now)
+				songs.push({
+					videoId,
+					reason: "retry",
+					resumeAt: readyAt,
+					stage: retryStage,
+				});
+			else songs.push({ videoId, reason: "queued" });
+		}
+		setCatalogQueuedSongs(songs);
+	}
+
 	function persist() {
 		if (!owner) return;
 		try {
@@ -90,7 +117,12 @@ function createCatalogBrowseQueue() {
 				localStorage.setItem(
 					storageKey(owner),
 					JSON.stringify(
-						[...pending.values()].map((item) => ({ ...item, queueVersion })),
+						[...pending.values()].map(({ target, attempts, readyAt }) => ({
+							target,
+							attempts,
+							readyAt,
+							queueVersion,
+						})),
 					),
 				);
 			else localStorage.removeItem(storageKey(owner));
@@ -104,6 +136,7 @@ function createCatalogBrowseQueue() {
 		retryTimer = setTimeout(
 			() => {
 				retryTimer = undefined;
+				publishQueue();
 				void drain();
 			},
 			Math.max(0, at - Date.now()),
@@ -134,10 +167,21 @@ function createCatalogBrowseQueue() {
 			pending.set(key, { target, attempts: 0, readyAt: 0 });
 			added = true;
 		}
-		if (added) persist();
+		if (added) {
+			persist();
+			publishQueue();
+		}
 	}
 
-	function retryLater(item: QueuedContribution) {
+	function retryLater(item: QueuedContribution, stage?: CatalogRetryStage) {
+		const now = Date.now();
+		const providerResumeAt =
+			stage === "musicbrainz" ? catalogMusicBrainzResumeAt() : 0;
+		item.retryStage = stage;
+		if (providerResumeAt > now) {
+			item.readyAt = providerResumeAt;
+			return;
+		}
 		const { target, attempts } = item;
 		const foreground =
 			"videoId" in target &&
@@ -146,28 +190,15 @@ function createCatalogBrowseQueue() {
 			foreground && attempts < 2
 				? CATALOG_PLAYBACK_RETRY_MS * 2 ** attempts
 				: pendingRetryMs * 2 ** (foreground ? attempts - 2 : attempts);
-		item.readyAt = Date.now() + delay;
+		item.readyAt = now + delay;
 		item.attempts = Math.min(attempts + 1, 5);
 	}
 
 	async function drain() {
-		if (draining || controller.signal.aborted) return;
-		if (!owner) {
-			const songCount = [...pending.values()].filter(
-				({ target }) => "videoId" in target,
-			).length;
-			setCatalogQueueWait(
-				songCount ? { songCount, reason: "account" } : undefined,
-			);
-			return;
-		}
+		if (draining || !owner || controller.signal.aborted) return;
 		draining = true;
 		try {
-			while (owner && !controller.signal.aborted) {
-				if (!pending.size) {
-					setCatalogQueueWait();
-					return;
-				}
+			while (pending.size && owner && !controller.signal.aborted) {
 				const now = Date.now();
 				const pausedUntil = catalogContributionResumeAt();
 				const queue = [...pending].map(([key, item]) => ({
@@ -187,27 +218,16 @@ function createCatalogBrowseQueue() {
 					ready.find(({ item: { target } }) => "videoId" in target) ??
 					ready[0];
 				if (!next) {
-					const songs = queue.filter(({ item }) => "videoId" in item.target);
-					const resumeAt = Math.min(...songs.map(({ readyAt }) => readyAt));
-					setCatalogQueueWait(
-						songs.length
-							? {
-									songCount: songs.length,
-									reason: pausedUntil >= resumeAt ? "limit" : "retry",
-									resumeAt,
-								}
-							: undefined,
-					);
 					schedule(Math.min(...queue.map(({ readyAt }) => readyAt)));
 					return;
 				}
-				setCatalogQueueWait();
 				const { target } = next.item;
 				const track =
 					"videoId" in target ? cachedCatalogTrack(target.videoId) : undefined;
 				if (track && !catalogNeedsEnrichment(track)) {
 					pending.delete(next.key);
 					persist();
+					publishQueue();
 					continue;
 				}
 				const submittingOwner: string = owner;
@@ -253,6 +273,9 @@ function createCatalogBrowseQueue() {
 						const now = Date.now();
 						const retryAt = catalogContributionResumeAt();
 						item.readyAt = retryAt > now ? retryAt : now + 1_000;
+						item.retryStage = "catalog";
+					} else if (typeof status === "object") {
+						retryLater(item, status.retry);
 					} else if (!status || status === "pending") {
 						retryLater(item);
 					} else {
@@ -261,10 +284,10 @@ function createCatalogBrowseQueue() {
 					}
 				}
 				persist();
+				publishQueue();
 			}
 		} finally {
 			draining = false;
-			if (!owner && !controller.signal.aborted) void drain();
 		}
 	}
 
@@ -276,7 +299,8 @@ function createCatalogBrowseQueue() {
 					? session.user.id
 					: undefined;
 			if (owner !== nextOwner) {
-				const staged = previousOwner ? [] : [...pending];
+				const staged =
+					!previousOwner || previousOwner === nextOwner ? [...pending] : [];
 				pending.clear();
 				recent.clear();
 				owner = nextOwner;
@@ -289,6 +313,7 @@ function createCatalogBrowseQueue() {
 					previousOwner = owner;
 					persist();
 				}
+				publishQueue();
 			}
 			void drain();
 		});
@@ -307,7 +332,7 @@ function createCatalogBrowseQueue() {
 			if (retryTimer !== undefined) clearTimeout(retryTimer);
 			unsubscribe?.();
 			pending.clear();
-			setCatalogQueueWait();
+			setCatalogQueuedSongs();
 		},
 	};
 }

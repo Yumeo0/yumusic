@@ -827,6 +827,77 @@ test("a Japanese language-version suffix and channel branding stay out of the pu
 	});
 });
 
+test("regional uploads match through a shared release and a verified MusicBrainz video link", async () => {
+	const release = "https://bfan.link/nightfall-theme";
+	const source = {
+		id: videoId,
+		status: { privacyStatus: "public" },
+		snippet: {
+			title: "主役EP「夜のテーマ」｜ゲーム公式",
+			channelTitle: "ゲーム公式",
+			description: `${release}\n\n作曲：Alice\nボーカル：Bob`,
+		},
+		contentDetails: { duration: "PT180S" },
+	};
+	const parsed = readSourceSong(source);
+	if (!parsed) throw new Error("Missing localized title");
+	expect(parsed.title).toBe("夜のテーマ");
+	const companionId = "Sibling7890";
+	const companion = {
+		...source,
+		id: companionId,
+		snippet: {
+			title: 'Character EP – "Nightfall Theme" | Game',
+			channelTitle: "Game Official",
+			description: `${release}?utm_source=youtube\n\nComposer: Alice\nVocals: Bob`,
+		},
+	};
+	const localizedRecording = {
+		...recording,
+		title: "Nightfall Theme",
+		relations: [{ url: { resource: `https://youtu.be/${companionId}` } }],
+	};
+	const get = provider((path, params) => {
+		if (path === `recording/${recordingId}`) return localizedRecording;
+		if (path === "recording")
+			return {
+				recordings: params.query.includes("nightfall theme")
+					? [localizedRecording]
+					: [],
+			};
+	});
+	const resolve = (linked: typeof companion) =>
+		findPublicRecording(get, source.id, parsed, undefined, [], {
+			source,
+			getVideo: async (id) => (id === companionId ? linked : null),
+		});
+	expect(await resolve(companion)).toMatchObject({
+		status: "matched",
+		source: "metadata",
+		recording: { id: recordingId },
+	});
+	for (const linked of [
+		{ ...companion, contentDetails: { duration: "PT150S" } },
+		{
+			...companion,
+			snippet: {
+				...companion.snippet,
+				description: `${release}\nComposer: Alice\nVocals: Someone else`,
+			},
+		},
+		{
+			...companion,
+			snippet: {
+				...companion.snippet,
+				description:
+					"https://bfan.link/another-song\nComposer: Alice\nVocals: Bob",
+			},
+		},
+	]) {
+		expect(await resolve(linked)).toEqual({ status: "no_match" });
+	}
+});
+
 test("a public recording relationship beats matching by display text", async () => {
 	const result = await findPublicRecording(
 		provider((path, params) => {

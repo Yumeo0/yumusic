@@ -18,6 +18,7 @@ import {
 } from "./catalog";
 import {
 	catalogActivitySnapshot,
+	rememberCatalogActivityTitles,
 	watchCatalogActivity,
 } from "./catalog-activity";
 import {
@@ -37,7 +38,7 @@ beforeEach(() => {
 	return () => prefetch.mockRestore();
 });
 
-test("private and unlisted player data stays outside the shared catalog", () => {
+test("catalog sources require public visibility even when streaming is unavailable", () => {
 	const video = {
 		basic_info: {
 			id: "PrivateX001",
@@ -55,6 +56,13 @@ test("private and unlisted player data stays outside the shared catalog", () => 
 	expect(youtubeSource.rememberCatalogYouTubeVideo(video)?.id).toBe(
 		video.basic_info.id,
 	);
+	if (!video.playability_status) throw new Error("Missing fixture status");
+	video.playability_status.status = "UNPLAYABLE";
+	expect(youtubeSource.rememberCatalogYouTubeVideo(video)?.id).toBe(
+		video.basic_info.id,
+	);
+	video.basic_info.is_unlisted = undefined;
+	expect(youtubeSource.rememberCatalogYouTubeVideo(video)).toBeUndefined();
 });
 
 test.each(["source", "enrichment"] as const)(
@@ -69,9 +77,11 @@ test.each(["source", "enrichment"] as const)(
 			configurable: true,
 			value: new EventTarget(),
 		});
+		const connect =
+			Promise.withResolvers<Parameters<typeof watchSyncAccount>[0]>();
 		const account = spyOn(syncClient, "watchSyncAccount").mockImplementation(
 			(onChange) => {
-				onChange({ user: { id: "batch-owner" } } as Session);
+				connect.resolve(onChange);
 				return () => undefined;
 			},
 		);
@@ -100,6 +110,7 @@ test.each(["source", "enrichment"] as const)(
 			(id) => (mode === "enrichment" ? tracks.get(id) : undefined),
 		);
 		const collected = Promise.withResolvers<string[]>();
+		const finish = Promise.withResolvers<void>();
 		const lookup = spyOn(catalog, "lookupCatalogTracks").mockImplementation(
 			async () => {
 				return mode === "enrichment" ? [...tracks.values()] : [];
@@ -110,17 +121,35 @@ test.each(["source", "enrichment"] as const)(
 			"contributeCatalogVideoSources",
 		).mockImplementation(async (ids) => {
 			collected.resolve(ids);
+			await finish.promise;
 			return new Map(ids.map((id) => [id, "unavailable" as const]));
 		});
 		const stop = startCatalogBrowseQueue();
 		try {
+			rememberCatalogActivityTitles(
+				videoIds.map((id, index) => ({ id, title: `Song ${index + 1}` })),
+			);
 			await loadCatalogVideoIds([...videoIds, videoIds[0]]);
+			expect(bulk).not.toHaveBeenCalled();
+			expect(catalogActivitySnapshot().queue).toEqual(
+				videoIds.map((videoId, index) => ({
+					videoId,
+					title: `Song ${index + 1}`,
+					reason: "account",
+				})),
+			);
+			(await connect.promise)({ user: { id: "batch-owner" } } as Session);
 			expect(await collected.promise).toEqual(videoIds);
+			expect(
+				catalogActivitySnapshot().queue.map(({ reason }) => reason),
+			).toEqual(["queued", "queued", "queued"]);
 			expect(bulk).toHaveBeenCalledTimes(1);
 			expect(bulk.mock.calls[0]?.[0]).toEqual(videoIds);
 			expect(lookup.mock.calls[0]?.[0].videoIds).toEqual(videoIds);
 		} finally {
 			stop();
+			finish.resolve();
+			expect(catalogActivitySnapshot().queue).toEqual([]);
 			for (const spy of [account, matches, cooldown, cache, lookup, bulk])
 				spy.mockRestore();
 			if (windowBefore)
@@ -169,6 +198,15 @@ test("the client submits a complete song and linked artist snapshot", async () =
 			return {
 				id: recording,
 				title: "Catalog song",
+				aliases: [
+					{
+						name: "試験曲",
+						type: "Recording name",
+						locale: "ja",
+						primary: true,
+					},
+					{ name: "Catalog typo", type: "Search hint" },
+				],
 				relations: [],
 				"artist-credit": [
 					{
@@ -180,7 +218,11 @@ test("the client submits a complete song and linked artist snapshot", async () =
 		if (path === `artist/${artistMbid}`)
 			return {
 				name: "Fixture artist",
-				aliases: [{ name: "An alias", type: "Artist name" }],
+				aliases: [
+					{ name: "An alias", type: "Artist name", locale: "en" },
+					{ name: "A legal name", type: "Legal name" },
+					{ name: "An old spelling", type: null },
+				],
 			} as T;
 		throw new Error(`Unexpected client lookup ${path}`);
 	});
@@ -272,9 +314,36 @@ test("the client submits a complete song and linked artist snapshot", async () =
 				title: "Catalog song",
 				recordingMbid: recording,
 				credits: [{ name: "Fixture artist", artistMbid, channelId }],
+				alternativeTitles: ["試験曲"],
+				recordingAliases: {
+					recordingMbid: recording,
+					aliases: [
+						{
+							name: "試験曲",
+							type: "Recording name",
+							locale: "ja",
+							primary: true,
+						},
+						{ name: "Catalog typo", type: "Search hint" },
+					],
+				},
+				artistAliases: [
+					{
+						artistMbid,
+						aliases: [
+							{ name: "An alias", type: "Artist name", locale: "en" },
+							{ name: "A legal name", type: "Legal name" },
+							{ name: "An old spelling", type: null },
+						],
+					},
+				],
 			},
 			artists: [
-				{ youtubeId: channelId, artistMbid, alternativeNames: ["An alias"] },
+				{
+					youtubeId: channelId,
+					artistMbid,
+					alternativeNames: ["An alias", "An old spelling"],
+				},
 			],
 			channelChecks: [{ artistMbid, channel: { youtubeId: channelId } }],
 		});
@@ -376,10 +445,17 @@ test("catalog jobs resume after a publication pause and prioritize a newly opene
 		catalog,
 		"catalogContributionResumeAt",
 	).mockImplementation(() => resumeAt);
-	const complete = Promise.withResolvers<void>();
+	let musicBrainzResumeAt = 0;
+	const musicBrainzCooldown = spyOn(
+		catalogRecordingLinks,
+		"catalogMusicBrainzResumeAt",
+	).mockImplementation(() => musicBrainzResumeAt);
+	const retrying = Promise.withResolvers<void>();
 	const paused = Promise.withResolvers<void>();
 	const stopWatching = watchCatalogActivity(() => {
-		if (catalogActivitySnapshot().wait?.reason === "limit") paused.resolve();
+		const { queue } = catalogActivitySnapshot();
+		if (queue.some(({ reason }) => reason === "limit")) paused.resolve();
+		if (queue.some(({ reason }) => reason === "retry")) retrying.resolve();
 	});
 	const submitted: unknown[] = [];
 	const submit = spyOn(
@@ -391,29 +467,57 @@ test("catalog jobs resume after a publication pause and prioritize a newly opene
 			resumeAt = Date.now() + 100;
 			return "paused";
 		}
-		complete.resolve();
-		return new Map(videoIds.map((id) => [id, "unavailable" as const]));
+		musicBrainzResumeAt = Date.now() + 1_000;
+		return new Map(
+			videoIds.map((id) => [
+				id,
+				id === ids[1]
+					? { retry: "musicbrainz" as const }
+					: ("unavailable" as const),
+			]),
+		);
 	});
 	let stopCatalogQueue = startCatalogBrowseQueue();
 	let unwatchVisible: (() => void) | undefined;
 	try {
 		queueCatalogBrowseTargets(ids.map((videoId) => ({ videoId })));
 		await paused.promise;
-		expect(catalogActivitySnapshot().wait).toEqual({
-			songCount: 2,
-			reason: "limit",
-			resumeAt,
-		});
+		expect(catalogActivitySnapshot().queue).toEqual(
+			ids.map((videoId) => ({
+				videoId,
+				title: undefined,
+				reason: "limit",
+				resumeAt,
+			})),
+		);
 		stopCatalogQueue();
 		unwatchVisible = watchCatalogBrowseVideo(ids[1]);
 		stopCatalogQueue = startCatalogBrowseQueue();
-		await complete.promise;
+		await retrying.promise;
 		expect(submitted).toEqual([ids, [ids[1], ids[0]]]);
+		expect(catalogActivitySnapshot().queue).toEqual([
+			{
+				videoId: ids[1],
+				title: undefined,
+				reason: "retry",
+				stage: "musicbrainz",
+				resumeAt: musicBrainzResumeAt,
+			},
+		]);
+		expect(
+			JSON.parse(storage.get("yumusic:catalog-browse:browse-owner") ?? "[]"),
+		).toMatchObject([{ attempts: 0, readyAt: musicBrainzResumeAt }]);
 	} finally {
 		stopWatching();
 		unwatchVisible?.();
 		stopCatalogQueue();
-		for (const spy of [watchAccount, matches, cooldown, submit])
+		for (const spy of [
+			watchAccount,
+			matches,
+			cooldown,
+			musicBrainzCooldown,
+			submit,
+		])
 			spy.mockRestore();
 		if (originalStorage)
 			Object.defineProperty(globalThis, "localStorage", originalStorage);

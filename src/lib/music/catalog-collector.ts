@@ -5,7 +5,11 @@ import {
 } from "../youtube/catalog-source";
 import type { CatalogTrack } from "./catalog";
 import { trackCatalogActivity } from "./catalog-activity";
-import { catalogAliases } from "./catalog-aliases";
+import {
+	type CatalogMusicBrainzAlias,
+	catalogAliases,
+	collectMusicBrainzAliases,
+} from "./catalog-aliases";
 import {
 	CATALOG_RECORDING_CREDIT_VERSION,
 	CATALOG_RECORDING_MATCH_VERSION,
@@ -88,8 +92,15 @@ export async function collectCatalogSources(videoIds: string[]) {
 
 type ArtistAliases = {
 	name?: string;
-	aliases?: { name?: string; type?: string | null }[];
+	aliases?: unknown[];
 };
+
+const getArtistAliases = (id: string) =>
+	getCatalogMusicBrainz<ArtistAliases>(
+		`artist/${id}`,
+		{ inc: "aliases" },
+		true,
+	);
 
 export async function collectCatalogArtist(
 	channelId: string,
@@ -110,30 +121,22 @@ export async function collectCatalogArtist(
 	const artistMbid =
 		(corroborated ? knownArtist : undefined) ??
 		(await findPublicArtist(getCatalogMusicBrainz, source));
-	const details =
-		artistMbid &&
-		(await getCatalogMusicBrainz<ArtistAliases>(
-			`artist/${artistMbid}`,
-			{ inc: "aliases" },
-			true,
-		));
+	const details = artistMbid ? await getArtistAliases(artistMbid) : undefined;
+	const musicbrainzAliases = artistMbid
+		? collectMusicBrainzAliases(details?.aliases ?? [], "artist")
+		: undefined;
 	const profile = {
 		youtubeId: channelId,
 		name,
 		artistMbid,
+		musicbrainzAliases,
 		alternativeNames: catalogAliases(
 			[
 				...sourceArtistAliases(source, name),
-				...(details
-					? [
-							details.name,
-							...(details.aliases ?? [])
-								.filter(
-									({ type }) => type !== "Legal name" && type !== "Search hint",
-								)
-								.map(({ name }) => name),
-						]
-					: []),
+				details?.name,
+				...(musicbrainzAliases ?? [])
+					.filter(({ type }) => type !== "Legal name" && type !== "Search hint")
+					.map(({ name }) => name),
 			],
 			name,
 		),
@@ -197,6 +200,7 @@ export async function collectCatalogVideo(
 						seeded,
 						hint?.id,
 						await catalogRecordingLinksFor(source.id),
+						{ source, getVideo: getCatalogYouTubeVideo },
 					);
 		const recording =
 			resolution.status === "matched"
@@ -222,6 +226,7 @@ export async function collectCatalogVideo(
 		const checkedArtistCredits: string[] = [];
 		const artists = new Map<string, CatalogArtistSnapshot>();
 		const channelChecks = new Map<string, CatalogChannelCheck>();
+		const aliasesByArtist = new Map<string, CatalogMusicBrainzAlias[]>();
 		for (const credit of resolved.credits) {
 			if (credit.channelId) {
 				const profile = await collectCatalogArtist(
@@ -231,12 +236,15 @@ export async function collectCatalogVideo(
 					credit.name,
 				);
 				if (profile) {
+					const { musicbrainzAliases, ...channel } = profile;
 					credit.artistMbid ??= profile.artistMbid;
-					artists.set(profile.youtubeId, profile);
+					artists.set(channel.youtubeId, channel);
+					if (profile.artistMbid && musicbrainzAliases)
+						aliasesByArtist.set(profile.artistMbid, musicbrainzAliases);
 					if (profile.artistMbid && profile.artistMbid === credit.artistMbid)
 						channelChecks.set(profile.artistMbid, {
 							artistMbid: profile.artistMbid,
-							channel: profile,
+							channel,
 						});
 				}
 			}
@@ -286,6 +294,44 @@ export async function collectCatalogVideo(
 		const artistIds = new Set(
 			complete.credits.map(({ artistMbid }) => artistMbid),
 		);
+		const artistAliases: NonNullable<
+			CatalogVideoSnapshot["metadata"]["artistAliases"]
+		> = [];
+		const knownArtistAliases = new Set(
+			prior?.credits
+				.filter(({ musicbrainzAliases }) => musicbrainzAliases)
+				.map(({ musicbrainzId }) => musicbrainzId),
+		);
+		for (const artistMbid of artistIds) {
+			if (!artistMbid || knownArtistAliases.has(artistMbid)) continue;
+			artistAliases.push({
+				artistMbid,
+				aliases:
+					aliasesByArtist.get(artistMbid) ??
+					collectMusicBrainzAliases(
+						(await getArtistAliases(artistMbid))?.aliases ?? [],
+						"artist",
+					),
+			});
+		}
+		const recordingId = recording?.id ?? prior?.recording;
+		let recordingAliases: CatalogVideoSnapshot["metadata"]["recordingAliases"];
+		if (
+			recordingId &&
+			(recordingId !== prior?.recording || !prior.musicbrainzAliases)
+		) {
+			const details =
+				recording ??
+				(await getCatalogMusicBrainz<{ aliases?: unknown[] }>(
+					`recording/${recordingId}`,
+					{ inc: "aliases" },
+					true,
+				));
+			recordingAliases = {
+				recordingMbid: recordingId,
+				aliases: collectMusicBrainzAliases(details?.aliases ?? [], "recording"),
+			};
+		}
 		return {
 			videoId: source.id,
 			baseVerifiedAt: prior?.verifiedAt ?? null,
@@ -300,6 +346,8 @@ export async function collectCatalogVideo(
 				recordingChecked: true,
 				recordingStatus: resolution.status,
 				recordingMbid: recording?.id,
+				recordingAliases,
+				artistAliases: artistAliases.length ? artistAliases : undefined,
 				recordingSource:
 					resolution.status === "no_match" ? undefined : resolution.source,
 				recordingCandidates:

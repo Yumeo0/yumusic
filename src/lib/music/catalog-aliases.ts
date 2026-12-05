@@ -1,6 +1,73 @@
 export const MAX_CATALOG_ALIASES = 32;
 export const MAX_CATALOG_ALIAS_LENGTH = 512;
 
+export type CatalogMusicBrainzAlias = {
+	name: string;
+	type: "Artist name" | "Legal name" | "Recording name" | "Search hint" | null;
+	locale?: string;
+	primary?: true;
+};
+
+type AliasEntity = "artist" | "recording";
+
+function readMusicBrainzAlias(
+	value: unknown,
+	entity: AliasEntity,
+): CatalogMusicBrainzAlias | undefined {
+	if (!value || typeof value !== "object") return;
+	const { name, type, locale, primary } = value as Record<string, unknown>;
+	const text = typeof name === "string" && name.trim().normalize("NFC");
+	if (!text || Array.from(text).length > MAX_CATALOG_ALIAS_LENGTH) return;
+	if (
+		type != null &&
+		type !== "Search hint" &&
+		type !== "Recording name" &&
+		type !== "Artist name" &&
+		type !== "Legal name"
+	)
+		return;
+	if (
+		(entity === "artist" && type === "Recording name") ||
+		(entity === "recording" &&
+			(type === "Artist name" || type === "Legal name"))
+	)
+		return;
+	if (
+		locale != null &&
+		(typeof locale !== "string" ||
+			!/^[a-z]{2,3}(?:[-_][a-z0-9]{2,8}){0,3}$/i.test(locale))
+	)
+		return;
+	if (primary != null && typeof primary !== "boolean") return;
+	return {
+		name: text,
+		type: type ?? null,
+		...(locale && { locale }),
+		...(primary === true && { primary }),
+	};
+}
+
+export function collectMusicBrainzAliases(
+	values: readonly unknown[],
+	entity: AliasEntity,
+) {
+	const aliases = new Map<string, CatalogMusicBrainzAlias>();
+	for (const value of values) {
+		const alias = readMusicBrainzAlias(value, entity);
+		if (!alias) continue;
+		const key = JSON.stringify([alias.name, alias.type, alias.locale]);
+		if (!aliases.has(key) || alias.primary) aliases.set(key, alias);
+		if (aliases.size >= MAX_CATALOG_ALIASES) break;
+	}
+	return [...aliases.values()];
+}
+
+export function readMusicBrainzAliases(value: unknown, entity: AliasEntity) {
+	if (!Array.isArray(value) || value.length > MAX_CATALOG_ALIASES) return;
+	const aliases = value.map((alias) => readMusicBrainzAlias(alias, entity));
+	return aliases.every((alias) => alias !== undefined) ? aliases : undefined;
+}
+
 // YouTube localizes the generated Topic label, even on some official artist channels.
 const topicLabels = new Set([
 	"topic",

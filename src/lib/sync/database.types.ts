@@ -50,6 +50,7 @@ export type Database = {
 			music_catalog_artists: {
 				Row: {
 					alternative_names: string[] | null;
+					musicbrainz_aliases: Json | null;
 					youtube_checked_at: string | null;
 					youtube_check_version: number | null;
 					id: string;
@@ -59,6 +60,7 @@ export type Database = {
 				};
 				Insert: {
 					alternative_names?: string[] | null;
+					musicbrainz_aliases?: Json | null;
 					youtube_checked_at?: string | null;
 					youtube_check_version?: number | null;
 					id?: string;
@@ -68,6 +70,7 @@ export type Database = {
 				};
 				Update: {
 					alternative_names?: string[] | null;
+					musicbrainz_aliases?: Json | null;
 					youtube_checked_at?: string | null;
 					youtube_check_version?: number | null;
 					musicbrainz_id?: string | null;
@@ -143,6 +146,7 @@ export type Database = {
 					metadata_version: number | null;
 					recording_checked_at: string | null;
 					recording_mbid: string | null;
+					recording_aliases: Json | null;
 					recording_source: string | null;
 					recording_status: string | null;
 					title: string;
@@ -161,6 +165,7 @@ export type Database = {
 					metadata_version?: number | null;
 					recording_checked_at?: string | null;
 					recording_mbid?: string | null;
+					recording_aliases?: Json | null;
 					recording_source?: string | null;
 					recording_status?: string | null;
 					title: string;
@@ -344,6 +349,7 @@ export type Database = {
 					p_name: string;
 					p_musicbrainz_id: string | null;
 					p_alternative_names: string[];
+					p_musicbrainz_aliases?: Json;
 				};
 				Returns: undefined;
 			};

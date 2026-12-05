@@ -4,6 +4,8 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { cachedCatalogTrack } from "@/lib/music/catalog";
 import {
 	type CatalogActivityStage,
+	type CatalogQueuedSong,
+	type CatalogRetryStage,
 	catalogActivitySnapshot,
 	watchCatalogActivity,
 } from "@/lib/music/catalog-activity";
@@ -17,19 +19,48 @@ const stageLabels: Record<CatalogActivityStage, string> = {
 	catalog: "Saving to Supabase",
 };
 
+const retryLabels: Record<CatalogRetryStage, string> = {
+	account: "Account sync",
+	supabase: "Catalog refresh",
+	youtube: "YouTube details",
+	musicbrainz: "MusicBrainz lookup",
+	catalog: "Supabase submission",
+};
+
+const retryTime = new Intl.DateTimeFormat(undefined, {
+	hour: "numeric",
+	minute: "2-digit",
+	second: "2-digit",
+});
+
+function queueStatus(song: CatalogQueuedSong) {
+	switch (song.reason) {
+		case "account":
+			return "Waiting for Google sync";
+		case "queued":
+			return "Queued";
+		case "limit":
+			return `Supabase asked to retry at ${retryTime.format(song.resumeAt)}`;
+		case "retry":
+			return `${song.stage ? `${retryLabels[song.stage]} · ` : ""}Retry at ${retryTime.format(song.resumeAt)}`;
+	}
+}
+
 function ActiveCatalogActivity({ className }: { className?: string }) {
-	const { songs, wait } = useSyncExternalStore(
+	const { songs, queue } = useSyncExternalStore(
 		watchCatalogActivity,
 		catalogActivitySnapshot,
 		catalogActivitySnapshot,
 	);
-	if (!songs.length && !wait) return null;
-	const retryTime = wait?.resumeAt ? new Date(wait.resumeAt) : undefined;
-	const timeLabel = retryTime?.toLocaleTimeString(undefined, {
-		hour: "numeric",
-		minute: "2-digit",
-		second: "2-digit",
-	});
+	const activeIds = new Set(songs.map(({ videoId }) => videoId));
+	const waiting = queue.filter(({ videoId }) => !activeIds.has(videoId));
+	const rows = [
+		...songs.map((song) => ({
+			...song,
+			status: song.stages.map((stage) => stageLabels[stage]).join(" · "),
+		})),
+		...waiting.map((song) => ({ ...song, status: queueStatus(song) })),
+	];
 	return (
 		<section
 			aria-label="Catalog metadata queue"
@@ -45,37 +76,19 @@ function ActiveCatalogActivity({ className }: { className?: string }) {
 						className="size-3.5 shrink-0 text-primary motion-safe:animate-spin"
 					/>
 				)}
-				<span className="flex-1 truncate">
-					{songs.length ? "Fetching metadata" : "Catalog queue"}
-				</span>
-				{songs.length > 0 && (
-					<span className="text-muted-foreground tabular-nums">
-						{songs.length}
-					</span>
-				)}
+				<span className="flex-1 truncate">Catalog queue</span>
 			</div>
-			{wait && (
-				<p
-					className="mt-1 text-[11px] text-muted-foreground"
-					title={retryTime?.toLocaleString()}
-				>
-					{wait.songCount} {wait.songCount === 1 ? "song" : "songs"} waiting.{" "}
-					{wait.reason === "account"
-						? "Waiting for account sync."
-						: wait.reason === "limit"
-							? `Catalog limit reached. Resumes at ${timeLabel}.`
-							: `Next retry at ${timeLabel}.`}
-				</p>
-			)}
-			{songs.length > 0 && (
+			<p className="mt-1 text-[11px] text-muted-foreground tabular-nums">
+				{rows.length
+					? `${songs.length} fetching · ${waiting.length} waiting`
+					: "Queue empty"}
+			</p>
+			{rows.length > 0 && (
 				<ScrollArea viewportClassName="max-h-28">
 					<ul className="flex flex-col gap-1.5 pt-2 pr-2">
-						{songs.map(({ videoId, title, stages }) => {
+						{rows.map(({ videoId, title, status }) => {
 							const label =
 								cachedCatalogTrack(videoId)?.title || title || videoId;
-							const status = stages
-								.map((stage) => stageLabels[stage])
-								.join(" · ");
 							return (
 								<li className="min-w-0" key={videoId}>
 									<div className="truncate" title={`${label} · ${videoId}`}>

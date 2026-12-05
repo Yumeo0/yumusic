@@ -13,7 +13,7 @@ export type MusicBrainzRecording = {
 	title?: string;
 	length?: number;
 	disambiguation?: string;
-	aliases?: Array<{ name?: string }>;
+	aliases?: Array<{ name?: string; type?: string | null }>;
 	"artist-credit"?: Array<{
 		name?: string;
 		artist?: MusicBrainzRecordingArtist;
@@ -180,7 +180,9 @@ export function recordingMatchesMetadata(
 		!!candidate.length &&
 		[
 			candidate.title,
-			...(candidate.aliases ?? []).map(({ name }) => name),
+			...(candidate.aliases ?? [])
+				.filter(({ type }) => type !== "Search hint")
+				.map(({ name }) => name),
 		].some(
 			(name) =>
 				name && catalogIdentityKey(splitFeaturedTitle(name).main) === titleKey,

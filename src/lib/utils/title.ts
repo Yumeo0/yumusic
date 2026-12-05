@@ -1038,6 +1038,9 @@ const COLON_COVER_CREDIT = new RegExp(
 	"iu",
 );
 
+export const JAPANESE_CHARACTER_EP_TITLE =
+	/^(.{1,80}?EP)\s*(?:「([^」]+)」|『([^』]+)』)\s*(?:[|｜].*)?$/iu;
+
 const TITLE_NOISE: NoiseRule[] = [
 	// Treat official audio labels as upload packaging, not a song version.
 	/\s*[(（]\s*official\s+audio\s*[)）]\s*$/iu,
@@ -1057,6 +1060,7 @@ const TITLE_NOISE: NoiseRule[] = [
 			/^.{1,80}?\s+EP(?:\s*\d+(?:\.\d+)*(?:\s*[-–—]\s*[^"“”]{1,60}?)?)?\s*[-–—]\s*["“]([^"”]+)["”]/iu,
 		replacement: "$1",
 	},
+	{ pattern: JAPANESE_CHARACTER_EP_TITLE, replacement: "$2$3" },
 	// "藍月なくる×DECO*27×tepe「Hookah, whoo!」MV / ゲーム『Hookah Haze』
 	// 主題歌" → "Hookah, whoo! …" — the quoted song title replaces the
 	// leading performer list; the MV marker and slash credit peel afterwards.

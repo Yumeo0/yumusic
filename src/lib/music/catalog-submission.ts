@@ -1,7 +1,9 @@
 import {
+	type CatalogMusicBrainzAlias,
 	catalogAliases,
 	MAX_CATALOG_ALIAS_LENGTH,
 	MAX_CATALOG_ALIASES,
+	readMusicBrainzAliases,
 } from "./catalog-aliases.ts";
 import {
 	CATALOG_METADATA_VERSION,
@@ -55,6 +57,7 @@ export type CatalogArtistSnapshot = {
 	name: string;
 	artistMbid?: string;
 	alternativeNames: string[];
+	musicbrainzAliases?: CatalogMusicBrainzAlias[];
 };
 
 export type CatalogChannelCheck = {
@@ -77,6 +80,14 @@ export type CatalogVideoSnapshot = {
 		recordingMbid?: string;
 		recordingSource?: "metadata" | "youtube_url";
 		recordingCandidates?: string[];
+		recordingAliases?: {
+			recordingMbid: string;
+			aliases: CatalogMusicBrainzAlias[];
+		};
+		artistAliases?: {
+			artistMbid: string;
+			aliases: CatalogMusicBrainzAlias[];
+		}[];
 	};
 	artists: CatalogArtistSnapshot[];
 	channelChecks: CatalogChannelCheck[];
@@ -121,13 +132,25 @@ export function readCatalogArtistSnapshot(
 	const name = text(row.name);
 	const artistMbid = mbid(row.artistMbid);
 	const alternativeNames = name && aliases(row.alternativeNames, name);
+	const musicbrainzAliases = readMusicBrainzAliases(
+		row.musicbrainzAliases,
+		"artist",
+	);
 	if (
 		!name ||
 		!alternativeNames ||
-		(row.artistMbid !== undefined && !artistMbid)
+		(row.artistMbid !== undefined && !artistMbid) ||
+		(row.musicbrainzAliases !== undefined &&
+			(!artistMbid || !musicbrainzAliases))
 	)
 		return;
-	return { youtubeId: row.youtubeId, name, artistMbid, alternativeNames };
+	return {
+		youtubeId: row.youtubeId,
+		name,
+		artistMbid,
+		alternativeNames,
+		musicbrainzAliases,
+	};
 }
 
 function readCredit(value: unknown): Credit | undefined {
@@ -227,6 +250,32 @@ export function readCatalogVideoSnapshot(
 			.map((credit) => [credit.channelId, credit]),
 	);
 	const artistIds = new Set(creditList.map(({ artistMbid }) => artistMbid));
+	let recordingAliases: CatalogVideoSnapshot["metadata"]["recordingAliases"];
+	if (metadata.recordingAliases !== undefined) {
+		const snapshot = record(metadata.recordingAliases);
+		const id = mbid(snapshot?.recordingMbid);
+		const names = readMusicBrainzAliases(snapshot?.aliases, "recording");
+		if (!id || !names || (recordingMbid && id !== recordingMbid)) return;
+		recordingAliases = { recordingMbid: id, aliases: names };
+	}
+	let artistAliases: CatalogVideoSnapshot["metadata"]["artistAliases"];
+	if (metadata.artistAliases !== undefined) {
+		if (
+			!Array.isArray(metadata.artistAliases) ||
+			metadata.artistAliases.length > 32
+		)
+			return;
+		artistAliases = [];
+		const seen = new Set<string>();
+		for (const value of metadata.artistAliases) {
+			const snapshot = record(value);
+			const id = mbid(snapshot?.artistMbid);
+			const names = readMusicBrainzAliases(snapshot?.aliases, "artist");
+			if (!id || !artistIds.has(id) || !names || seen.has(id)) return;
+			artistAliases.push({ artistMbid: id, aliases: names });
+			seen.add(id);
+		}
+	}
 	const artists: CatalogArtistSnapshot[] = [];
 	for (const value of row.artists) {
 		const artist = readCatalogArtistSnapshot(value);
@@ -268,6 +317,8 @@ export function readCatalogVideoSnapshot(
 			recordingSource:
 				recordingSource as CatalogVideoSnapshot["metadata"]["recordingSource"],
 			recordingCandidates: candidates ? (candidates as string[]) : undefined,
+			recordingAliases,
+			artistAliases,
 		},
 		artists,
 		channelChecks,

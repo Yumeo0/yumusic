@@ -1,4 +1,5 @@
 import { LruCache } from "../utils/lru-cache";
+import { proxiedFetch, USER_AGENT } from "../utils/tauri";
 import { trackCatalogActivity } from "./catalog-activity";
 import {
 	type MusicBrainzGet,
@@ -23,10 +24,7 @@ export type CatalogRecordingSearch = {
 	artists: string[];
 };
 type RecordingHint = { id: string; source: "youtube_url" | "metadata" };
-type FetchMusicBrainz = (
-	url: string,
-	options: RequestInit,
-) => Promise<Response>;
+type FetchMusicBrainz = (url: string, timeoutMs: number) => Promise<Response>;
 const linksCache = new LruCache<string, { ids: string[]; expiresAt: number }>(
 	5_000,
 );
@@ -36,13 +34,28 @@ const searchCache = new LruCache<string, { id?: string; expiresAt: number }>(
 const requestedLinks = new Map<string, Promise<void>>();
 const requestedSearches = new Map<string, Promise<void>>();
 const cacheMs = 5 * 60_000;
-let lastRequest = 0;
+const requestIntervalMs = 1_000;
+let nextRequestAt = 0;
 let cooldownUntil = 0;
 let queue = Promise.resolve();
 
+export function catalogMusicBrainzResumeAt() {
+	return cooldownUntil;
+}
+
+function musicBrainzRetryDelay(response: Response) {
+	const retryAfter = response.headers.get("Retry-After");
+	if (!retryAfter) return;
+	const seconds = Number(retryAfter);
+	const delay = Number.isFinite(seconds)
+		? seconds * 1_000
+		: Date.parse(retryAfter) - Date.now();
+	if (Number.isFinite(delay)) return Math.max(requestIntervalMs, delay);
+}
+
 export async function lookupRecordingLinks(
 	ids: readonly string[],
-	fetcher: FetchMusicBrainz = fetch,
+	fetcher: FetchMusicBrainz = fetchMusicBrainz,
 ) {
 	const videoByResource = new Map<string, string>();
 	const params = new URLSearchParams({ fmt: "json", inc: "recording-rels" });
@@ -59,9 +72,10 @@ export async function lookupRecordingLinks(
 		[...new Set(ids)].map((id) => [id, new Set<string>()]),
 	);
 	if (!recordings.size) return new Map<string, string[]>();
-	const response = await fetcher(`https://musicbrainz.org/ws/2/url?${params}`, {
-		signal: AbortSignal.timeout(4_000),
-	});
+	const response = await fetcher(
+		`https://musicbrainz.org/ws/2/url?${params}`,
+		4_000,
+	);
 	if (response.status !== 404) {
 		if (!response.ok)
 			throw new Error(`MusicBrainz returned ${response.status}`);
@@ -82,7 +96,7 @@ export async function lookupRecordingLinks(
 
 export async function searchRecordingBatch(
 	songs: readonly CatalogRecordingSearch[],
-	fetcher: FetchMusicBrainz = fetch,
+	fetcher: FetchMusicBrainz = fetchMusicBrainz,
 ) {
 	const params = new URLSearchParams({
 		fmt: "json",
@@ -96,7 +110,7 @@ export async function searchRecordingBatch(
 	});
 	const response = await fetcher(
 		`https://musicbrainz.org/ws/2/recording?${params}`,
-		{ signal: AbortSignal.timeout(4_000) },
+		4_000,
 	);
 	if (!response.ok) throw new Error(`MusicBrainz returned ${response.status}`);
 	const { count, recordings } = (await response.json()) as {
@@ -127,18 +141,33 @@ export async function searchRecordingBatch(
 	);
 }
 
-function enqueueMusicBrainzRequest<T>(work: () => Promise<T>) {
+function fetchMusicBrainz(url: string, timeoutMs: number) {
 	const result = queue.then(async () => {
 		if (Date.now() < cooldownUntil)
 			throw new Error("MusicBrainz request paused after a provider error");
-		const delay = Math.max(0, lastRequest + 1_000 - Date.now());
-		if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
-		lastRequest = Date.now();
-		try {
-			return await work();
-		} catch (error) {
-			cooldownUntil = Date.now() + 30_000;
-			throw error;
+		let retryAt = 0;
+		for (let attempt = 0; ; attempt++) {
+			const earliest = Math.max(nextRequestAt, retryAt);
+			for (
+				let delay = earliest - performance.now();
+				delay > 0;
+				delay = earliest - performance.now()
+			) {
+				await new Promise((resolve) => setTimeout(resolve, Math.ceil(delay)));
+			}
+			nextRequestAt = performance.now() + requestIntervalMs;
+			const response = await proxiedFetch(
+				url,
+				{ "User-Agent": USER_AGENT },
+				{ signal: AbortSignal.timeout(timeoutMs) },
+			);
+			if (response.status !== 429 && response.status !== 503) return response;
+			const retryDelay = musicBrainzRetryDelay(response);
+			if (attempt || retryDelay === undefined || retryDelay > 5_000) {
+				cooldownUntil = Date.now() + (retryDelay ?? 30_000);
+				throw new Error(`MusicBrainz returned ${response.status}`);
+			}
+			retryAt = performance.now() + retryDelay;
 		}
 	});
 	queue = result.then(
@@ -146,10 +175,6 @@ function enqueueMusicBrainzRequest<T>(work: () => Promise<T>) {
 		() => undefined,
 	);
 	return result;
-}
-
-function enqueueMusicBrainz(work: () => Promise<void>) {
-	return enqueueMusicBrainzRequest(work).catch(() => undefined);
 }
 
 const providerCache = new LruCache<
@@ -172,14 +197,15 @@ export const getCatalogMusicBrainz: MusicBrainzGet = async <T>(
 		return known.value as T | undefined;
 	const pending = providerRequests.get(key);
 	if (pending) return (await pending) as T | undefined;
-	const request = enqueueMusicBrainzRequest(async () => {
-		const response = await fetch(url, { signal: AbortSignal.timeout(5_000) });
-		if (!response.ok && !(allowMissing && response.status === 404))
-			throw new Error(`MusicBrainz returned ${response.status}`);
-		const value = response.ok ? ((await response.json()) as T) : undefined;
-		providerCache.set(key, { value, expiresAt: Date.now() + cacheMs });
-		return value;
-	}).finally(() => providerRequests.delete(key));
+	const request = fetchMusicBrainz(url, 5_000)
+		.then(async (response) => {
+			if (!response.ok && !(allowMissing && response.status === 404))
+				throw new Error(`MusicBrainz returned ${response.status}`);
+			const value = response.ok ? ((await response.json()) as T) : undefined;
+			providerCache.set(key, { value, expiresAt: Date.now() + cacheMs });
+			return value;
+		})
+		.finally(() => providerRequests.delete(key));
 	providerRequests.set(key, request);
 	return request;
 };
@@ -198,13 +224,14 @@ export function prefetchRecordingHints(
 		.filter((id) => !cachedLinks(id) && !requestedLinks.has(id))
 		.slice(0, recordingLinksBatchSize);
 	if (batch.length) {
-		const result = enqueueMusicBrainz(async () => {
-			const links = await trackCatalogActivity(batch, "musicbrainz", () =>
-				lookupRecordingLinks(batch),
-			);
-			for (const [id, ids] of links)
-				linksCache.set(id, { ids, expiresAt: Date.now() + cacheMs });
-		});
+		const result = trackCatalogActivity(batch, "musicbrainz", () =>
+			lookupRecordingLinks(batch),
+		)
+			.then((links) => {
+				for (const [id, ids] of links)
+					linksCache.set(id, { ids, expiresAt: Date.now() + cacheMs });
+			})
+			.catch(() => undefined);
 		for (const id of batch) {
 			requestedLinks.set(
 				id,
@@ -228,18 +255,17 @@ export function prefetchRecordingHints(
 			({ videoId }) => cachedLinks(videoId)?.length === 0,
 		);
 		if (!misses.length) return;
-		await enqueueMusicBrainz(async () => {
-			const matches = await trackCatalogActivity(
-				misses.map(({ videoId }) => videoId),
-				"musicbrainz",
-				() => searchRecordingBatch(misses),
-			);
+		const matches = await trackCatalogActivity(
+			misses.map(({ videoId }) => videoId),
+			"musicbrainz",
+			() => searchRecordingBatch(misses),
+		).catch(() => undefined);
+		if (matches)
 			for (const { videoId } of misses)
 				searchCache.set(videoId, {
 					id: matches.get(videoId),
 					expiresAt: Date.now() + cacheMs,
 				});
-		});
 	});
 	for (const { videoId } of search)
 		requestedSearches.set(

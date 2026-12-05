@@ -10,6 +10,7 @@ import {
 	getCatalogYouTubeVideo,
 } from "../youtube/catalog-source";
 import type { CatalogCredit } from "./catalog";
+import type { CatalogMusicBrainzAlias } from "./catalog-aliases";
 import { mbid } from "./musicbrainz";
 import type { SongArtistRole } from "./song-artist-role";
 import type {
@@ -48,6 +49,7 @@ export type CatalogArtistEntry = {
 	name: string;
 	musicbrainzId: string | null;
 	alternativeNames: string[];
+	musicbrainzAliases?: CatalogMusicBrainzAlias[] | null;
 	channels: {
 		channelId: string;
 		name: string;

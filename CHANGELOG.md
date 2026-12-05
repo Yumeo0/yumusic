@@ -6,7 +6,12 @@
 
 ### Improvements
 
+- Catalog details show MusicBrainz alias categories, locales, and primary names for recordings and artists.
+
 ### Bug fixes
+
+- Fixed catalog lookups missing YuMusic’s client identity. Developer Mode shows queued songs and retry times above the download queue.
+- Improved MusicBrainz matching for localized music videos that share a release link, credits, and runtime with a linked upload.
 
 ## [1.2.2] - 2026-12-02
 

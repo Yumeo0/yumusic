@@ -79,15 +79,21 @@ const contributorTypes: Record<string, string> = {
 	arranger: "arranger",
 	composer: "composer",
 	lyricist: "lyricist",
+	lyrics: "lyricist",
 	producer: "producer",
 	vocalist: "vocal",
 	vocals: "vocal",
+	ボーカル: "vocal",
+	作曲: "composer",
+	作詞: "lyricist",
+	編曲: "arranger",
+	プロデューサー: "producer",
 };
 
 function readContributorRoles(description: string) {
 	const credits = new Map<string, Set<string>>();
 	for (const [, labels, artist] of description.matchAll(
-		/^([^:\r\n]{1,160})\s*:\s*([^\r\n]{1,160})$/gm,
+		/^([^:：\r\n]{1,160})[ \t]*[:：][ \t]*([^\r\n]{1,160})$/gm,
 	)) {
 		const name = catalogIdentityKey(artist);
 		const roles = credits.get(name) ?? new Set<string>();
@@ -158,7 +164,9 @@ export function sourceSongAliases(
 			translation,
 			...localizations,
 			recording?.title,
-			...(recording?.aliases ?? []).map(({ name }) => name),
+			...(recording?.aliases ?? [])
+				.filter(({ type }) => type !== "Search hint")
+				.map(({ name }) => name),
 		],
 		song.title,
 	);
@@ -445,12 +453,120 @@ export async function readRecordingMetadataHint(
 	)[0];
 }
 
+type ReleaseUpload = {
+	source: SourceDetails;
+	getVideo: (id: string) => Promise<SourceDetails | null>;
+};
+
+function releasePage(description: string) {
+	const pages = new Map<string, string>();
+	for (const [, host, slug] of description.matchAll(
+		/^[ \t]*https:\/\/(bfan\.link|ffm\.to|(?:[\w-]+\.)?lnk\.to)\/([\w-]{3,100})\/?(?:[?#][^\s]*)?[ \t]*$/gim,
+	)) {
+		const title = slug.replace(/[-_]+/g, " ").trim();
+		if (title) pages.set(`https://${host.toLowerCase()}/${slug}`, title);
+	}
+	if (pages.size === 1) return pages.entries().next().value;
+}
+
+async function findReleaseUploadRecording(
+	get: MusicBrainzGet,
+	{ source, getVideo }: ReleaseUpload,
+	song: SourceSong,
+): Promise<RecordingResolution> {
+	const description = source.snippet?.description ?? "";
+	const page = releasePage(description);
+	const credits = readContributorRoles(description);
+	if (!page || !credits.size || !song.durationMs) return { status: "no_match" };
+	const [releaseUrl, title] = page;
+	const duration = `[${Math.max(1, song.durationMs - 1_000)} TO ${song.durationMs + 1_000}]`;
+	const result = await get<{ recordings?: MusicBrainzRecording[] }>(
+		"recording",
+		{
+			query: `+recording:${musicBrainzSearchValue(title)} +dur:${duration}`,
+			limit: "10",
+		},
+	);
+	if (!Array.isArray(result?.recordings))
+		throw new Error("MusicBrainz returned an invalid release recording search");
+	const matchesMetadata = (candidate: MusicBrainzRecording) =>
+		!!candidate.length &&
+		Math.abs(candidate.length - song.durationMs) <= 1_000 &&
+		recordingMatchesMetadata(
+			candidate,
+			title,
+			song.sourceTitle,
+			song.durationMs,
+		);
+	const candidates = new Set(
+		result.recordings.flatMap((candidate) =>
+			matchesMetadata(candidate) ? (mbid(candidate.id) ?? []) : [],
+		),
+	);
+	if (candidates.size > 3) return { status: "no_match" };
+	const matches: MusicBrainzRecording[] = [];
+	for (const id of candidates) {
+		const candidate = await get<MusicBrainzRecording>(
+			`recording/${id}`,
+			{
+				inc: `${recordingArtistIncludes}+url-rels`,
+			},
+			true,
+		);
+		if (!candidate || mbid(candidate.id) !== id || !matchesMetadata(candidate))
+			continue;
+		const ids = new Set(
+			candidate.relations?.flatMap(({ ended, url }) => {
+				const link = !ended && url?.resource && findYouTubeLink(url.resource);
+				return link && link.kind === "video" ? [link.id] : [];
+			}),
+		);
+		for (const linkedId of [...ids].slice(0, 3)) {
+			const linked = linkedId === source.id ? source : await getVideo(linkedId);
+			const linkedDuration = videoDurationMs(linked?.contentDetails?.duration);
+			if (
+				linked?.id !== linkedId ||
+				linked.status?.privacyStatus !== "public" ||
+				!linkedDuration ||
+				Math.abs(linkedDuration - song.durationMs) > 1_000
+			)
+				continue;
+			const otherDescription = linked.snippet?.description ?? "";
+			if (releasePage(otherDescription)?.[0] !== releaseUrl) continue;
+			const otherCredits = readContributorRoles(otherDescription);
+			if (
+				credits.size !== otherCredits.size ||
+				![...credits].every(([name, roles]) => {
+					const other = otherCredits.get(name);
+					return (
+						other?.size === roles.size &&
+						[...roles].every((role) => other.has(role))
+					);
+				})
+			)
+				continue;
+			matches.push(candidate);
+			break;
+		}
+	}
+	if (matches.length > 1)
+		return {
+			status: "ambiguous",
+			source: "metadata",
+			candidates: matches.map(({ id }) => id),
+		};
+	if (matches.length === 1)
+		return { status: "matched", source: "metadata", recording: matches[0] };
+	return { status: "no_match" };
+}
+
 export async function findPublicRecording(
 	get: MusicBrainzGet,
 	videoId: string,
 	song: SourceSong,
 	recordingHint?: string,
 	linkedIds?: readonly string[],
+	releaseUpload?: ReleaseUpload,
 ): Promise<RecordingResolution> {
 	let linkError: unknown;
 	const names = song.credits.map(({ name }) => name);
@@ -484,6 +600,14 @@ export async function findPublicRecording(
 	if (!song.credits.length || !song.durationMs) {
 		if (linkError) throw linkError;
 		return { status: "no_match" };
+	}
+	if (song.upload !== false && releaseUpload) {
+		const companion = await findReleaseUploadRecording(
+			get,
+			releaseUpload,
+			song,
+		);
+		if (companion.status !== "no_match") return companion;
 	}
 	// Artist names help rank search results, but MusicBrainz's recording index
 	// can omit localized artist aliases. Validate identities from returned credits.

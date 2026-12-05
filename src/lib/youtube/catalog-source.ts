@@ -32,7 +32,8 @@ export function rememberCatalogYouTubeVideo({
 		info.is_live ||
 		info.is_upcoming ||
 		info.is_post_live_dvr ||
-		playability_status?.status !== "OK" ||
+		(playability_status?.status !== "OK" &&
+			playability_status?.status !== "UNPLAYABLE") ||
 		!info.title
 	)
 		return;
@@ -63,15 +64,13 @@ export function getCatalogYouTubeVideo(
 	const request = getYoutubeClient()
 		.then(async (client) => {
 			const video = await client.getBasicInfo(videoId);
-			const { basic_info, playability_status } = video;
+			const { basic_info } = video;
 			if (
 				basic_info.is_private ||
 				basic_info.is_unlisted ||
 				basic_info.is_live ||
 				basic_info.is_upcoming ||
-				basic_info.is_post_live_dvr ||
-				playability_status?.status === "LOGIN_REQUIRED" ||
-				playability_status?.status === "UNPLAYABLE"
+				basic_info.is_post_live_dvr
 			)
 				return null;
 			const source =

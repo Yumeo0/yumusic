@@ -12,16 +12,21 @@ type ActiveCatalogSong = {
 	stages: CatalogActivityStage[];
 };
 
-export type CatalogQueueWait = { songCount: number } & (
-	| { reason: "account"; resumeAt?: never }
-	| { reason: "limit" | "retry"; resumeAt: number }
+export type CatalogRetryStage = CatalogActivityStage | "account";
+
+export type CatalogQueuedSong = { videoId: string; title?: string } & (
+	| { reason: "account" | "queued" }
+	| { reason: "limit"; resumeAt: number }
+	| { reason: "retry"; resumeAt: number; stage?: CatalogRetryStage }
 );
 
 const titles = new LruCache<string, string>(5_000);
 const active = new Map<string, Map<symbol, CatalogActivityStage>>();
+let queuedIds = new Set<string>();
 const listeners = new Set<() => void>();
-let snapshot: { songs: ActiveCatalogSong[]; wait?: CatalogQueueWait } = {
+let snapshot: { songs: ActiveCatalogSong[]; queue: CatalogQueuedSong[] } = {
 	songs: [],
+	queue: [],
 };
 
 function notifyActivity() {
@@ -38,14 +43,13 @@ function publishActivity() {
 	notifyActivity();
 }
 
-export function setCatalogQueueWait(wait?: CatalogQueueWait) {
-	if (
-		snapshot.wait?.reason === wait?.reason &&
-		snapshot.wait?.songCount === wait?.songCount &&
-		snapshot.wait?.resumeAt === wait?.resumeAt
-	)
-		return;
-	snapshot = { ...snapshot, wait };
+export function setCatalogQueuedSongs(queue: CatalogQueuedSong[] = []) {
+	if (!snapshot.queue.length && !queue.length) return;
+	queuedIds = new Set(queue.map(({ videoId }) => videoId));
+	snapshot = {
+		...snapshot,
+		queue: queue.map((song) => ({ ...song, title: titles.get(song.videoId) })),
+	};
 	notifyActivity();
 }
 
@@ -63,13 +67,16 @@ export function watchCatalogActivity(listener: () => void) {
 export function rememberCatalogActivityTitles(
 	songs: readonly { id: string; title?: string }[],
 ) {
-	let changed = false;
+	let activeChanged = false;
+	let queueChanged = false;
 	for (const { id, title } of songs) {
 		if (!title || titles.get(id) === title) continue;
 		titles.set(id, title);
-		if (active.has(id)) changed = true;
+		if (active.has(id)) activeChanged = true;
+		if (queuedIds.has(id)) queueChanged = true;
 	}
-	if (changed) publishActivity();
+	if (queueChanged) setCatalogQueuedSongs(snapshot.queue);
+	if (activeChanged) publishActivity();
 }
 
 export async function trackCatalogActivity<T>(

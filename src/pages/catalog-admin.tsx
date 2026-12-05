@@ -8,7 +8,10 @@ import {
 } from "lucide-react";
 import { type FormEvent, Fragment, useEffect, useState } from "react";
 import { Link, Navigate } from "react-router-dom";
-import { CatalogAliasField } from "@/components/song/catalog-alias-field";
+import {
+	CatalogAliasDetails,
+	CatalogAliasField,
+} from "@/components/song/catalog-alias-field";
 import { CatalogEditDialog } from "@/components/song/catalog-edit-dialog";
 import {
 	catalogListDraft,
@@ -898,7 +901,7 @@ function ArtistDetails({
 }: {
 	entry: Pick<
 		CatalogArtistEntry,
-		"id" | "name" | "alternativeNames" | "musicbrainzId"
+		"id" | "name" | "alternativeNames" | "musicbrainzId" | "musicbrainzAliases"
 	> & {
 		channelId?: string;
 	};
@@ -1010,6 +1013,12 @@ function ArtistDetails({
 					</div>
 				)}
 			</div>
+			{!linked && (
+				<CatalogAliasDetails
+					musicbrainzAliases={entry.musicbrainzAliases ?? undefined}
+					values={savedAliases}
+				/>
+			)}
 			{editing && (
 				<form
 					className="max-w-lg rounded-lg border border-border p-3"
