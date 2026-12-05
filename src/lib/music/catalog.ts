@@ -12,6 +12,7 @@ import {
 	CATALOG_METADATA_VERSION,
 	CATALOG_RECORDING_CREDIT_VERSION,
 	shouldCheckCatalogMatch,
+	uncheckedReleaseCredit,
 	unresolvedCatalogArtistChannel,
 } from "./catalog-policy";
 import { mbid } from "./musicbrainz";
@@ -236,6 +237,7 @@ function readTrack(row: TrackRow): CatalogTrack {
 			},
 		);
 	const highlight = row.music_catalog_highlights?.[0];
+	const titleMetadata = readSongTitleMetadata(row.title_metadata);
 	return {
 		videoId: row.youtube_id,
 		title: row.title,
@@ -246,19 +248,25 @@ function readTrack(row: TrackRow): CatalogTrack {
 		aliasesPending: !(
 			row.alternative_titles_override ?? row.alternative_titles
 		),
-		artistChannelsPending:
-			!!row.recording_mbid &&
-			row.music_catalog_song_credits.some(
-				({ channel_id, music_catalog_artists }) =>
-					unresolvedCatalogArtistChannel(channel_id, music_catalog_artists),
-			),
+		artistChannelsPending: row.music_catalog_song_credits.some(
+			({ credited_name, channel_id, music_catalog_artists }) =>
+				unresolvedCatalogArtistChannel(channel_id, music_catalog_artists) ||
+				(!row.edited_at &&
+					row.upload === false &&
+					uncheckedReleaseCredit(
+						credited_name,
+						channel_id,
+						music_catalog_artists?.musicbrainz_id,
+						titleMetadata?.checkedArtistCredits,
+					)),
+		),
 		artistCredit: row.artist_credit,
 		metadataVersion: row.metadata_version ?? undefined,
 		upload: row.upload ?? undefined,
 		recording: mbid(row.recording_mbid),
 		recordingCheckedAt: row.recording_checked_at ?? undefined,
 		editedAt: row.edited_at ?? undefined,
-		titleMetadata: readSongTitleMetadata(row.title_metadata),
+		titleMetadata,
 		classificationOverride: readSongClassification(row.classification_override),
 		artist: credits[0] ?? legacyArtist ?? undefined,
 		credits: credits.length ? credits : legacyArtist ? [legacyArtist] : [],
@@ -561,6 +569,18 @@ export async function getCatalogArtist(
 const submitted = new LruCache<string, number>(256);
 const recordingHintRetryMs = 4_000;
 let contributionsPausedUntil = 0;
+let discoveriesPausedUntil = 0;
+
+export function catalogContributionResumeAt(followup = false) {
+	return followup
+		? contributionsPausedUntil
+		: Math.max(contributionsPausedUntil, discoveriesPausedUntil);
+}
+
+export function isCatalogFollowup(target: CatalogBrowseTarget) {
+	return "videoId" in target && !!cachedCatalogTrack(target.videoId);
+}
+
 type ContributionStatus =
 	| "accepted"
 	| "cached"
@@ -584,7 +604,7 @@ async function contribute(
 ): Promise<ContributionStatus | "paused" | undefined> {
 	if (getYouTubeSyncAccount().status !== "ready" || signal?.aborted) return;
 	if (
-		Date.now() < contributionsPausedUntil &&
+		Date.now() < catalogContributionResumeAt(isCatalogFollowup(body)) &&
 		!("highlight" in body && body.highlight)
 	)
 		return "paused";
@@ -598,7 +618,7 @@ async function contribute(
 		"videoId" in body
 			? `${session.user.id}:video:${body.videoId}:${body.recordingHint ? "recording" : (body.highlight?.analyzer ?? "metadata")}`
 			: `${session.user.id}:artist:${body.channelId}`;
-	if ((submitted.get(key) ?? 0) > Date.now()) return;
+	if ((submitted.get(key) ?? 0) > Date.now()) return "pending";
 	submitted.set(key, Date.now() + missMs);
 	const { data, error: contributionError } = await supabase.functions.invoke<{
 		status: ContributionStatus;
@@ -616,17 +636,27 @@ async function contribute(
 		const response = contributionError.context;
 		if (response.status === 429 || response.status === 503) {
 			const details = (await response.json().catch(() => undefined)) as
-				| { status?: string }
+				| { status?: string; followup?: boolean }
 				| undefined;
-			if (
-				Date.now() >= contributionsPausedUntil &&
-				details?.status === "youtube_key_unconfigured"
-			)
+			if (response.status === 429) {
+				const retryAfter = Number(response.headers.get("Retry-After"));
+				const resumeAt =
+					Date.now() +
+					(Number.isFinite(retryAfter) && retryAfter > 0
+						? Math.min(retryAfter, 3600) * 1_000
+						: 60_000);
+				if (details?.followup) contributionsPausedUntil = resumeAt;
+				else discoveriesPausedUntil = resumeAt;
+				return "paused";
+			}
+			if (details?.status === "youtube_key_unconfigured") {
 				console.warn(
 					"[music-catalog] Set YOUTUBE_DATA_API_KEY in Supabase to enable catalog contributions.",
 				);
-			contributionsPausedUntil = Date.now() + 60_000;
-			return "paused";
+				contributionsPausedUntil = Date.now() + 60_000;
+				return "paused";
+			}
+			return "pending";
 		}
 	}
 	if (!contributionError && data) {

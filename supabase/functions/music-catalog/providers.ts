@@ -49,7 +49,7 @@ type SourceDetails = {
 };
 type YouTubeSourceFilter = "id" | "forHandle" | "forUsername";
 
-type Credit = {
+export type Credit = {
 	name: string;
 	channelId?: string;
 	artistMbid?: string;
@@ -150,8 +150,13 @@ function localizedTitles(source: SourceDetails) {
 }
 
 export function sourceArtistAliases(source: SourceDetails, name: string) {
+	const title = source.snippet?.title ?? "";
+	// Auto-generated Topic channels localize the channel label along with the artist.
+	const localizations = /\s+-\s+Topic$/i.test(title)
+		? []
+		: localizedTitles(source);
 	return catalogAliases(
-		[source.snippet?.title ?? "", ...localizedTitles(source)].flatMap((title) =>
+		[title, ...localizations].flatMap((title) =>
 			artistNameVariants(title.replace(/\s+-\s+Topic$/i, "")),
 		),
 		name,
@@ -324,29 +329,59 @@ type MusicBrainzGet = <T>(
 	allowMissing?: boolean,
 ) => Promise<T | undefined>;
 
+type MusicBrainzArtist = {
+	id?: string;
+	name?: string;
+	"sort-name"?: string;
+	aliases?: { name?: string; type?: string | null }[];
+};
+
+function musicBrainzArtistNames(artist: MusicBrainzArtist) {
+	return [
+		artist.name,
+		...(artist.aliases ?? [])
+			.filter(({ type }) => type === "Artist name")
+			.map(({ name }) => name),
+	].filter((name): name is string => !!name);
+}
+
 export function musicBrainzProvider(
 	reserve: () => Promise<boolean>,
 	userAgent: string,
 ): MusicBrainzGet {
 	return async (path, params, allowMissing) => {
-		let reserved = false;
-		for (let attempt = 0; attempt < 8 && !reserved; attempt++) {
-			if (attempt) await new Promise((resolve) => setTimeout(resolve, 200));
-			reserved = await reserve();
-		}
-		if (!reserved) throw new Error("MusicBrainz request budget is busy");
 		const query = new URLSearchParams({ ...params, fmt: "json" });
-		const response = await fetch(
-			`https://musicbrainz.org/ws/2/${path}?${query}`,
-			{
-				headers: { "User-Agent": userAgent },
-				signal: AbortSignal.timeout(3_500),
-			},
-		);
-		if (allowMissing && response.status === 404) return;
-		if (!response.ok)
-			throw new Error(`MusicBrainz responded with ${response.status}`);
-		return await response.json();
+		if (params.inc) query.set("inc", params.inc.replaceAll("+", " "));
+		for (let attempt = 0; ; attempt++) {
+			let reserved = false;
+			for (let check = 0; check < 8 && !reserved; check++) {
+				if (check) await new Promise((resolve) => setTimeout(resolve, 200));
+				reserved = await reserve();
+			}
+			if (!reserved) throw new Error("MusicBrainz request budget is busy");
+			const response = await fetch(
+				`https://musicbrainz.org/ws/2/${path}?${query}`,
+				{
+					headers: { Accept: "application/json", "User-Agent": userAgent },
+					signal: AbortSignal.timeout(3_500),
+				},
+			);
+			if (allowMissing && response.status === 404) return;
+			if (response.ok) return await response.json();
+			const retry = response.headers.get("Retry-After");
+			const delay = retry === null ? 1_500 : Number(retry) * 1_000;
+			if (
+				response.status !== 503 ||
+				attempt ||
+				!Number.isFinite(delay) ||
+				delay > 2_500
+			)
+				throw new Error(`MusicBrainz responded with ${response.status}`);
+			await response.body?.cancel();
+			await new Promise((resolve) =>
+				setTimeout(resolve, Math.max(delay, 1_100)),
+			);
+		}
 	};
 }
 
@@ -456,12 +491,23 @@ export function reconcileRecordingCredits(
 		recording,
 		song.credits.map(({ name }) => name),
 	);
+	return reconcileSongCredits({
+		...song,
+		credits: song.credits.map((credit, index) => ({
+			...credit,
+			artistMbid: matches[index]?.id ?? credit.artistMbid,
+		})),
+	});
+}
+
+export function reconcileSongCredits(
+	song: SourceSong & { titleMetadata: SongTitleMetadata },
+) {
 	const groups = new Map<string | number, Credit[]>();
 	for (const [index, credit] of song.credits.entries()) {
-		const artistMbid = matches[index]?.id;
-		const key = artistMbid ?? index;
+		const key = credit.artistMbid ?? index;
 		const group = groups.get(key) ?? [];
-		group.push(artistMbid ? { ...credit, artistMbid } : credit);
+		group.push(credit);
 		groups.set(key, group);
 	}
 
@@ -568,20 +614,26 @@ export async function findMusicBrainzArtistChannel(
 		value: string,
 		filter: YouTubeSourceFilter,
 	) => Promise<SourceDetails | undefined>,
+	requireNameMatch = false,
 ) {
-	const artist = await get<{
-		id?: string;
-		name?: string;
-		aliases?: { name?: string }[];
-		relations?: {
-			type?: string;
-			ended?: boolean;
-			url?: { resource?: string };
-		}[];
-	}>(`artist/${id}`, { inc: "url-rels+aliases" }, true);
+	const artist = await get<
+		MusicBrainzArtist & {
+			relations?: {
+				type?: string;
+				ended?: boolean;
+				url?: { resource?: string };
+			}[];
+		}
+	>(`artist/${id}`, { inc: "url-rels+aliases" }, true);
 	if (!artist) return;
 	if (mbid(artist.id) !== id)
 		throw new Error("MusicBrainz returned a different artist");
+	const artistNames = musicBrainzArtistNames(artist);
+	const artistKeys = new Set(
+		[...artistNames, artist["sort-name"] ?? ""]
+			.map(catalogIdentityKey)
+			.filter(Boolean),
+	);
 
 	// Artist pages use YouTube Music. An artist can also have a separate video channel.
 	for (const type of ["youtube music", "youtube"]) {
@@ -598,6 +650,7 @@ export async function findMusicBrainzArtistChannel(
 		}
 		if (references.size > 4) return;
 		const verified = new Map<string, SourceDetails>();
+		let verifiedReferences = 0;
 		for (const source of await Promise.all(
 			[...references.values()].map(({ value, filter }) =>
 				fetchChannel(value, filter),
@@ -607,11 +660,26 @@ export async function findMusicBrainzArtistChannel(
 				source &&
 				source.status?.privacyStatus === "public" &&
 				channelIdPattern.test(source.id)
-			)
+			) {
+				verifiedReferences++;
 				verified.set(source.id, source);
+			}
 		}
-		if (verified.size > 1) return;
-		const channel = verified.values().next().value;
+		const candidates = [...verified.values()];
+		const byName = candidates.filter((source) =>
+			[source.snippet?.title, ...localizedTitles(source)].some((name) =>
+				artistKeys.has(catalogIdentityKey(catalogArtistName(name))),
+			),
+		);
+		const options =
+			requireNameMatch ||
+			candidates.length > 1 ||
+			(references.size > 1 && verifiedReferences !== references.size)
+				? byName
+				: candidates;
+		if (options.length > 1 || (candidates.length > 1 && !options.length))
+			return;
+		const channel = options[0];
 		if (!channel) continue;
 		const name = catalogArtistName(channel.snippet?.title);
 		if (!name) return;
@@ -619,13 +687,45 @@ export async function findMusicBrainzArtistChannel(
 			youtubeId: channel.id,
 			name,
 			alternativeNames: catalogAliases(
-				[
-					...sourceArtistAliases(channel, name),
-					artist.name,
-					...(artist.aliases ?? []).map((alias) => alias.name),
-				],
+				[...sourceArtistAliases(channel, name), ...artistNames],
 				name,
 			),
 		};
 	}
+}
+
+export async function findReleaseCreditChannel(
+	get: MusicBrainzGet,
+	name: string,
+	fetchChannel: Parameters<typeof findMusicBrainzArtistChannel>[2],
+) {
+	const nameQuery = searchValue(name);
+	const result = await get<{ artists?: MusicBrainzArtist[] }>("artist", {
+		query: `artist:${nameQuery} OR alias:${nameQuery}`,
+		limit: "20",
+	});
+	if (!Array.isArray(result?.artists))
+		throw new Error("MusicBrainz returned an invalid artist search");
+	const key = catalogIdentityKey(name);
+	const matches = new Set(
+		result.artists.flatMap((artist) => {
+			const id = mbid(artist.id);
+			return id &&
+				musicBrainzArtistNames(artist).some(
+					(label) => catalogIdentityKey(label) === key,
+				)
+				? [id]
+				: [];
+		}),
+	);
+	const artistMbid =
+		matches.size === 1 ? matches.values().next().value : undefined;
+	if (!artistMbid) return;
+	const channel = await findMusicBrainzArtistChannel(
+		get,
+		artistMbid,
+		fetchChannel,
+		true,
+	);
+	return channel && { ...channel, artistMbid };
 }

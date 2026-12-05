@@ -4,9 +4,11 @@ import {
 	CATALOG_METADATA_VERSION,
 	CATALOG_RECORDING_CREDIT_VERSION,
 	shouldCheckCatalogMatch,
+	uncheckedReleaseCredit,
 	unresolvedCatalogArtistChannel,
 } from "../../../src/lib/music/catalog-policy.ts";
 import { mbid } from "../../../src/lib/music/musicbrainz.ts";
+import { catalogIdentityKey } from "../../../src/lib/music/recording-match.ts";
 import { readSongTitleMetadata } from "../../../src/lib/music/song-title-metadata.ts";
 import type { Database } from "../../../src/lib/sync/database.types.ts";
 import { isCatalogAdmin } from "../_shared/catalog-admin.ts";
@@ -17,11 +19,13 @@ import {
 	findMusicBrainzArtistChannel,
 	findPublicArtist,
 	findPublicRecording,
+	findReleaseCreditChannel,
 	musicBrainzProvider,
 	readPublicRecording,
 	readSourceSong,
 	readTiming,
 	reconcileRecordingCredits,
+	reconcileSongCredits,
 	sourceArtistAliases,
 	sourceSongAliases,
 	type Timing,
@@ -60,6 +64,22 @@ const cors = {
 const reply = (status: number, body: unknown) =>
 	Response.json(body, { status, headers: cors });
 
+function catalogRateLimited(followup: boolean) {
+	const hour = 60 * 60_000;
+	const seconds = Math.ceil((hour - (Date.now() % hour)) / 1_000);
+	return Response.json(
+		{ status: "rate_limited", followup },
+		{
+			status: 429,
+			headers: {
+				...cors,
+				"Retry-After": String(seconds),
+				"Access-Control-Expose-Headers": "Retry-After",
+			},
+		},
+	);
+}
+
 const musicBrainz = musicBrainzProvider(async () => {
 	const { data, error } = await admin.rpc(
 		"reserve_music_catalog_provider_slot",
@@ -72,17 +92,19 @@ function requireSuccess(result: { error: unknown }) {
 	if (result.error) throw result.error;
 }
 
-async function allowWork(userId: string) {
+async function allowWork(userId: string, followup = false) {
 	const result = await admin.rpc("allow_music_catalog_submission", {
 		p_user_id: userId,
+		p_followup: followup,
 	});
 	requireSuccess(result);
 	return result.data === true;
 }
 
 const artistChannelCreditColumns =
-	"channel_id,music_catalog_artists(musicbrainz_id,youtube_checked_at,music_catalog_artist_channels(verified_at))";
+	"credited_name,channel_id,music_catalog_artists(musicbrainz_id,youtube_checked_at,music_catalog_artist_channels(verified_at))";
 type ArtistChannelCredit = {
+	credited_name: string;
 	channel_id: string | null;
 	music_catalog_artists: Parameters<typeof unresolvedCatalogArtistChannel>[1];
 };
@@ -101,15 +123,21 @@ function pendingArtistChannels(credits: ArtistChannelCredit[]) {
 	];
 }
 
-async function resolveOneArtistChannel(artistIds: string[], key: string) {
-	try {
-		for (const id of artistIds) {
+const artistLookupsPerRequest = 2;
+
+async function resolveArtistChannels(artistIds: string[], key: string) {
+	let pending = artistIds.length > artistLookupsPerRequest;
+	for (const id of artistIds.slice(0, artistLookupsPerRequest)) {
+		try {
 			const job = await admin.rpc("claim_music_catalog_job", {
 				p_kind: "musicbrainz_artist",
 				p_key: id,
 			});
 			requireSuccess(job);
-			if (!job.data) continue;
+			if (!job.data) {
+				pending = true;
+				continue;
+			}
 			try {
 				const channel = await findMusicBrainzArtistChannel(
 					musicBrainz,
@@ -131,11 +159,16 @@ async function resolveOneArtistChannel(artistIds: string[], key: string) {
 					p_token: job.data,
 				});
 			}
-			return;
+		} catch (error) {
+			pending = true;
+			console.warn(
+				"[music-catalog] Artist channel lookup pending",
+				id,
+				error instanceof Error ? error.message : "Database operation failed",
+			);
 		}
-	} catch {
-		// A provider failure leaves the channel lookup eligible for a later retry.
 	}
+	return pending;
 }
 
 async function submitVideo(
@@ -149,13 +182,26 @@ async function submitVideo(
 	const result = await admin
 		.from("music_catalog_songs")
 		.select(
-			`metadata_version,title_metadata,alternative_titles,alternative_titles_override,recording_mbid,recording_checked_at,recording_source,verified_at,edited_at,music_catalog_song_credits(${artistChannelCreditColumns})`,
+			`upload,metadata_version,title_metadata,alternative_titles,alternative_titles_override,recording_mbid,recording_checked_at,recording_source,verified_at,edited_at,music_catalog_song_credits(${artistChannelCreditColumns})`,
 		)
 		.eq("youtube_id", id)
 		.maybeSingle();
 	requireSuccess(result);
 	const existing = result.data;
 	const savedTitle = readSongTitleMetadata(existing?.title_metadata);
+	const checkedArtistCredits = new Set(savedTitle?.checkedArtistCredits);
+	const existingCredits = existing?.music_catalog_song_credits ?? [];
+	const needsCreditArtists =
+		existing?.upload === false &&
+		!existing.edited_at &&
+		existingCredits.some((credit) =>
+			uncheckedReleaseCredit(
+				credit.credited_name,
+				credit.channel_id,
+				credit.music_catalog_artists?.musicbrainz_id,
+				savedTitle?.checkedArtistCredits,
+			),
+		);
 	const needsMetadata =
 		!savedTitle ||
 		(!existing?.edited_at &&
@@ -186,17 +232,26 @@ async function submitVideo(
 		)
 			timing = undefined;
 	}
-	const pendingArtists =
-		existing?.verified_at && existing.recording_mbid
-			? pendingArtistChannels(existing.music_catalog_song_credits)
-			: [];
-	const needsVideo = needsMetadata || needsAliases || needsRecording || timing;
+	const pendingArtists = existing?.verified_at
+		? pendingArtistChannels(existingCredits)
+		: [];
+	const needsVideo =
+		needsMetadata ||
+		needsAliases ||
+		needsRecording ||
+		needsCreditArtists ||
+		timing;
 	if (!needsVideo && !pendingArtists.length)
 		return reply(200, { status: "cached" });
-	if (!(await allowWork(userId))) return reply(429, { status: "rate_limited" });
+	const followup =
+		!!existing?.verified_at &&
+		(needsRecording || needsCreditArtists || pendingArtists.length > 0);
+	if (!(await allowWork(userId, followup))) return catalogRateLimited(followup);
 	if (!needsVideo) {
-		await resolveOneArtistChannel(pendingArtists, key);
-		return reply(200, { status: "accepted" });
+		const pending = await resolveArtistChannels(pendingArtists, key);
+		return reply(pending ? 202 : 200, {
+			status: pending ? "artist_pending" : "accepted",
+		});
 	}
 	const publicVideo = await fetchPublicSource("videos", id, key);
 	if (!publicVideo) {
@@ -238,9 +293,68 @@ async function submitVideo(
 	}
 	const recording =
 		resolution?.status === "matched" ? resolution.recording : undefined;
-	const reconciled = recording
-		? reconcileRecordingCredits(song, recording)
-		: song;
+	// Artist identities can be confirmed even when the recording is unavailable.
+	const knownCredits = new Map(
+		existingCredits.map((credit) => [
+			catalogIdentityKey(credit.credited_name),
+			credit,
+		]),
+	);
+	const seeded = {
+		...song,
+		credits: song.credits.map((credit) => {
+			const prior = knownCredits.get(catalogIdentityKey(credit.name));
+			return {
+				...credit,
+				channelId: credit.channelId ?? prior?.channel_id ?? undefined,
+				artistMbid: mbid(prior?.music_catalog_artists?.musicbrainz_id),
+			};
+		}),
+	};
+	let reconciled = recording
+		? reconcileRecordingCredits(seeded, recording)
+		: reconcileSongCredits(seeded);
+	const resolvedChannels = [];
+	let fallbackPending = false;
+	if (
+		song.upload === false &&
+		!existing?.edited_at &&
+		(!existing?.recording_mbid || recording)
+	) {
+		const candidates = reconciled.credits
+			.filter(
+				({ name, channelId, artistMbid }) =>
+					!channelId &&
+					!artistMbid &&
+					!checkedArtistCredits.has(catalogIdentityKey(name)),
+			)
+			.sort(
+				(a, b) => Number(b.role === "featured") - Number(a.role === "featured"),
+			);
+		fallbackPending = candidates.length > artistLookupsPerRequest;
+		for (const credit of candidates.slice(0, artistLookupsPerRequest)) {
+			try {
+				const match = await findReleaseCreditChannel(
+					musicBrainz,
+					credit.name,
+					(value, filter) => fetchPublicSource("channels", value, key, filter),
+				);
+				checkedArtistCredits.add(catalogIdentityKey(credit.name));
+				if (match) {
+					credit.artistMbid = match.artistMbid;
+					resolvedChannels.push(match);
+				}
+			} catch (error) {
+				fallbackPending = true;
+				console.warn(
+					"[music-catalog] Release credit lookup pending",
+					id,
+					error instanceof Error ? error.message : "Database operation failed",
+				);
+			}
+		}
+		if (resolvedChannels.length) reconciled = reconcileSongCredits(reconciled);
+	}
 	let trusted = catalogAdmin || trustedContributors.has(userId);
 	if (timing && !trusted) {
 		const result = await admin.rpc("catalog_is_trusted_user", {
@@ -251,13 +365,19 @@ async function submitVideo(
 	}
 	const metadata =
 		(!needsRecording || !existing?.recording_mbid || !!recording) &&
-		(needsMetadata || needsAliases || resolution || !existing?.verified_at)
+		(needsMetadata ||
+			needsAliases ||
+			resolution ||
+			!existing?.verified_at ||
+			checkedArtistCredits.size !==
+				(savedTitle?.checkedArtistCredits?.length ?? 0))
 			? {
 					title: song.title,
 					upload: song.upload,
 					metadataVersion: CATALOG_METADATA_VERSION,
 					titleMetadata: {
 						...reconciled.titleMetadata,
+						checkedArtistCredits: [...checkedArtistCredits].slice(-32),
 						recordingCreditVersion: resolution
 							? CATALOG_RECORDING_CREDIT_VERSION
 							: savedTitle?.recordingCreditVersion,
@@ -284,18 +404,33 @@ async function submitVideo(
 				p_trusted: trusted,
 			}),
 		);
-	if (recording) {
+	for (const channel of resolvedChannels)
+		requireSuccess(
+			await admin.rpc("save_music_catalog_musicbrainz_channel", {
+				p_artist_mbid: channel.artistMbid,
+				p_youtube_id: channel.youtubeId,
+				p_name: channel.name,
+				p_alternative_names: channel.alternativeNames,
+			}),
+		);
+	let channelsPending = false;
+	if (metadata) {
 		const credits = await admin
 			.from("music_catalog_song_credits")
 			.select(artistChannelCreditColumns)
 			.eq("youtube_id", id);
-		if (!credits.error)
-			await resolveOneArtistChannel(pendingArtistChannels(credits.data), key);
+		requireSuccess(credits);
+		channelsPending = await resolveArtistChannels(
+			pendingArtistChannels(credits.data ?? []),
+			key,
+		);
 	} else if (pendingArtists.length) {
-		await resolveOneArtistChannel(pendingArtists, key);
+		channelsPending = await resolveArtistChannels(pendingArtists, key);
 	}
 	if (needsRecording && !resolution)
 		return reply(202, { status: "recording_pending" });
+	if (channelsPending || fallbackPending)
+		return reply(202, { status: "artist_pending" });
 	return reply(200, { status: "accepted" });
 }
 
@@ -320,7 +455,7 @@ async function submitArtist(id: string, userId: string, key: string) {
 			(!existingMatch && shouldCheckCatalogMatch(existing?.checked_at)));
 	if (existing?.verified_at && !needsAliases && !needsMatch)
 		return reply(200, { status: "cached" });
-	if (!(await allowWork(userId))) return reply(429, { status: "rate_limited" });
+	if (!(await allowWork(userId))) return catalogRateLimited(false);
 	const artist = await fetchPublicSource("channels", id, key);
 	if (!artist) {
 		requireSuccess(

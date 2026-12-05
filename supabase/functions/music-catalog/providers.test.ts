@@ -9,6 +9,7 @@ import {
 	findMusicBrainzArtistChannel,
 	findPublicArtist,
 	findPublicRecording,
+	findReleaseCreditChannel,
 	readSourceSong,
 	readTiming,
 	reconcileRecordingCredits,
@@ -215,6 +216,22 @@ test("catalog artist aliases keep localized and original names without group bra
 		"Sakamata Chloe",
 	]);
 	expect(sourceArtistAliases(source, title)).toContain("沙花叉クロヱ");
+});
+
+test("translated Topic labels do not become artist aliases", () => {
+	expect(
+		sourceArtistAliases(
+			{
+				id: channelId,
+				snippet: { title: "PSYQUI - Topic" },
+				localizations: {
+					el: { title: "PSYQUI - Θέμα" },
+					ja: { title: "PSYQUI - トピック" },
+				},
+			},
+			"PSYQUI",
+		),
+	).toEqual([]);
 });
 
 test("catalog song aliases keep parsed, localized, and matched recording titles", () => {
@@ -559,6 +576,101 @@ test("private channels and multiple distinct public identities do not create an 
 			})),
 		).toBeUndefined();
 	}
+});
+
+test("a named channel disambiguates two active YouTube links for a recorded artist", async () => {
+	const official = "UCJHX-1yVUoTXcLKBoRgSjMw";
+	const other = "UCY8w8Pp9nwDVQ67jQC9f8IA";
+	const get = provider(() => ({
+		id: artistId,
+		name: "Such",
+		relations: [official, other].map((id) => ({
+			type: "youtube",
+			url: { resource: `https://www.youtube.com/channel/${id}` },
+		})),
+	}));
+	const fetchChannel = async (id: string) => ({
+		id,
+		status: { privacyStatus: "public" },
+		snippet: { title: id === official ? "Such - Topic" : "lunatic" },
+	});
+	const result = await findMusicBrainzArtistChannel(
+		get,
+		artistId,
+		fetchChannel,
+	);
+	expect(result?.youtubeId).toBe(official);
+	expect(
+		await findMusicBrainzArtistChannel(get, artistId, async (id) =>
+			id === official ? undefined : fetchChannel(id),
+		),
+	).toBeUndefined();
+});
+
+test("release credits without a MusicBrainz recording require a unique artist and a corroborating channel name", async () => {
+	const artist = {
+		id: artistId,
+		name: "重音テト",
+		aliases: [{ name: "Kasane Teto", type: "Artist name" }],
+		relations: [
+			{
+				type: "youtube music",
+				url: { resource: `https://music.youtube.com/channel/${channelId}` },
+			},
+		],
+	};
+	const get = provider((path) =>
+		path === "artist" ? { artists: [artist] } : artist,
+	);
+	const channel = (title: string) => async () => ({
+		id: channelId,
+		status: { privacyStatus: "public" },
+		snippet: { title },
+	});
+	expect(
+		await findReleaseCreditChannel(
+			get,
+			"重音テト",
+			channel("Kasane Teto - Topic"),
+		),
+	).toMatchObject({ artistMbid: artistId, youtubeId: channelId });
+	expect(
+		await findReleaseCreditChannel(
+			get,
+			"重音テト",
+			channel("Different artist"),
+		),
+	).toBeUndefined();
+	const ambiguous = provider(() => ({
+		artists: [artist, { ...artist, id: anotherId }],
+	}));
+	expect(
+		await findReleaseCreditChannel(
+			ambiguous,
+			"重音テト",
+			channel("Kasane Teto"),
+		),
+	).toBeUndefined();
+	const yamiagari = {
+		...artist,
+		name: "夜未アガリ",
+		"sort-name": "Yamiagari",
+		aliases: [],
+	};
+	const getYamiagari = provider((path) =>
+		path === "artist" ? { artists: [yamiagari] } : yamiagari,
+	);
+	expect(
+		await findReleaseCreditChannel(
+			getYamiagari,
+			"夜未アガリ",
+			channel("Yamiagari"),
+		),
+	).toMatchObject({
+		artistMbid: artistId,
+		youtubeId: channelId,
+		alternativeNames: ["夜未アガリ"],
+	});
 });
 
 test("timing submissions require a supported analyzer and cue within the media bounds", () => {

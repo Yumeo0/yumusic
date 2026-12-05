@@ -12,6 +12,7 @@ select pg_temp.assert_catalog(not has_schema_privilege('authenticated', 'music_c
 select pg_temp.assert_catalog(not has_function_privilege('anon', 'public.claim_music_catalog_job(text,text)', 'execute'), 'anonymous lease access');
 select pg_temp.assert_catalog(not has_function_privilege('authenticated', 'public.publish_music_catalog_video(text,jsonb,jsonb,boolean)', 'execute'), 'authenticated publish access');
 select pg_temp.assert_catalog(not has_function_privilege('authenticated', 'public.withdraw_music_catalog_video(text)', 'execute'), 'authenticated withdrawal access');
+select pg_temp.assert_catalog(not has_function_privilege('authenticated', 'public.allow_music_catalog_submission(uuid,boolean)', 'execute'), 'authenticated quota reservation access');
 
 select set_config('test.catalog_user', gen_random_uuid()::text, true);
 insert into auth.users (id) values (current_setting('test.catalog_user')::uuid);
@@ -36,6 +37,13 @@ begin
     perform pg_temp.assert_catalog(public.allow_music_catalog_submission(current_setting('test.catalog_user')::uuid), 'submission quota denied too early');
   end loop;
   perform pg_temp.assert_catalog(not public.allow_music_catalog_submission(current_setting('test.catalog_user')::uuid), 'account submission limit ignored');
+  for i in 1..20 loop
+    perform pg_temp.assert_catalog(public.allow_music_catalog_submission(current_setting('test.catalog_user')::uuid, true), 'verified follow-up denied too early');
+  end loop;
+  perform pg_temp.assert_catalog(not public.allow_music_catalog_submission(current_setting('test.catalog_user')::uuid, true), 'follow-up quota ignored');
+  update music_catalog_private.provider_limits set requests = 1000 where provider = 'youtube';
+  perform pg_temp.assert_catalog(not public.allow_music_catalog_submission(gen_random_uuid(), true), 'follow-up bypassed the global daily limit');
+  update music_catalog_private.provider_limits set requests = 60 where provider = 'youtube';
 end;
 $$;
 

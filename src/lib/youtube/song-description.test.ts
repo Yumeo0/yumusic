@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { Session } from "@supabase/supabase-js";
 import * as catalog from "@/lib/music/catalog";
+import { createCatalogBrowseContributions } from "@/lib/music/catalog-browse";
 import type { Song } from "@/lib/music/song";
 import { applySongEnrichment } from "@/lib/music/song-enrichment";
 import { deriveSongTitleMetadata } from "@/lib/music/song-title-metadata";
@@ -206,6 +207,60 @@ test("browsing queues uncached plain songs and artist channels after the sync ac
 	} finally {
 		enrichment.cancel();
 		for (const spy of [tracks, artists, match, submit]) spy.mockRestore();
+		if (!windowDescriptor) Reflect.deleteProperty(globalThis, "window");
+	}
+});
+
+test("a full catalog quota preserves queued songs and retries after the reset", async () => {
+	const ids = ["BrowseSong1", "BrowseSong2"];
+	const windowDescriptor = Object.getOwnPropertyDescriptor(
+		globalThis,
+		"window",
+	);
+	if (!windowDescriptor)
+		Object.defineProperty(globalThis, "window", {
+			value: new EventTarget(),
+			configurable: true,
+		});
+	watchAccount.mockImplementation((onChange) => {
+		onChange({ user: { id: "browse-owner" } } as Session);
+		return () => undefined;
+	});
+	const matches = spyOn(
+		youtubeAccount,
+		"matchesYouTubeAccount",
+	).mockReturnValue(true);
+	let resumeAt = 0;
+	const cooldown = spyOn(
+		catalog,
+		"catalogContributionResumeAt",
+	).mockImplementation(() => resumeAt);
+	const complete = Promise.withResolvers<void>();
+	const submitted: unknown[] = [];
+	const submit = spyOn(
+		catalog,
+		"contributeCatalogBrowseTarget",
+	).mockImplementation(async (target) => {
+		submitted.push(target);
+		if (submitted.length === 1) {
+			resumeAt = Date.now() + 10;
+			return "paused";
+		}
+		if (submitted.length === 3) complete.resolve();
+		return "unavailable";
+	});
+	const contributions = createCatalogBrowseContributions(() => undefined);
+	try {
+		contributions.add(ids.map((videoId) => ({ videoId })));
+		await complete.promise;
+		expect(submitted).toEqual([
+			{ videoId: ids[0] },
+			{ videoId: ids[0] },
+			{ videoId: ids[1] },
+		]);
+	} finally {
+		contributions.cancel();
+		for (const spy of [matches, cooldown, submit]) spy.mockRestore();
 		if (!windowDescriptor) Reflect.deleteProperty(globalThis, "window");
 	}
 });

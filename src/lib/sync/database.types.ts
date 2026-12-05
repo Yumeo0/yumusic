@@ -326,7 +326,9 @@ export type Database = {
 				Returns: Json;
 			};
 			allow_music_catalog_submission: {
-				Args: { p_user_id: string };
+				Args:
+					| { p_user_id: string }
+					| { p_user_id: string; p_followup: boolean };
 				Returns: boolean;
 			};
 			claim_music_catalog_job: {

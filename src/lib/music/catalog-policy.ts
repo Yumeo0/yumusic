@@ -1,5 +1,7 @@
+import { catalogIdentityKey } from "./recording-match.ts";
+
 export const CATALOG_METADATA_VERSION = 3;
-export const CATALOG_RECORDING_CREDIT_VERSION = 1;
+export const CATALOG_RECORDING_CREDIT_VERSION = 2;
 export const WRAPPED_ANALYZER = "harmonix-fold0-v1";
 const CATALOG_RECORDING_RETRY_MS = 7 * 24 * 60 * 60_000;
 
@@ -28,4 +30,13 @@ export function unresolvedCatalogArtistChannel(
 		shouldCheckCatalogMatch(artist.youtube_checked_at)
 	)
 		return artist.musicbrainz_id;
+}
+
+export function uncheckedReleaseCredit(
+	name: string,
+	channelId: string | null | undefined,
+	artistId: string | null | undefined,
+	checked: readonly string[] = [],
+) {
+	return !channelId && !artistId && !checked.includes(catalogIdentityKey(name));
 }

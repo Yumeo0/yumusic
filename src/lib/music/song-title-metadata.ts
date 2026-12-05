@@ -89,6 +89,7 @@ export type SongTitleMetadata = SongClassification & {
 	featuredArtists: string[];
 	rawFeaturedArtists: string[];
 	recordingCreditVersion?: number;
+	checkedArtistCredits?: string[];
 	coverArtists: string[];
 	durationMs: number;
 };
@@ -245,6 +246,8 @@ export function readSongTitleMetadata(
 		![data.featuredArtists, data.rawFeaturedArtists, data.coverArtists].every(
 			strings,
 		) ||
+		(data.checkedArtistCredits !== undefined &&
+			!strings(data.checkedArtistCredits)) ||
 		!readSongClassification(data)
 	)
 		return;
