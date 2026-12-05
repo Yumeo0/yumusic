@@ -150,6 +150,7 @@ export function createSongRowEnrichment(deliver: DeliverEnrichment) {
 		deliver(videoId, enrichment);
 	};
 	const contributions = createCatalogBrowseContributions((track) => {
+		if (!requested.has(track.videoId)) return;
 		const patch = catalogSongEnrichment(track);
 		if (patch) publish(track.videoId, patch);
 	});
@@ -163,10 +164,7 @@ export function createSongRowEnrichment(deliver: DeliverEnrichment) {
 	}, publish);
 
 	async function enrichBatch(batch: Song[], playingId?: string) {
-		const signal = AbortSignal.any([
-			controller.signal,
-			AbortSignal.timeout(CATALOG_LOOKUP_MS),
-		]);
+		const signal = AbortSignal.timeout(CATALOG_LOOKUP_MS);
 		const credits = (song: Song) =>
 			[song.artistId, ...(song.artists ?? []).map(({ id }) => id)].filter(
 				isCatalogChannelId,
@@ -179,20 +177,19 @@ export function createSongRowEnrichment(deliver: DeliverEnrichment) {
 			{ videoIds: batch.map(({ id }) => id) },
 			signal,
 		).catch(() => []);
-		if (controller.signal.aborted) return;
 		const byId = new Map(tracks.map((track) => [track.videoId, track]));
 		const targets: Array<{ video?: CatalogBrowseTarget; channels: string[] }> =
 			[];
 		for (const original of batch) {
-			if (controller.signal.aborted) return;
 			const track = byId.get(original.id);
 			const catalog = catalogSongEnrichment(track);
 			const song = catalog ? applySongEnrichment(original, catalog) : original;
-			if (catalog) publish(song.id, catalog);
 			targets.push({
 				video: catalogNeedsEnrichment(track) ? { videoId: song.id } : undefined,
 				channels: credits(song),
 			});
+			if (controller.signal.aborted) continue;
+			if (catalog) publish(song.id, catalog);
 			// Playback supplies the current track's description on a catalog miss.
 			if (
 				song.id !== playingId &&

@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { Session } from "@supabase/supabase-js";
 import * as catalog from "@/lib/music/catalog";
-import { createCatalogBrowseContributions } from "@/lib/music/catalog-browse";
+import {
+	createCatalogBrowseContributions,
+	startCatalogBrowseQueue,
+} from "@/lib/music/catalog-browse";
+import {
+	CATALOG_RECORDING_CREDIT_VERSION,
+	CATALOG_RECORDING_MATCH_VERSION,
+} from "@/lib/music/catalog-policy";
 import type { Song } from "@/lib/music/song";
 import { applySongEnrichment } from "@/lib/music/song-enrichment";
 import { deriveSongTitleMetadata } from "@/lib/music/song-title-metadata";
@@ -17,12 +24,18 @@ import * as trackMeta from "./track-meta";
 let watchAccount: ReturnType<
 	typeof spyOn<typeof syncClient, "watchSyncAccount">
 >;
+let stopCatalogQueue: (() => void) | undefined;
 beforeEach(() => {
 	watchAccount = spyOn(syncClient, "watchSyncAccount").mockReturnValue(
 		() => undefined,
 	);
 });
-afterEach(() => watchAccount.mockRestore());
+afterEach(() => {
+	stopCatalogQueue ??= startCatalogBrowseQueue();
+	stopCatalogQueue();
+	stopCatalogQueue = undefined;
+	watchAccount.mockRestore();
+});
 
 function song(overrides: Partial<Song>): Song {
 	return {
@@ -160,13 +173,17 @@ test("browsing queues uncached plain songs and artist channels after the sync ac
 			title: "Known song",
 			artistCredit: "Known artist",
 			metadataVersion: catalog.CATALOG_METADATA_VERSION,
-			titleMetadata: deriveSongTitleMetadata(
-				"Known song",
-				"Known song",
-				"Known artist",
-				false,
-				180_000,
-			),
+			titleMetadata: {
+				...deriveSongTitleMetadata(
+					"Known song",
+					"Known song",
+					"Known artist",
+					false,
+					180_000,
+				),
+				recordingCreditVersion: CATALOG_RECORDING_CREDIT_VERSION,
+				recordingMatchVersion: CATALOG_RECORDING_MATCH_VERSION,
+			},
 			recordingCheckedAt: new Date().toISOString(),
 			credits: [{ name: "Known artist", youtubeId: knownChannel }],
 		},
@@ -191,6 +208,7 @@ test("browsing queues uncached plain songs and artist channels after the sync ac
 		return "unavailable";
 	});
 	const enrichment = createSongRowEnrichment(() => undefined);
+	stopCatalogQueue = startCatalogBrowseQueue();
 	try {
 		const plain = song({ id, title: "Plain title", artistId: channel });
 		enrichment.add([plain, plain, song({ id: known, artistId: knownChannel })]);
@@ -211,7 +229,7 @@ test("browsing queues uncached plain songs and artist channels after the sync ac
 	}
 });
 
-test("a full catalog quota preserves queued songs and retries after the reset", async () => {
+test("catalog jobs resume after a quota pause, navigation and restart", async () => {
 	const ids = ["BrowseSong1", "BrowseSong2"];
 	const windowDescriptor = Object.getOwnPropertyDescriptor(
 		globalThis,
@@ -222,6 +240,19 @@ test("a full catalog quota preserves queued songs and retries after the reset", 
 			value: new EventTarget(),
 			configurable: true,
 		});
+	const originalStorage = Object.getOwnPropertyDescriptor(
+		globalThis,
+		"localStorage",
+	);
+	const storage = new Map<string, string>();
+	Object.defineProperty(globalThis, "localStorage", {
+		configurable: true,
+		value: {
+			getItem: (key: string) => storage.get(key) ?? null,
+			setItem: (key: string, value: string) => storage.set(key, value),
+			removeItem: (key: string) => storage.delete(key),
+		},
+	});
 	watchAccount.mockImplementation((onChange) => {
 		onChange({ user: { id: "browse-owner" } } as Session);
 		return () => undefined;
@@ -236,6 +267,7 @@ test("a full catalog quota preserves queued songs and retries after the reset", 
 		"catalogContributionResumeAt",
 	).mockImplementation(() => resumeAt);
 	const complete = Promise.withResolvers<void>();
+	const paused = Promise.withResolvers<void>();
 	const submitted: unknown[] = [];
 	const submit = spyOn(
 		catalog,
@@ -244,6 +276,7 @@ test("a full catalog quota preserves queued songs and retries after the reset", 
 		submitted.push(target);
 		if (submitted.length === 1) {
 			resumeAt = Date.now() + 10;
+			paused.resolve();
 			return "paused";
 		}
 		if (submitted.length === 3) complete.resolve();
@@ -251,7 +284,12 @@ test("a full catalog quota preserves queued songs and retries after the reset", 
 	});
 	const contributions = createCatalogBrowseContributions(() => undefined);
 	try {
+		stopCatalogQueue = startCatalogBrowseQueue();
 		contributions.add(ids.map((videoId) => ({ videoId })));
+		await paused.promise;
+		contributions.cancel();
+		stopCatalogQueue();
+		stopCatalogQueue = startCatalogBrowseQueue();
 		await complete.promise;
 		expect(submitted).toEqual([
 			{ videoId: ids[0] },
@@ -261,6 +299,9 @@ test("a full catalog quota preserves queued songs and retries after the reset", 
 	} finally {
 		contributions.cancel();
 		for (const spy of [matches, cooldown, submit]) spy.mockRestore();
+		if (originalStorage)
+			Object.defineProperty(globalThis, "localStorage", originalStorage);
+		else Reflect.deleteProperty(globalThis, "localStorage");
 		if (!windowDescriptor) Reflect.deleteProperty(globalThis, "window");
 	}
 });

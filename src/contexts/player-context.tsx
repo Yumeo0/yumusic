@@ -23,11 +23,8 @@ import {
 	useRoomRole,
 	useRoomUsername,
 } from "@/lib/listen-together/room";
-import {
-	CATALOG_METADATA_VERSION,
-	contributeCatalogPlayback,
-	getCatalogTrack,
-} from "@/lib/music/catalog";
+import { CATALOG_METADATA_VERSION, getCatalogTrack } from "@/lib/music/catalog";
+import { contributeCatalogPlayback } from "@/lib/music/catalog-browse";
 import type { Song } from "@/lib/music/song";
 import { applySongEnrichment } from "@/lib/music/song-enrichment";
 import { LISTEN_GRACE_SECONDS, listeningSession } from "@/lib/player/listening";
@@ -484,9 +481,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
 			const { target, incoming } = state;
 			if (incoming.catalogContributionId)
-				void contributeCatalogPlayback(incoming.catalogContributionId).catch(
-					() => undefined,
-				);
+				contributeCatalogPlayback(incoming.catalogContributionId);
 			setHistory((prev) => [...prev.slice(-99), state.fromSong]);
 			setCurrentIndex(target.index);
 			if (target.kind === "autoplay") {

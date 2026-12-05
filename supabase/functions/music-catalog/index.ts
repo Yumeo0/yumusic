@@ -4,8 +4,10 @@ import {
 	affiliatedArtistCredit,
 	CATALOG_METADATA_VERSION,
 	CATALOG_RECORDING_CREDIT_VERSION,
+	CATALOG_RECORDING_MATCH_VERSION,
 	releaseCreditCheckKey,
 	shouldCheckCatalogMatch,
+	shouldRetryCatalogRecording,
 	uncheckedReleaseCredit,
 	unresolvedCatalogArtistChannel,
 } from "../../../src/lib/music/catalog-policy.ts";
@@ -222,7 +224,10 @@ async function submitVideo(
 			!existing?.recording_checked_at ||
 			(!existing.recording_mbid &&
 				(!!recordingHint ||
-					shouldCheckCatalogMatch(existing.recording_checked_at))));
+					shouldRetryCatalogRecording(
+						existing.recording_checked_at,
+						savedTitle?.recordingMatchVersion,
+					))));
 	if (timing) {
 		const published = await admin
 			.from("music_catalog_highlights")
@@ -389,6 +394,9 @@ async function submitVideo(
 						recordingCreditVersion: resolution
 							? CATALOG_RECORDING_CREDIT_VERSION
 							: savedTitle?.recordingCreditVersion,
+						recordingMatchVersion: resolution
+							? CATALOG_RECORDING_MATCH_VERSION
+							: savedTitle?.recordingMatchVersion,
 					},
 					alternativeTitles: sourceSongAliases(publicVideo, song, recording),
 					recordingMbid: recording?.id,
@@ -423,13 +431,28 @@ async function submitVideo(
 		);
 	let channelsPending = false;
 	if (metadata) {
-		const credits = await admin
-			.from("music_catalog_song_credits")
-			.select(artistChannelCreditColumns)
-			.eq("youtube_id", id);
-		requireSuccess(credits);
+		const published = await admin
+			.from("music_catalog_songs")
+			.select(
+				`recording_mbid,edited_at,music_catalog_song_credits(${artistChannelCreditColumns})`,
+			)
+			.eq("youtube_id", id)
+			.maybeSingle();
+		requireSuccess(published);
+		if (
+			resolution?.status === "matched" &&
+			!existing?.recording_mbid &&
+			published.data?.recording_mbid === resolution.recording.id &&
+			!published.data.edited_at
+		)
+			console.info(
+				"[music-catalog] Published recording match",
+				id,
+				resolution.recording.id,
+				resolution.source,
+			);
 		channelsPending = await resolveArtistChannels(
-			pendingArtistChannels(credits.data ?? []),
+			pendingArtistChannels(published.data?.music_catalog_song_credits ?? []),
 			key,
 		);
 	} else if (pendingArtists.length) {
@@ -484,16 +507,18 @@ async function submitArtist(id: string, userId: string, key: string) {
 		}
 	}
 	const details = match
-		? await musicBrainz<{ name?: string; aliases?: Array<{ name?: string }> }>(
-				`artist/${match}`,
-				{ inc: "aliases" },
-			).catch(() => undefined)
+		? await musicBrainz<{
+				name?: string;
+				aliases?: Array<{ name?: string; type?: string | null }>;
+			}>(`artist/${match}`, { inc: "aliases" }).catch(() => undefined)
 		: undefined;
 	const alternatives = catalogAliases(
 		[
 			...sourceArtistAliases(artist, name),
 			details?.name,
-			...(details?.aliases ?? []).map((alias) => alias.name),
+			...(details?.aliases ?? [])
+				.filter(({ type }) => type !== "Legal name" && type !== "Search hint")
+				.map(({ name }) => name),
 		],
 		name,
 	);

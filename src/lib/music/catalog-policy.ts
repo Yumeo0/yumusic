@@ -2,6 +2,7 @@ import { catalogIdentityKey } from "./recording-match.ts";
 
 export const CATALOG_METADATA_VERSION = 3;
 export const CATALOG_RECORDING_CREDIT_VERSION = 2;
+export const CATALOG_RECORDING_MATCH_VERSION = 1;
 export const WRAPPED_ANALYZER = "harmonix-fold0-v1";
 const CATALOG_RECORDING_RETRY_MS = 7 * 24 * 60 * 60_000;
 
@@ -10,6 +11,16 @@ export function shouldCheckCatalogMatch(checkedAt?: string | null): boolean {
 	return (
 		!Number.isFinite(checkedTime) ||
 		Date.now() - checkedTime >= CATALOG_RECORDING_RETRY_MS
+	);
+}
+
+export function shouldRetryCatalogRecording(
+	checkedAt?: string | null,
+	matchVersion?: number,
+) {
+	return (
+		matchVersion !== CATALOG_RECORDING_MATCH_VERSION ||
+		shouldCheckCatalogMatch(checkedAt)
 	);
 }
 

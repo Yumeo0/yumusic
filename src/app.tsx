@@ -42,6 +42,7 @@ import { QueuePanel } from "./components/queue/queue-panel";
 import { LinkPreviewDialog } from "./components/song/link-preview-dialog";
 import { PlayerProvider } from "./contexts/player-context";
 import { hydrateDownloads } from "./lib/downloads/downloads";
+import { startCatalogBrowseQueue } from "./lib/music/catalog-browse";
 import {
 	reconcilePinnedPlaylists,
 	usePinnedPlaylists,
@@ -100,6 +101,7 @@ function AppShell({
 	handleLogout: () => void;
 }) {
 	useEffect(installMobileHaptics, []);
+	useEffect(startCatalogBrowseQueue, []);
 	const location = useLocation();
 	const navigate = useNavigate();
 	const { pinned, unpin } = usePinnedPlaylists();

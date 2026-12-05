@@ -538,10 +538,13 @@ export async function findPublicRecording(
 		if (linkError) throw linkError;
 		return { status: "no_match" };
 	}
+	// Artist names help rank search results, but MusicBrainz's recording index
+	// can omit localized artist aliases. Validate identities from returned credits.
+	const durationRange = `[${Math.max(1, song.durationMs - 7_000)} TO ${song.durationMs + 7_000}]`;
 	const result = await get<{ recordings?: MusicBrainzRecording[] }>(
 		"recording",
 		{
-			query: `recording:${searchValue(song.searchTitle)} AND artist:${searchValue(song.credits[0].name)}`,
+			query: `+recording:${searchValue(song.searchTitle)} +dur:${durationRange} artist:${searchValue(song.credits[0].name)}^5`,
 			limit: "20",
 		},
 	);

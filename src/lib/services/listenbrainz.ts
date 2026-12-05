@@ -4,12 +4,11 @@
  */
 
 import packageJson from "../../../package.json";
+import { getCatalogTrack, shouldCheckCatalogMatch } from "../music/catalog";
 import {
 	contributeCatalogPlayback,
 	contributeCatalogRecording,
-	getCatalogTrack,
-	shouldCheckCatalogMatch,
-} from "../music/catalog";
+} from "../music/catalog-browse";
 import {
 	type MusicBrainzUrlLookup,
 	mbid,

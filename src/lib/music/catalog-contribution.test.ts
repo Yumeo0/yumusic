@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { FunctionsHttpError } from "@supabase/supabase-js";
-import { supabase } from "../sync/client";
+import * as syncClient from "../sync/client";
+import { supabase, type watchSyncAccount } from "../sync/client";
 import {
 	getYouTubeSyncAccount,
 	setYouTubeSyncAccount,
@@ -8,9 +9,13 @@ import {
 import {
 	catalogContributionResumeAt,
 	contributeCatalogBrowseTarget,
-	contributeCatalogPlayback,
 	getCatalogTrack,
 } from "./catalog";
+import {
+	contributeCatalogPlayback,
+	createCatalogBrowseContributions,
+	startCatalogBrowseQueue,
+} from "./catalog-browse";
 
 test("playback can publish and refresh a song after the browse quota is exhausted", async () => {
 	const videoId = "tLfXkvQ-ZDg";
@@ -25,7 +30,7 @@ test("playback can publish and refresh a song after the browse quota is exhauste
 	});
 	setYouTubeSyncAccount({ status: "ready", email });
 	const time = spyOn(Date, "now").mockReturnValue(Date.now() - 15_000);
-	const session = spyOn(supabase.auth, "getSession").mockResolvedValue({
+	const sessionResult: Awaited<ReturnType<typeof supabase.auth.getSession>> = {
 		data: {
 			session: {
 				access_token: "test",
@@ -51,7 +56,16 @@ test("playback can publish and refresh a song after the browse quota is exhauste
 			},
 		},
 		error: null,
-	});
+	};
+	const session = spyOn(supabase.auth, "getSession").mockResolvedValue(
+		sessionResult,
+	);
+	const watch = spyOn(syncClient, "watchSyncAccount").mockImplementation(
+		(onChange: Parameters<typeof watchSyncAccount>[0]) => {
+			onChange(sessionResult.data.session);
+			return () => undefined;
+		},
+	);
 	const requests: unknown[] = [];
 	Object.defineProperty(supabase, "functions", {
 		configurable: true,
@@ -89,6 +103,12 @@ test("playback can publish and refresh a song after the browse quota is exhauste
 		}),
 	};
 	const from = spyOn(supabase, "from").mockReturnValue(query as never);
+	const stopQueue = startCatalogBrowseQueue();
+	const published = Promise.withResolvers<string | undefined>();
+	const observer = createCatalogBrowseContributions((track) =>
+		published.resolve(track.recording),
+	);
+	observer.add([]);
 	try {
 		expect(
 			await contributeCatalogBrowseTarget(
@@ -98,11 +118,15 @@ test("playback can publish and refresh a song after the browse quota is exhauste
 			),
 		).toBe("paused");
 		expect(catalogContributionResumeAt()).toBeGreaterThan(Date.now());
-		await contributeCatalogPlayback(videoId);
+		contributeCatalogPlayback(videoId);
+		expect(await published.promise).toBe(recording);
 		expect(requests).toEqual([{ videoId }, { videoId, playback: true }]);
 		expect(from).toHaveBeenCalledWith("music_catalog_songs");
 		expect((await getCatalogTrack(videoId))?.recording).toBe(recording);
 	} finally {
+		observer.cancel();
+		stopQueue();
+		watch.mockRestore();
 		from.mockRestore();
 		Reflect.deleteProperty(supabase, "functions");
 		session.mockRestore();

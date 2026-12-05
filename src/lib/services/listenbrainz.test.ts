@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import packageJson from "../../../package.json";
 import * as catalog from "../music/catalog";
+import * as contributions from "../music/catalog-browse";
 import { findRecording, submitListen } from "./listenbrainz";
 
 const store = new Map<string, string>();
@@ -66,9 +67,9 @@ describe("findRecording artist resolution", () => {
 			recordingCheckedAt: new Date().toISOString(),
 		});
 		const contribute = spyOn(
-			catalog,
+			contributions,
 			"contributeCatalogRecording",
-		).mockResolvedValue(undefined);
+		).mockImplementation(() => undefined);
 		stubMusicBrainz((url) => {
 			if (url.pathname.endsWith("/url"))
 				return new Response(null, { status: 404 });
@@ -166,9 +167,9 @@ describe("findRecording artist resolution", () => {
 		const artist = "6ac7acd1-2720-4733-9f98-cc5163bdce21";
 		const lookup = spyOn(catalog, "getCatalogTrack").mockResolvedValue(null);
 		const contribute = spyOn(
-			catalog,
+			contributions,
 			"contributeCatalogRecording",
-		).mockResolvedValue(undefined);
+		).mockImplementation(() => undefined);
 		store.set(
 			"yumusic:mbids",
 			JSON.stringify({
