@@ -1,0 +1,250 @@
+import { FunctionsHttpError } from "@supabase/supabase-js";
+import { useEffect, useState } from "react";
+import { supabase, watchSyncAccount } from "../sync/client";
+import {
+	matchesYouTubeAccount,
+	syncSessionToken,
+} from "../sync/youtube-account";
+import type { SongArtistRole } from "./song-artist-role";
+import type {
+	SongClassification,
+	SongTitleMetadata,
+} from "./song-title-metadata";
+
+export type CorrectionCredit = {
+	name: string;
+	role?: SongArtistRole;
+	channelId?: string;
+	artistMbid?: string;
+};
+export type SongCorrectionData = {
+	title: string;
+	credits: CorrectionCredit[];
+	recordingMbid?: string | null;
+	classification?: SongClassification | null;
+	alternativeTitles?: string[];
+};
+export type SongCorrection = SongCorrectionData & { reason: string };
+export type SongCatalogSnapshot = SongCorrectionData & {
+	editedAt?: string | null;
+	titleMetadata?: SongTitleMetadata | null;
+};
+export type CatalogSongEntry = {
+	videoId: string;
+	song: SongCatalogSnapshot;
+	recordingStatus?: string;
+	recordingSource?: string;
+	candidates: string[];
+};
+export type CatalogArtistEntry = {
+	id: string;
+	artistId: string | null;
+	name: string;
+	musicbrainzId: string | null;
+	alternativeNames: string[];
+	channels: {
+		channelId: string;
+		name: string;
+		alternativeNames: string[];
+	}[];
+};
+export type CatalogCorrectionEntry = {
+	id: string;
+	videoId: string;
+	state: "pending" | "published" | "rejected";
+	before: Partial<SongCatalogSnapshot>;
+	proposed: SongCorrection;
+	createdAt: string;
+	submittedBy: string | null;
+};
+export type CatalogTimingEntry = {
+	videoId: string;
+	title: string;
+	analyzer: string;
+	startMs: number;
+	endMs: number;
+	durationMs: number;
+	label: string;
+	state: "pending" | "published";
+};
+export type CatalogUserEntry = {
+	id: string;
+	email: string;
+	trusted: boolean;
+	corrections: number;
+};
+export type CatalogSections = {
+	songs: CatalogSongEntry;
+	artists: CatalogArtistEntry;
+	corrections: CatalogCorrectionEntry;
+	timings: CatalogTimingEntry;
+	users: CatalogUserEntry;
+};
+export type CatalogSection = keyof CatalogSections;
+export type CatalogAction =
+	| "approve"
+	| "reject"
+	| "trust"
+	| "untrust"
+	| "save-artist"
+	| "save-artist-aliases"
+	| "clear-artist"
+	| "clear-song"
+	| "approve-timing"
+	| "reject-timing"
+	| "clear-timing";
+
+const errors: Record<string, string> = {
+	sign_in_required: "Enable account sync in Settings to use the catalog.",
+	admin_required: "This Google account does not have catalog admin access.",
+	conflict: "A newer correction was published. Reopen the song to review it.",
+	already_reviewed: "This correction has already been reviewed.",
+	not_public: "This video or channel is no longer public on YouTube.",
+	visibility_unavailable:
+		"The catalog cannot verify YouTube visibility right now.",
+	invalid_fields: "Check the text fields and try again.",
+	invalid_credits: "Enter at least one artist credit.",
+	invalid_credit_role: "Choose a valid artist credit role.",
+	invalid_classification: "Check the version labels and credits and try again.",
+	invalid_aliases:
+		"Enter up to 32 alternatives with at most 512 characters each.",
+	request_too_large:
+		"The correction is too long. Shorten the details and try again.",
+	invalid_id: "Check the YouTube ID and try again.",
+	invalid_musicbrainz_id: "Check the MusicBrainz ID and try again.",
+	missing: "This catalog entry no longer exists.",
+	rate_limited: "The catalog has reached its request limit. Try again later.",
+};
+
+async function catalogRequest<T>(
+	body: object,
+	signal?: AbortSignal,
+	owner?: string,
+): Promise<T> {
+	const {
+		data: { session },
+		error: sessionError,
+	} = await supabase.auth.getSession();
+	if (sessionError || !session) throw new Error(errors.sign_in_required);
+	let token: string;
+	try {
+		token = syncSessionToken(owner ?? session.user.id, session);
+	} catch {
+		throw new Error(errors.sign_in_required);
+	}
+	const { data, error } = await supabase.functions.invoke<T>(
+		"catalog-moderation",
+		{
+			body,
+			headers: { Authorization: `Bearer ${token}` },
+			signal,
+			timeout: 15_000,
+		},
+	);
+	if (error instanceof FunctionsHttpError) {
+		const details = (await error.context.json().catch(() => undefined)) as
+			| { error?: string }
+			| undefined;
+		if (details?.error && Object.hasOwn(errors, details.error))
+			throw new Error(errors[details.error]);
+	}
+	if (error || !data)
+		throw new Error("The catalog is unavailable. Try again shortly.");
+	return data;
+}
+
+export function useCatalogAdmin(enabled: boolean) {
+	const [owner, setOwner] = useState<string | null>();
+	useEffect(() => {
+		if (!enabled) {
+			setOwner(undefined);
+			return;
+		}
+		let sequence = 0;
+		const unsubscribe = watchSyncAccount((session) => {
+			const current = ++sequence;
+			if (!session || !matchesYouTubeAccount(session.user)) {
+				setOwner(null);
+				return;
+			}
+			setOwner((previous) =>
+				previous === session.user.id ? previous : undefined,
+			);
+			void catalogRequest<{ admin: boolean }>(
+				{ operation: "access" },
+				undefined,
+				session.user.id,
+			).then(
+				({ admin }) => {
+					if (current === sequence) setOwner(admin ? session.user.id : null);
+				},
+				() => {
+					if (current === sequence) setOwner(null);
+				},
+			);
+		});
+		return () => {
+			sequence++;
+			unsubscribe();
+		};
+	}, [enabled]);
+	return enabled ? owner : null;
+}
+
+export function submitSongCorrection(
+	videoId: string,
+	editedAt: string | null,
+	proposed: SongCorrection,
+	signal?: AbortSignal,
+) {
+	return catalogRequest<{ status: "pending" | "published" | "unchanged" }>(
+		{ operation: "submit", videoId, editedAt, proposed },
+		signal,
+	);
+}
+
+export function listCatalogAdmin<S extends CatalogSection>(
+	owner: string,
+	section: S,
+	query: string,
+	offset: number,
+	signal: AbortSignal,
+) {
+	return catalogRequest<{ rows: CatalogSections[S][]; more: boolean }>(
+		{
+			operation: "list",
+			section: section === "artists" ? "grouped-artists" : section,
+			query,
+			offset,
+		},
+		signal,
+		owner,
+	);
+}
+
+export function updateCatalogAdmin(
+	owner: string,
+	action: CatalogAction,
+	data: object,
+) {
+	return catalogRequest<{ status: string }>(
+		{ operation: "update", action, data },
+		undefined,
+		owner,
+	);
+}
+
+export function catalogMusicBrainzInput(
+	value: string,
+	entity: "artist" | "recording",
+) {
+	const trimmed = value.trim();
+	if (!trimmed) return null;
+	const match = trimmed.match(
+		new RegExp(
+			`^https?://(?:www\\.)?musicbrainz\\.org/${entity}/([^/?#]+)(?:[/?#].*)?$`,
+			"i",
+		),
+	);
+	return match?.[1] ?? trimmed;
+}

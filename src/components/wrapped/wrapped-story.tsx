@@ -474,14 +474,17 @@ function WrappedStory({
 		? snapshot.recap.songs.find(({ id }) => id === audio.trackId)
 		: undefined;
 	const audioTitle = audio.song
-		? audioTrack
-			? wrappedTrackLabel(audioTrack, titleMode)
-			: wrappedYouTubeTitle(
-					audio.song.title,
-					audio.song.artist,
-					audio.song.upload,
-					titleMode,
-				)
+		? audio.song.catalogEditedAt
+			? audio.song.title
+			: audioTrack && !audio.song.titleMetadata
+				? wrappedTrackLabel(audioTrack, titleMode)
+				: wrappedYouTubeTitle(
+						audio.song.title,
+						audio.song.artist,
+						audio.song.upload,
+						titleMode,
+						audio.song.titleMetadata,
+					)
 		: undefined;
 	const playingSong = audio.status === "playing" ? audio.song : undefined;
 	const playingTitle = playingSong ? audioTitle : undefined;

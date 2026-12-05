@@ -1,5 +1,11 @@
 import {
+	readSongTitleMetadata,
+	type SongTitleMetadata,
+	songDisplayTitle,
+} from "../music/song-title-metadata";
+import {
 	displayTitle,
+	dualLanguageAlias,
 	formatArtistName,
 	splitDualTitle,
 	type TitleMode,
@@ -16,8 +22,18 @@ export function wrappedYouTubeTitle(
 	artist?: string,
 	upload?: boolean,
 	mode: TitleMode = "original",
+	metadata?: SongTitleMetadata,
 ) {
-	return displayTitle(title, mode, true, artist, upload) || title;
+	return (
+		songDisplayTitle(
+			title,
+			mode,
+			true,
+			artist,
+			upload,
+			readSongTitleMetadata(metadata),
+		) || title
+	);
 }
 
 export function wrappedTrackTitle({
@@ -211,6 +227,16 @@ export function wrappedRecapWithSoundtrackNames(
 	const addMetadata = (track: Track) => {
 		const song = matched.get(track.id);
 		if (!song) return track;
+		const pair = dualLanguageAlias(track.label, [
+			track.alternateTitle ?? "",
+			song.title,
+			...(song.alternativeTitles ?? []),
+		]);
+		const alternateTitle = pair
+			? nameKey(pair.original) === nameKey(track.label)
+				? pair.translation
+				: pair.original
+			: (track.alternateTitle ?? song.title);
 		const cover =
 			track.cover ||
 			song.thumbnail ||
@@ -218,7 +244,7 @@ export function wrappedRecapWithSoundtrackNames(
 		return {
 			...track,
 			cover,
-			alternateTitle: track.alternateTitle ?? song.title,
+			alternateTitle,
 		};
 	};
 	const byId = new Map(recap.songs.map((track) => [track.id, track]));
@@ -231,10 +257,29 @@ export function wrappedRecapWithSoundtrackNames(
 			if (!artist.favoriteId || wrappedArtistNames(artist).alternate)
 				return artist;
 			const name = nameKey(formatArtistName(artist.label));
-			for (const label of [
-				byId.get(artist.favoriteId)?.credit,
-				matched.get(artist.favoriteId)?.artist,
-			]) {
+			const song = matched.get(artist.favoriteId);
+			const credits = song?.artists?.filter(
+				({ name: credited, alternativeNames }) =>
+					[credited, ...(alternativeNames ?? [])].some(
+						(label) => nameKey(formatArtistName(label)) === name,
+					),
+			);
+			if (credits?.length === 1) {
+				const [{ name: credited, alternativeNames }] = credits;
+				const pair = dualLanguageAlias(formatArtistName(artist.label), [
+					formatArtistName(credited),
+					...(alternativeNames ?? []).map(formatArtistName),
+				]);
+				if (pair)
+					return {
+						...artist,
+						alternateName:
+							nameKey(pair.original) === name
+								? pair.translation
+								: pair.original,
+					};
+			}
+			for (const label of [byId.get(artist.favoriteId)?.credit, song?.artist]) {
 				if (!label) continue;
 				const source = wrappedArtistNames({ label });
 				if (!source.alternate) continue;

@@ -85,6 +85,21 @@ test("song-version lookup shares the queue request and finishes while oEmbed is 
 	expect(await metadata).toMatchObject({ originalTitle: "Original title" });
 });
 
+test("queue metadata uses the shared cleaned title without fetching oEmbed", async () => {
+	const { getUpNext } = stubPlayback("album-cached");
+	const getTitle = spyOn(oembed, "getOembedMetadata").mockResolvedValue(null);
+	const metadata = await getTrackMeta(
+		"video-cached",
+		Promise.resolve("Cleaned title"),
+	);
+	expect(metadata).toMatchObject({
+		originalTitle: "Cleaned title",
+		songVersion: { id: "album-cached" },
+	});
+	expect(getUpNext).toHaveBeenCalledTimes(1);
+	expect(getTitle).not.toHaveBeenCalled();
+});
+
 test("a playable album version resolves while the original player request is still pending", async () => {
 	const original = Promise.withResolvers<ReturnType<typeof playerResponse>>();
 	const { execute } = stubPlayback("album-preferred", (id) =>

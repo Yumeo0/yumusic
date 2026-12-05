@@ -59,12 +59,22 @@ function playlistEntryId(item: YTNodes.MusicResponsiveListItem) {
 	return undefined;
 }
 
+function sameAliases(a?: string[], b?: string[]): boolean {
+	return (
+		a === b ||
+		(!!a && !!b && a.length === b.length && a.every((name, i) => name === b[i]))
+	);
+}
+
 function sameArtists(a: Song["artists"], b: Song["artists"]): boolean {
 	if (a === b) return true;
 	if (!a || !b || a.length !== b.length) return false;
 	return a.every(
 		(artist, index) =>
-			artist.name === b[index].name && artist.id === b[index].id,
+			artist.name === b[index].name &&
+			artist.id === b[index].id &&
+			artist.role === b[index].role &&
+			sameAliases(artist.alternativeNames, b[index].alternativeNames),
 	);
 }
 
@@ -78,6 +88,11 @@ function sameSong(a: PlaylistTrack, b: PlaylistTrack): boolean {
 		a.duration === b.duration &&
 		a.description === b.description &&
 		a.upload === b.upload &&
+		a.catalogMetadataVersion === b.catalogMetadataVersion &&
+		a.catalogEditedAt === b.catalogEditedAt &&
+		a.titleMetadata === b.titleMetadata &&
+		a.alternativeTitles === b.alternativeTitles &&
+		a.classificationOverride === b.classificationOverride &&
 		a.addedBy === b.addedBy &&
 		sameArtists(a.creditIds, b.creditIds) &&
 		sameArtists(a.artists, b.artists)
@@ -122,7 +137,8 @@ export function createPlaylistPageMerge(previous: PlaylistTrack[]) {
 				const candidate = previous[index];
 				const enriched = applySongEnrichment(song, {
 					description: candidate.description,
-					upload: candidate.upload || undefined,
+					upload: candidate.upload,
+					catalog: candidate,
 				});
 				fetched.push(sameSong(candidate, enriched) ? candidate : enriched);
 			}

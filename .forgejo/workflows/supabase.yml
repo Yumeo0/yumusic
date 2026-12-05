@@ -1,0 +1,38 @@
+name: Deploy Supabase
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".forgejo/workflows/supabase.yml"
+      - "supabase/**"
+      - "src/lib/music/catalog-policy.ts"
+      - "src/lib/music/musicbrainz.ts"
+      - "src/lib/music/recording-match.ts"
+      - "src/lib/music/song-title-metadata.ts"
+      - "src/lib/utils/description.ts"
+      - "src/lib/utils/title.ts"
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      SUPABASE_PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF || 'cousozghjxwjwnnnlnjd' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: Apply migrations and deploy Edge Functions
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_POOLER_URL: ${{ secrets.SUPABASE_POOLER_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${SUPABASE_ACCESS_TOKEN:?Set the SUPABASE_ACCESS_TOKEN repository secret}"
+          : "${SUPABASE_POOLER_URL:?Set the SUPABASE_POOLER_URL repository secret to the Supabase Session pooler URL}"
+          bunx --bun supabase@3.5.0 db push --remote="$SUPABASE_POOLER_URL" --skip-vault --yes
+          bunx --bun supabase@3.5.0 functions deploy --remote="$SUPABASE_PROJECT_REF" --use-api --yes

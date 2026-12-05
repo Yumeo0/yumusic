@@ -1,8 +1,14 @@
 import type { YT } from "youtubei.js/web";
 import { getDownloadEntry, hydrateDownloads } from "@/lib/downloads/downloads";
+import { catalogNeedsEnrichment, getCatalogTrack } from "@/lib/music/catalog";
+import { prioritizeCatalogVideo } from "@/lib/music/catalog-browse";
 import type { Song } from "@/lib/music/song";
+import {
+	applySongEnrichment,
+	catalogSongEnrichment,
+	type SongEnrichment,
+} from "@/lib/music/song-enrichment";
 import { rememberSongVersion } from "@/lib/stores/song-versions";
-import { applySongDescription } from "@/lib/utils/description";
 import { biggestThumb, hiResThumb, parseDuration } from "@/lib/utils/utils";
 import {
 	getPlaybackStream,
@@ -17,8 +23,9 @@ export interface LoadedTrack {
 	song: Song;
 	videoId?: string;
 	videoInfo?: YT.VideoInfo;
-	description?: string;
+	enrichment?: SongEnrichment;
 	artwork?: string;
+	catalogContributionId?: string;
 }
 
 type TrackSourceOptions = {
@@ -63,6 +70,8 @@ export async function loadTrack(
 				previewStart: preview?.startAt?.(source.videoId, source.duration),
 			}),
 	);
+	if (intent === "play" && track.catalogContributionId)
+		prioritizeCatalogVideo(track.catalogContributionId);
 	return track;
 }
 
@@ -71,6 +80,7 @@ export async function prepareTrackSource<T>(
 	{ intent, signal, background, preferKnownVideo }: TrackSourceOptions,
 	prepare: (source: DeckSource) => Promise<T>,
 ): Promise<{ track: LoadedTrack; prepared: T }> {
+	const catalog = getCatalogTrack(song.id).catch(() => null);
 	await hydrateDownloads();
 	signal.throwIfAborted();
 	const entry = getDownloadEntry(song.id);
@@ -84,15 +94,17 @@ export async function prepareTrackSource<T>(
 		};
 		try {
 			const prepared = await prepare(source);
+			const metadata = catalogSongEnrichment(await catalog);
+			const enrichment = entry.description
+				? { ...metadata, description: entry.description }
+				: metadata;
 			signal.throwIfAborted();
 			return {
 				prepared,
 				track: {
 					videoId: source.videoId,
-					song: entry.description
-						? applySongDescription(song, entry.description)
-						: song,
-					description: entry.description ?? undefined,
+					song: applySongEnrichment(song, enrichment),
+					enrichment,
 					artwork: entry.thumbnail ?? undefined,
 				},
 			};
@@ -116,6 +128,7 @@ export async function prepareTrackSource<T>(
 			song,
 			{ intent, signal, background },
 			prepare,
+			catalog,
 		);
 	} catch (error) {
 		signal.throwIfAborted();
@@ -129,6 +142,7 @@ async function prepareStreamTrack<T>(
 	song: Song,
 	{ intent, signal, background }: TrackSourceOptions,
 	prepare: (source: DeckSource) => Promise<T>,
+	requestedCatalog: ReturnType<typeof getCatalogTrack>,
 ): Promise<{ track: LoadedTrack; prepared: T }> {
 	if (!isVideoId(song.id))
 		throw new Error(`Invalid video id "${song.id}" for "${song.title}"`);
@@ -139,15 +153,9 @@ async function prepareStreamTrack<T>(
 		import("@/lib/youtube/sabr-source"),
 	]);
 	signal.throwIfAborted();
+	const requested = song;
 	if (stream.songVersion) {
-		const played = applySongVersion(song, stream.songVersion);
-		rememberSongVersion(song, played);
-		song = played;
-	}
-	const description = stream.videoInfo.basic_info.short_description?.trim();
-	if (description) {
-		rememberSongDescription(song.id, description);
-		song = applySongDescription(song, description);
+		song = applySongVersion(song, stream.songVersion);
 	}
 	const { videoInfo, innertube } = stream;
 	const info = videoInfo.basic_info;
@@ -159,6 +167,12 @@ async function prepareStreamTrack<T>(
 		info.is_post_live_dvr
 	)
 		throw new Error("This track is unavailable on this device.");
+	const catalog =
+		videoId !== song.id
+			? null
+			: videoId === requested.id
+				? requestedCatalog
+				: getCatalogTrack(videoId).catch(() => null);
 	const source: DeckSource = {
 		kind: "stream",
 		duration: info.duration ?? 0,
@@ -169,7 +183,23 @@ async function prepareStreamTrack<T>(
 			}),
 	};
 	const prepared = await prepare(source);
+	const cached = await catalog;
 	signal.throwIfAborted();
+	const description = info.short_description?.trim();
+	if (description && videoId === song.id)
+		rememberSongDescription(videoId, description);
+	const metadata = catalogSongEnrichment(cached);
+	const enrichment = description ? { ...metadata, description } : metadata;
+	song = applySongEnrichment(song, enrichment);
+	if (stream.songVersion) rememberSongVersion(requested, song);
+	const catalogContributionId =
+		intent !== "prepare" &&
+		videoId === song.id &&
+		info.is_unlisted !== true &&
+		!info.is_private &&
+		catalogNeedsEnrichment(cached)
+			? videoId
+			: undefined;
 	const best = biggestThumb(info.thumbnail);
 	// Keep the square artwork from music listings when YouTube returns a video thumbnail.
 	const artwork =
@@ -180,7 +210,14 @@ async function prepareStreamTrack<T>(
 				? hiResThumb(best.url)
 				: best.url);
 	return {
-		track: { videoId, videoInfo, song, description, artwork },
+		track: {
+			videoId,
+			videoInfo,
+			song,
+			enrichment,
+			artwork,
+			catalogContributionId,
+		},
 		prepared,
 	};
 }

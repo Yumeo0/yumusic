@@ -1,11 +1,13 @@
 import { useEffect } from "react";
 import { usePlayer } from "@/contexts/player-context";
+import { lookupSongArtistMusicBrainzIds } from "@/lib/music/song-enrichment";
 import { listeningSession } from "@/lib/player/listening";
 import { findRecording, submitListen } from "@/lib/services/listenbrainz";
 import { useSettings } from "@/lib/stores/settings";
 import {
 	creditedVideoArtist,
 	formatArtistName,
+	joinArtists,
 	scrobbleTitle,
 	soundtrackTrackTitle,
 } from "@/lib/utils/title";
@@ -24,14 +26,30 @@ export function ListenBrainzSync() {
 
 	useEffect(() => {
 		if (!enabled || !currentSong) return;
+		const videoId = playingVideoId ?? currentSong.id;
 		const originalTitle = currentTrackMeta?.originalTitle ?? currentSong.title;
-		const title = scrobbleTitle(originalTitle, currentSong.artist);
+		const saved = currentSong.titleMetadata;
+		const title = currentSong.catalogEditedAt
+			? { main: currentSong.title, feats: [], trackName: currentSong.title }
+			: saved && currentSong.id === videoId
+				? {
+						main: saved.titles.original,
+						feats: saved.featuredArtists,
+						trackName:
+							saved.titles.original +
+							(saved.featuredArtists.length
+								? ` (feat. ${joinArtists(saved.featuredArtists)})`
+								: ""),
+					}
+				: scrobbleTitle(originalTitle, currentSong.artist);
 		const artist = soundtrackTrackTitle(originalTitle)
 			? currentSong.artist
 			: (currentTrackMeta?.originalArtist ?? currentSong.artist);
 		const artistName =
-			creditedVideoArtist({ ...currentSong, title: originalTitle })?.name ??
-			formatArtistName(artist);
+			currentSong.catalogEditedAt || (saved && currentSong.id === videoId)
+				? formatArtistName(currentSong.artists?.[0]?.name ?? currentSong.artist)
+				: (creditedVideoArtist({ ...currentSong, title: originalTitle })
+						?.name ?? formatArtistName(artist));
 		return listeningSession.subscribe((event, songId, startedAt) => {
 			if (songId !== currentSong.id) return;
 			const mediaDuration = activeMedia?.duration;
@@ -44,19 +62,25 @@ export function ListenBrainzSync() {
 				artistName,
 				recordingDuration,
 				title.feats,
-				playingVideoId ?? undefined,
+				videoId,
 			)
 				// The MBID improves matching and cover art. A lookup failure still counts as a listen.
 				.catch(() => null)
-				.then((mbids) =>
+				.then(async (mbids) =>
 					submitListen({
 						token,
 						trackName: title.trackName,
 						artistName,
 						album: currentTrackMeta?.album?.name,
-						videoId: playingVideoId ?? currentSong.id,
+						videoId,
 						durationSeconds: recordingDuration,
 						mbids,
+						artistMbids: mbids?.artists?.length
+							? undefined
+							: await lookupSongArtistMusicBrainzIds(
+									currentSong,
+									videoId,
+								).catch(() => []),
 						listenedAt: event === "scrobbled" ? startedAt : undefined,
 					}),
 				)

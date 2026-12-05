@@ -1,4 +1,8 @@
-import type { Song } from "@/lib/music/song";
+import {
+	withoutYouTubeTopicAliases,
+	youtubeArtistName,
+} from "../music/catalog-aliases.ts";
+import type { Song } from "../music/song.ts";
 
 export type TitleMode = "both" | "original" | "translation";
 
@@ -34,10 +38,68 @@ export function splitDualTitle(
 	return null;
 }
 
+/** Catalog aliases have no locale tags. Pair distinct scripts using the title setting's existing convention. */
+export function dualLanguageAlias(name: string, aliases: readonly string[]) {
+	const key = (value: string) => value.trim().normalize("NFC").toLowerCase();
+	for (const alias of aliases) {
+		const embedded = splitDualTitle(alias);
+		if (embedded) {
+			if (
+				/\p{Script=Latin}/u.test(embedded.translation) &&
+				[key(embedded.original), key(embedded.translation)].includes(key(name))
+			)
+				return embedded;
+			continue;
+		}
+		const pair =
+			splitDualTitle(`${name} // ${alias.trim()}`, true) ??
+			splitDualTitle(`${alias.trim()} // ${name}`, true);
+		if (pair && /\p{Script=Latin}/u.test(pair.translation)) return pair;
+	}
+	return null;
+}
+
+export function displayDualLanguageAlias(
+	name: string,
+	mode: TitleMode,
+	aliases: readonly string[] = [],
+) {
+	const pair = dualLanguageAlias(name, aliases);
+	if (!pair) return name;
+	return mode === "both"
+		? `${pair.original} / ${pair.translation}`
+		: pair[mode];
+}
+
+/** A quoted repeat identifies the first half as a title in an otherwise ambiguous upload. */
+function splitRepeatedOriginalTitle(main: string, sourceTitle: string) {
+	const echo =
+		/^(.*?)\s+[-\u2010-\u2015]\s*(?:『([^』]+)』|「([^」]+)」)/u.exec(
+			sourceTitle,
+		);
+	if (!echo || echo[1].trim() !== main) return null;
+	const pair = splitDualTitle(main);
+	const repeated = (echo[2] ?? echo[3]).trim().normalize("NFC");
+	return pair &&
+		/\p{Script=Latin}/u.test(pair.translation) &&
+		pair.original.normalize("NFC") === repeated
+		? pair
+		: null;
+}
+
 /** Applies the dual-title display mode to a cleaned title. */
-function applyMode(main: string, mode: TitleMode, upload: boolean): string {
+function applyMode(
+	main: string,
+	mode: TitleMode,
+	upload: boolean,
+	sourceTitle?: string,
+): string {
 	if (mode === "both") return main;
-	const split = splitDualTitle(main, upload);
+	const split =
+		splitDualTitle(main, upload) ??
+		(upload && sourceTitle
+			? splitRepeatedOriginalTitle(main, sourceTitle)
+			: null);
 	if (!split) return main;
 	return mode === "original" ? split.original : split.translation;
 }
@@ -135,6 +197,65 @@ export function translatedArtistName(name: string): string {
 	return formatArtistName(splitDualTitle(name)?.translation ?? name);
 }
 
+/** Alternate names explicitly paired in a channel label. */
+export function artistNameVariants(name: string): string[] {
+	const channel = name.trim().match(CHANNEL_NAME);
+	if (channel) {
+		const [, prefix, suffix] = channel;
+		if (
+			(isLatinName(prefix) && NON_LATIN.test(suffix)) ||
+			(NON_LATIN.test(prefix) && isLatinName(suffix))
+		)
+			return [formatArtistName(prefix), formatArtistName(suffix)];
+	}
+	const alias = name.match(ALIAS_NAME);
+	if (alias && CHANNEL_MARKER.test(alias[1]))
+		return [formatArtistName(alias[1]), formatArtistName(alias[2])];
+	// A spaced dash on an artist channel often introduces agency branding.
+	const dual =
+		name.includes("/") || name.includes("／") ? splitDualTitle(name) : null;
+	return dual
+		? [formatArtistName(dual.original), formatArtistName(dual.translation)]
+		: [formatArtistName(name)];
+}
+
+export function displayArtistName(
+	name: string,
+	mode: TitleMode,
+	alternativeNames: readonly string[] = [],
+	canonicalName?: string,
+) {
+	const profileName = canonicalName ?? name;
+	const artist = youtubeArtistName(profileName);
+	return displayDualLanguageAlias(formatArtistName(artist), mode, [
+		...withoutYouTubeTopicAliases(alternativeNames, profileName).flatMap(
+			artistNameVariants,
+		),
+		...artistNameVariants(artist),
+	]);
+}
+
+export function findArtistCredit(
+	name: string,
+	credits: Song["artists"] = [],
+	channelId?: string,
+) {
+	const key = (value: string) =>
+		formatArtistName(value).normalize("NFC").toLowerCase();
+	const wanted = key(name);
+	const candidates = channelId
+		? credits.filter((credit) => !credit.id || credit.id === channelId)
+		: credits;
+	const exact = candidates.filter((credit) => key(credit.name) === wanted);
+	if (exact.length) return exact.length === 1 ? exact[0] : undefined;
+	const matches = candidates.filter(
+		({ canonicalName, alternativeNames }) =>
+			(canonicalName && key(canonicalName) === wanted) ||
+			alternativeNames?.some((alias) => key(alias) === wanted),
+	);
+	return matches.length === 1 ? matches[0] : undefined;
+}
+
 /** Case-insensitive comparison key for artist credits. */
 function artistKey(name: string): string {
 	return name.trim().toLowerCase();
@@ -162,7 +283,8 @@ function channelDecoratedPair(a: string, b: string): string | null {
 
 /**
  * Merges a song's artists with the cover performers parsed from the title.
- * Names are normalized first ("Shion Ch. 紫咲シオン" → "紫咲シオン"). Entries
+ * Names are normalized first ("Shion Ch. 紫咲シオン" → "紫咲シオン"). Duplicate
+ * credits with compatible channel IDs collapse before the positional merge. Entries
  * at the same position are the same credit when they match case-insensitively
  * or only differ in script ("Minato Aqua" / "湊あくあ") — the original-script
  * name then wins and keeps the channel link when there is one. Remaining
@@ -173,12 +295,24 @@ export function mergeArtistNames(
 	artists: Array<{ name: string; id?: string }>,
 	covers: string[],
 ): Array<{ name: string; id?: string }> {
+	const primary: typeof artists = [];
+	for (const { name, id } of artists) {
+		const cleanName = formatArtistName(name);
+		const key = artistKey(cleanName);
+		const existing = primary.find(
+			(credit) =>
+				artistKey(credit.name) === key &&
+				(!credit.id || !id || credit.id === id),
+		);
+		if (existing) existing.id ??= id;
+		else primary.push({ name: cleanName, id });
+	}
 	const names = covers.map(formatArtistName);
 	const consumed = names.map(() => false);
 	const merged: Array<{ name: string; id?: string }> = [];
-	for (let i = 0; i < artists.length; i++) {
-		const artist = artists[i];
-		const artistName = formatArtistName(artist.name);
+	for (let i = 0; i < primary.length; i++) {
+		const artist = primary[i];
+		const artistName = artist.name;
 		const coverName = names[i];
 		if (coverName && artistKey(artistName) === artistKey(coverName)) {
 			consumed[i] = true;
@@ -575,6 +709,7 @@ export function formatTitleParts(
 } {
 	let credits: TitleCredit[] = [];
 	let coverArtists: string[] = [];
+	const sourceTitle = title;
 	if (clean) title = soundtrackTrackTitle(title) ?? title;
 	const track = clean ? splitNumberedTrackTitle(title, artist) : null;
 	if (track) {
@@ -635,7 +770,12 @@ export function formatTitleParts(
 		if (mode === "original") displayMain = video.original;
 		if (mode === "both") displayMain = `${video.original} / ${main}`;
 	} else {
-		displayMain = applyMode(main, mode, upload);
+		displayMain = applyMode(
+			main,
+			mode,
+			upload,
+			clean ? sourceTitle : undefined,
+		);
 	}
 	return {
 		main: displayMain,
@@ -1229,9 +1369,12 @@ const QUALIFIER_PAREN_TAIL = /\s*[(（]([^()（）[\]【】]{1,80})[）)]\s*$/u;
 const QUALIFIER_SEPARATED_TAIL = /\s*[-–—/／]\s*([^-–—/／]{1,40})$/u;
 const QUALIFIER_TOKEN =
 	/^(?:official|music|video|mv|m\/v|pv|mashup|edm|lyrics?|visualizer|amv|english|japanese|korean|chinese|mandarin|cover(?:ed|s)?)$/i;
+const JAPANESE_LANGUAGE_QUALIFIER =
+	/^(?:英語|日本語|韓国語|中国語)(?:で(?:歌ってみた)?|版|バージョン)$/u;
 
 /** Every space-separated token of the group is video/qualifier noise. */
 function isQualifierRun(content: string): boolean {
+	if (JAPANESE_LANGUAGE_QUALIFIER.test(content.trim())) return true;
 	const tokens = content
 		.trim()
 		.split(/[\s/・,，]+/)
@@ -1290,10 +1433,10 @@ function stripDecorations(title: string, coverContext = false): string {
 
 export type TitleTag = "cover" | "remix" | "edit";
 
-export interface TitleCredit {
+export type TitleCredit = {
 	tag: TitleTag;
 	author?: string;
-}
+};
 
 const TAG_PATTERNS: Record<TitleTag, RegExp> = {
 	// 歌ってみた (and 弾/踊/叩ってみた) = "tried singing/playing/dancing" covers.

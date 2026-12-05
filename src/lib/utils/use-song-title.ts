@@ -1,25 +1,47 @@
 import { useCallback } from "react";
+import type { Song } from "../music/song";
+import {
+	type SongTitleMetadata,
+	songDisplayTitle,
+	songTitleParts,
+} from "../music/song-title-metadata";
+import { useCatalogArtist } from "../music/use-catalog-artist";
 import { useSettings } from "../stores/settings";
-import { displayTitle, formatTitleParts, type TitleCredit } from "./title";
+import { displayArtistName } from "./title";
 
-/**
- * Settings-bound title formatter for plain-string display sites. Pass
- * `upload` for uploader videos whose titles may carry an artist prefix.
- */
-export function useDisplayTitle(): (
-	title: string,
-	upload?: boolean,
-	artist?: string,
-) => string {
+export function useArtistDisplayName(
+	name: string,
+	channelId?: string,
+	alternativeNames?: string[],
+	canonicalName?: string,
+) {
+	const [settings] = useSettings();
+	const artist = useCatalogArtist(canonicalName ? undefined : channelId);
+	const identity =
+		artist?.verifiedAt && artist.musicbrainzId ? artist : undefined;
+	return displayArtistName(
+		name,
+		settings.titleMode,
+		identity?.alternativeNames ??
+			alternativeNames ??
+			(artist ? [artist.name ?? "", ...(artist.alternativeNames ?? [])] : []),
+		canonicalName ?? identity?.name,
+	);
+}
+
+/** Settings-bound title formatter for plain-string display sites. */
+export function useDisplayTitle(): (song: Song) => string {
 	const [settings] = useSettings();
 	return useCallback(
-		(title: string, upload = false, artist?: string) =>
-			displayTitle(
-				title,
+		(song) =>
+			songDisplayTitle(
+				song.title,
 				settings.titleMode,
 				settings.cleanTitles,
-				artist,
-				upload,
+				song.artist,
+				song.upload,
+				song.titleMetadata,
+				song,
 			),
 		[settings.cleanTitles, settings.titleMode],
 	);
@@ -32,21 +54,23 @@ export function useFormatTitle(): (
 	title: string,
 	artist?: string,
 	upload?: boolean,
-) => {
-	main: string;
-	feats: string[];
-	credits: TitleCredit[];
-	coverArtists: string[];
-} {
+	metadata?: SongTitleMetadata,
+) => ReturnType<typeof songTitleParts> {
 	const [settings] = useSettings();
 	return useCallback(
-		(title: string, artist?: string, upload = false) =>
-			formatTitleParts(
+		(
+			title: string,
+			artist?: string,
+			upload = false,
+			metadata?: SongTitleMetadata,
+		) =>
+			songTitleParts(
 				title,
 				settings.titleMode,
 				settings.cleanTitles,
 				artist,
 				upload,
+				metadata,
 			),
 		[settings.cleanTitles, settings.titleMode],
 	);

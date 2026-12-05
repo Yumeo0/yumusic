@@ -42,6 +42,7 @@ import { QueuePanel } from "./components/queue/queue-panel";
 import { LinkPreviewDialog } from "./components/song/link-preview-dialog";
 import { PlayerProvider } from "./contexts/player-context";
 import { hydrateDownloads } from "./lib/downloads/downloads";
+import { startCatalogBrowseQueue } from "./lib/music/catalog-browse";
 import {
 	reconcilePinnedPlaylists,
 	usePinnedPlaylists,
@@ -74,6 +75,7 @@ const PlaylistDetails = lazy(() =>
 );
 const SettingsPage = lazy(loadSettings);
 const WrappedPage = lazy(loadWrapped);
+const CatalogAdminPage = lazy(() => import("./pages/catalog-admin"));
 const WrappedPreviewPage = import.meta.env.DEV
 	? lazy(() => import("./pages/wrapped-preview"))
 	: null;
@@ -99,6 +101,7 @@ function AppShell({
 	handleLogout: () => void;
 }) {
 	useEffect(installMobileHaptics, []);
+	useEffect(startCatalogBrowseQueue, []);
 	const location = useLocation();
 	const navigate = useNavigate();
 	const { pinned, unpin } = usePinnedPlaylists();
@@ -262,6 +265,10 @@ function AppShell({
 											path="/settings"
 										/>
 										<Route element={<WrappedPage />} path={WRAPPED_PATH} />
+										<Route
+											element={<CatalogAdminPage />}
+											path="/settings/catalog"
+										/>
 										{WrappedPreviewPage && (
 											<Route
 												element={<WrappedPreviewPage />}

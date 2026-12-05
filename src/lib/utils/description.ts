@@ -1,4 +1,4 @@
-import type { Song } from "@/lib/music/song";
+import type { Song } from "../music/song.ts";
 import {
 	formatArtistName,
 	formatTitleParts,
@@ -10,7 +10,7 @@ import {
 	splitTrackNumber,
 	startsWithTitleQualifier,
 	stripDanglingArtistParen,
-} from "./title";
+} from "./title.ts";
 
 /**
  * Structured credits some uploaders put in the video description —
@@ -460,6 +460,8 @@ export function applySongDescription<T extends Song>(
 		full.length > MAX_STORED_DESCRIPTION_LENGTH
 			? full.slice(0, MAX_STORED_DESCRIPTION_LENGTH)
 			: full;
+	if (song.catalogEditedAt)
+		return song.description === text ? song : { ...song, description: text };
 	const trackCredits =
 		numberedTrackCredits(full, song.title) ??
 		soundtrackTrackCredits(full, song.title);

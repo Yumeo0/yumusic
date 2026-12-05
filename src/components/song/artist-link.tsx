@@ -1,13 +1,19 @@
 import { Fragment } from "react";
 import { useNavigate } from "react-router-dom";
 import type { Song } from "@/lib/music/song";
+import { knownSongArtistChannel } from "@/lib/music/song-enrichment";
+import { useCatalogTrack } from "@/lib/music/use-catalog-track";
 import { closeNowPlaying } from "@/lib/player/player-ui";
 import {
 	creditedVideoArtist,
+	findArtistCredit,
 	formatArtistName,
 	mergeArtistNames,
 } from "@/lib/utils/title";
-import { useFormatTitle } from "@/lib/utils/use-song-title";
+import {
+	useArtistDisplayName,
+	useFormatTitle,
+} from "@/lib/utils/use-song-title";
 import { cn } from "@/lib/utils/utils";
 import { artistSubtitle } from "@/lib/youtube/youtube.utils";
 
@@ -15,6 +21,8 @@ interface ArtistLinkProps {
 	interactive?: boolean;
 	id?: string;
 	name: string;
+	canonicalName?: string;
+	alternativeNames?: string[];
 	className?: string;
 }
 
@@ -27,11 +35,18 @@ interface ArtistLinkProps {
 export function ArtistLink({
 	id,
 	name,
+	canonicalName,
+	alternativeNames,
 	className,
 	interactive = true,
 }: ArtistLinkProps) {
 	const navigate = useNavigate();
-	const displayName = formatArtistName(name);
+	const displayName = useArtistDisplayName(
+		name,
+		id,
+		alternativeNames,
+		canonicalName,
+	);
 
 	if (!id || !interactive) {
 		return <span className={className}>{displayName}</span>;
@@ -56,16 +71,12 @@ export function ArtistLink({
 	);
 }
 
-/** Folds a name for duplicate comparison: lowercase, trimmed. */
-function foldName(name: string): string {
-	return name.trim().toLowerCase();
-}
+const creditNameKey = (name: string) =>
+	formatArtistName(name).trim().normalize("NFC").toLowerCase();
 
 /**
  * Renders every artist of a song as its own clickable link, followed by the
- * "feat. …" credit parsed from the title and the cover performers parsed from
- * a cover credit ("… /Cover A/B"). Featured names already present in the
- * artist list are skipped so the row never repeats a name.
+ * featured credits and any cover performers from the source title.
  */
 export function ArtistLinks({
 	song,
@@ -79,79 +90,159 @@ export function ArtistLinks({
 	interactive?: boolean;
 }) {
 	const formatTitle = useFormatTitle();
-	const cleanCredit = (artist: { name: string; id?: string }) => ({
+	const track = useCatalogTrack(song.id);
+	const saved = track?.titleMetadata ?? song.titleMetadata;
+	const catalogArtists = track?.credits.map(
+		({ name, canonicalName, youtubeId: id, role, alternativeNames }) => ({
+			name,
+			canonicalName,
+			id,
+			role,
+			alternativeNames,
+		}),
+	);
+	const corrected =
+		(track?.editedAt ? catalogArtists : undefined) ??
+		(song.catalogEditedAt ? song.artists : undefined);
+	const cleanCredit = (artist: NonNullable<Song["artists"]>[number]) => ({
 		...artist,
 		name: artist.id ? artist.name : artistSubtitle(artist.name),
 	});
-	const list = (song.artists ?? []).map(cleanCredit).filter((a) => a.name);
-	const { feats, coverArtists } = formatTitle(song.title, song.artist);
-	const videoArtist = creditedVideoArtist(song);
+	const { feats, coverArtists } = formatTitle(
+		song.title,
+		song.artist,
+		song.upload,
+		saved,
+	);
+	const manual = !!corrected?.length;
+	const allCredits = manual
+		? corrected
+		: (catalogArtists?.length &&
+			(saved || catalogArtists.some(({ role }) => role))
+				? catalogArtists
+				: (song.artists ?? [])
+			)
+				.map(cleanCredit)
+				.map((credit) => ({
+					...credit,
+					id: credit.id ?? knownSongArtistChannel(song, credit.name),
+				}))
+				.filter((credit) => credit.name);
+	const featureNames = feats.map(
+		(name) => findArtistCredit(name, allCredits)?.name ?? name,
+	);
+	const sourceFeatureKeys = new Set(featureNames.map(creditNameKey));
+	const featured = new Map<string, string>();
+	const list = allCredits.filter(({ name, role }, index) => {
+		const key = creditNameKey(name);
+		if (
+			role === "featured" ||
+			(!role && (saved || manual) && index > 0 && sourceFeatureKeys.has(key))
+		) {
+			featured.set(key, name);
+			return false;
+		}
+		return true;
+	});
+	const videoArtist =
+		manual || saved || allCredits.some(({ role }) => role)
+			? null
+			: creditedVideoArtist(song);
 	const primaries = videoArtist
 		? [videoArtist]
-		: list.length > 0
+		: allCredits.length > 0
 			? list
 			: [cleanCredit({ name: song.artist, id: song.artistId })];
-	// Cover performers lack channel ids, so they render as plain names after
-	// the song's own artists. Cross-script duplicates ("Minato Aqua" /
+	// Cover performers render after the song's own artists. Cross-script duplicates ("Minato Aqua" /
 	// "湊あくあ") merge to the original-script name; placeholder credits
 	// ("Unknown Artist") step aside when there are real names to show.
-	const covers = coverArtists.filter((name) => name.trim() !== "");
+	const covers = manual
+		? []
+		: coverArtists.filter(
+				(name) => name.trim() !== "" && !featured.has(creditNameKey(name)),
+			);
 	const isPlaceholder = (name: string) =>
 		name.trim() === "" || /^unknown artist$/i.test(name.trim());
-	const merged = mergeArtistNames(primaries, covers);
+	const merged = manual ? primaries : mergeArtistNames(primaries, covers);
 	const hasRealPrimary = primaries.some((a) => !isPlaceholder(a.name));
 	const artists = hasRealPrimary
 		? merged
 		: merged.filter((a) => !isPlaceholder(a.name));
-	if (artists.length === 0) artists.push({ name: "Unknown Artist" });
+	if (artists.length === 0 && featured.size === 0)
+		artists.push({ name: "Unknown Artist" });
 	const known = new Set<string>();
 	for (const artist of artists) {
-		known.add(foldName(artist.name));
-		for (const part of artist.name.split(/[,，&]/)) known.add(foldName(part));
+		known.add(creditNameKey(artist.name));
+		for (const part of artist.name.split(/[,，&]/))
+			known.add(creditNameKey(part));
 	}
-	const extras = feats.filter((feat) => !known.has(foldName(feat)));
-	/** Channel id recorded for a credited name, when the description linked one. */
+	if (!manual)
+		for (const name of featureNames) {
+			const key = creditNameKey(name);
+			if (!featured.has(key)) featured.set(key, name);
+		}
+	const extras = [...featured]
+		.filter(([key]) => !known.has(key))
+		.map(([, name]) => name);
+	/** Prefer the catalog's channel and reuse the song's channel when needed. */
 	const creditId = (name: string): string | undefined => {
-		const wanted = foldName(formatArtistName(name));
-		return song.creditIds?.find(
-			(credit) => foldName(formatArtistName(credit.name)) === wanted,
-		)?.id;
+		const wanted = creditNameKey(name);
+		return (
+			allCredits.find(
+				(credit) => credit.id && creditNameKey(credit.name) === wanted,
+			)?.id ?? (manual ? undefined : knownSongArtistChannel(song, name))
+		);
 	};
+	const displayCredit = (name: string, id?: string) =>
+		findArtistCredit(name, allCredits, id) ??
+		(id ? allCredits.find((credit) => credit.id === id) : undefined);
 
 	return (
 		<>
 			{showType && "Song · "}
-			{artists.map((a, i) => (
-				<span
-					// biome-ignore lint/suspicious/noArrayIndexKey: artists may repeat names
-					key={`${a.id ?? "na"}-${a.name}-${i}`}
-				>
-					<ArtistLink
-						className={className}
-						id={a.id}
-						interactive={interactive}
-						name={a.name}
-					/>
-					{i < artists.length - 1 ? ", " : ""}
-				</span>
-			))}
+			{artists.map((a, i) => {
+				const id = a.id ?? (manual ? undefined : creditId(a.name));
+				const credit = displayCredit(a.name, id);
+				return (
+					<span
+						// biome-ignore lint/suspicious/noArrayIndexKey: artists may repeat names
+						key={`${a.id ?? "na"}-${a.name}-${i}`}
+					>
+						<ArtistLink
+							alternativeNames={credit?.alternativeNames}
+							canonicalName={credit?.canonicalName}
+							className={className}
+							id={id}
+							interactive={interactive}
+							name={a.name}
+						/>
+						{i < artists.length - 1 ? ", " : ""}
+					</span>
+				);
+			})}
 			{extras.length > 0 && (
 				<span className="text-muted-foreground/70">
 					{artists.length > 0 ? " " : ""}
 					feat.{" "}
-					{extras.map((feat, index) => (
-						<Fragment
-							// biome-ignore lint/suspicious/noArrayIndexKey: featured names may repeat
-							key={`${feat}-${index}`}
-						>
-							{index === 0 ? "" : index === extras.length - 1 ? " & " : ", "}
-							<ArtistLink
-								id={creditId(feat)}
-								interactive={interactive}
-								name={feat}
-							/>
-						</Fragment>
-					))}
+					{extras.map((feat, index) => {
+						const id = creditId(feat);
+						const credit = displayCredit(feat, id);
+						return (
+							<Fragment
+								// biome-ignore lint/suspicious/noArrayIndexKey: featured names may repeat
+								key={`${feat}-${index}`}
+							>
+								{index === 0 ? "" : index === extras.length - 1 ? " & " : ", "}
+								<ArtistLink
+									alternativeNames={credit?.alternativeNames}
+									canonicalName={credit?.canonicalName}
+									id={id}
+									interactive={interactive}
+									name={feat}
+								/>
+							</Fragment>
+						);
+					})}
 				</span>
 			)}
 		</>

@@ -1,7 +1,11 @@
 import { type YTMusic, YTNodes } from "youtubei.js/web";
 import type { Song } from "../music/song";
 import {
-	detectTitleTags,
+	type SongClassification,
+	type SongTitleMetadata,
+	songVersions,
+} from "../music/song-title-metadata";
+import {
 	formatArtistName,
 	formatTitleParts,
 	splitDualTitle,
@@ -96,33 +100,36 @@ function artistKey(value: string) {
 	return comparable(formatArtistName(value.replace(/\s+-\s+Topic$/iu, "")));
 }
 
-function recordingTitle(title: string, artist: string) {
+function recordingTitle(
+	title: string,
+	artist: string,
+	saved?: SongTitleMetadata,
+	classification?: SongClassification,
+) {
 	const prefix = title.match(/^(.+?)\s+[-–—]\s+(.+)$/u);
 	const name =
 		prefix && artistKey(prefix[1]) === artistKey(artist) ? prefix[2] : title;
 	const dual = splitDualTitle(name);
-	const { main, feats, credits } = formatTitleParts(
-		name,
-		"original",
-		true,
-		artist,
-	);
-	const translation = dual
-		? formatTitleParts(dual.translation, "both", true, artist).main
-		: "";
-	const variants = title
-		.toLowerCase()
-		.match(
-			/\b(?:live|acoustic|karaoke|instrumental|demo|nightcore|remaster(?:ed)?|sped|slowed)\b/g,
-		);
+	const { main, feats, credits } = saved
+		? {
+				main: saved.titles.original,
+				feats: saved.featuredArtists,
+				credits: saved.credits,
+			}
+		: formatTitleParts(name, "original", true, artist);
+	const translation =
+		saved?.titles.translation ??
+		(dual ? formatTitleParts(dual.translation, "both", true, artist).main : "");
+	const variants = classification ?? saved ?? songVersions(title);
 	return {
 		keys: [title, main, translation].map(comparable).filter(Boolean),
 		features: feats.map(artistKey).filter(Boolean).sort().join(","),
 		edition: [
 			...new Set([
-				...detectTitleTags(title),
-				...(variants ?? []),
-				...credits.flatMap(({ tag, author }) =>
+				...variants.tags,
+				...variants.versions.map(comparable),
+				...variants.remixTypes,
+				...(classification?.credits ?? credits).flatMap(({ tag, author }) =>
 					author ? [`${tag}:${artistKey(author)}`] : [],
 				),
 			]),
@@ -164,7 +171,15 @@ export function matchWrappedSongs(track: Track, songs: Song[]) {
 			!credits.every((name) => artistMatches.has(name))
 		)
 			continue;
-		const candidate = recordingTitle(song.title, song.artist || track.credit);
+		const sourceTitle = song.catalogEditedAt
+			? song.title
+			: (song.titleMetadata?.sourceTitle ?? song.title);
+		const candidate = recordingTitle(
+			sourceTitle,
+			song.artist || track.credit,
+			song.catalogEditedAt ? undefined : song.titleMetadata,
+			song.classificationOverride,
+		);
 		// An older scrobble may omit a feature, but an explicitly different
 		// performer is evidence of a different recording.
 		if (
@@ -173,7 +188,7 @@ export function matchWrappedSongs(track: Track, songs: Song[]) {
 			!expectedFeatures.has(candidate.features)
 		)
 			continue;
-		if (exactTitles.has(comparable(song.title))) {
+		if (exactTitles.has(comparable(sourceTitle))) {
 			exact.set(song.id, song);
 		} else if (
 			credit &&

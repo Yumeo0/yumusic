@@ -114,9 +114,7 @@ function orderTracks(
 	}
 	const byTitle = sort === "title-asc" || sort === "title-desc";
 	const names = tracks.map(({ song }) =>
-		byTitle
-			? displayTitle(song.title, song.upload, song.artist)
-			: (song.artist ?? ""),
+		byTitle ? displayTitle(song) : (song.artist ?? ""),
 	);
 	const direction = sort === "title-asc" || sort === "artist-asc" ? 1 : -1;
 	return [...tracks].sort(
@@ -716,6 +714,7 @@ const PlaylistTrackRow = memo(function PlaylistTrackRow({
 									<SongTitle
 										artist={displaySong.artist}
 										keepTitle={displaySong.upload}
+										song={displaySong}
 										title={displaySong.title}
 									/>
 								</h3>

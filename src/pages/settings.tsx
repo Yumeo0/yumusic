@@ -4,6 +4,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import {
 	ChevronDown,
 	ChevronUp,
+	Database,
 	Eye,
 	EyeOff,
 	GripVertical,
@@ -13,7 +14,7 @@ import {
 	Trash2,
 } from "lucide-react";
 import { type CSSProperties, type DragEvent, useEffect, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { UpdatesSection } from "@/components/app/updates";
 import { StorageManagerDialog } from "@/components/settings/storage-manager-dialog";
 import { SyncSection } from "@/components/settings/sync-section";
@@ -30,6 +31,7 @@ import {
 	type LyricsProviderId,
 	lyricsProvider,
 } from "@/lib/lyrics/lyrics-providers";
+import { useCatalogAdmin } from "@/lib/music/catalog-moderation";
 import { updaterSupported } from "@/lib/services/updater";
 import { useListenBrainzAccount } from "@/lib/services/use-listenbrainz-account";
 import { showHomeSection } from "@/lib/stores/home-sections";
@@ -68,6 +70,7 @@ export default function SettingsPage({
 	userProfile,
 }: SettingsPageProps) {
 	const [settings, update] = useSettings();
+	const catalogAdmin = useCatalogAdmin(settings.developerMode);
 	const { search } = useLocation();
 	const { account: listenBrainzAccount, retry: retryListenBrainz } =
 		useListenBrainzAccount(settings.listenbrainzToken.trim());
@@ -932,7 +935,8 @@ export default function SettingsPage({
 							<p className="text-sm font-medium">Developer mode</p>
 							<p className="mt-0.5 text-xs text-muted-foreground">
 								Add extra copy actions to song context menus (original title,
-								video ID, thumbnail URL, raw song data).
+								video ID, thumbnail URL, raw song data) and show available
+								developer tools.
 							</p>
 						</div>
 						<button
@@ -954,6 +958,25 @@ export default function SettingsPage({
 							/>
 						</button>
 					</div>
+					{settings.developerMode && catalogAdmin && (
+						<div className="flex flex-wrap items-center justify-between gap-3 p-4">
+							<div>
+								<p className="text-sm font-medium">Music catalog</p>
+								<p className="mt-0.5 text-xs text-muted-foreground">
+									Review corrections and manage catalog entries and
+									contributors.
+								</p>
+							</div>
+							<Button
+								render={<Link to="/settings/catalog" />}
+								size="sm"
+								variant="outline"
+							>
+								<Database data-icon="inline-start" />
+								Open catalog admin
+							</Button>
+						</div>
+					)}
 				</div>
 			</section>
 

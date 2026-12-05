@@ -1,15 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { usePlayer, usePlayerControls } from "@/contexts/player-context";
+import {
+	songDisplayArtist,
+	songDisplayTitle,
+} from "@/lib/music/song-title-metadata";
 import { useSettings } from "@/lib/stores/settings";
 import { loadCoverCrop } from "@/lib/utils/cover-crop";
 import { discordArtworkUrl } from "@/lib/utils/discord-artwork";
 import { IS_ANDROID, proxiedImageUrl } from "@/lib/utils/tauri";
-import {
-	creditedVideoArtist,
-	displayTitle,
-	formatArtistName,
-} from "@/lib/utils/title";
+import { creditedVideoArtist } from "@/lib/utils/title";
 import { getArtistAvatar } from "@/lib/youtube/channel-data";
 
 /**
@@ -30,14 +30,21 @@ export function DiscordPresenceSync() {
 	const [mediaDuration, setMediaDuration] = useState(0);
 
 	const songId = currentSong?.id;
-	const videoArtist = currentSong && creditedVideoArtist(currentSong);
-	const artist = videoArtist?.name ?? currentSong?.artist ?? "";
-	const title = displayTitle(
+	const videoArtist =
+		currentSong && !currentSong.titleMetadata
+			? creditedVideoArtist(currentSong)
+			: undefined;
+	const artist = currentSong
+		? songDisplayArtist(currentSong, settings.titleMode)
+		: "";
+	const title = songDisplayTitle(
 		currentSong?.title ?? "",
 		settings.titleMode,
 		settings.cleanTitles,
-		artist,
+		videoArtist?.name ?? currentSong?.artist,
 		currentSong?.upload,
+		currentSong?.titleMetadata,
+		currentSong ?? undefined,
 	);
 	const cover = currentSong?.thumbnail ?? "";
 	const [discordCover, setDiscordCover] = useState({ source: "", url: "" });
@@ -130,7 +137,7 @@ export function DiscordPresenceSync() {
 			invoke("set_discord_activity", {
 				track: {
 					title,
-					artist: formatArtistName(artist),
+					artist,
 					album: currentAlbum?.name ?? null,
 					coverUrl:
 						discordCover.source === cover ? discordCover.url || null : null,

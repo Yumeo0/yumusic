@@ -4,7 +4,8 @@ import type { DeckSource } from "../player/playback-deck";
 import { IS_MOBILE } from "../utils/tauri";
 import { isVideoId } from "../youtube/youtube.utils";
 
-export const WRAPPED_ANALYZER = "harmonix-fold0-v1";
+export { WRAPPED_ANALYZER } from "../music/catalog-policy";
+
 const LABELS = ["chorus", "verse", "bridge", "solo", "inst", "start"] as const;
 const MAX_DURATION_MS = 480_000;
 const MAX_AUDIO_BYTES = 32 * 1024 * 1024;
@@ -20,7 +21,18 @@ export type WrappedHighlight = {
 export type SavedWrappedCue = {
 	key: string;
 	trackId?: string;
-	song: Pick<Song, "id" | "title" | "artist" | "thumbnail">;
+	song: Pick<
+		Song,
+		| "id"
+		| "title"
+		| "artist"
+		| "alternativeTitles"
+		| "artists"
+		| "thumbnail"
+		| "titleMetadata"
+		| "classificationOverride"
+		| "catalogEditedAt"
+	>;
 	highlight?: WrappedHighlight;
 };
 
@@ -54,18 +66,40 @@ export function isSavedWrappedCue(value: unknown): value is SavedWrappedCue {
 		typeof song.title === "string" &&
 		typeof song.artist === "string" &&
 		typeof song.thumbnail === "string" &&
+		(song.alternativeTitles === undefined ||
+			(Array.isArray(song.alternativeTitles) &&
+				song.alternativeTitles.every((title) => typeof title === "string"))) &&
+		(song.artists === undefined ||
+			(Array.isArray(song.artists) &&
+				song.artists.every(
+					(artist) =>
+						artist &&
+						typeof artist.name === "string" &&
+						(artist.alternativeNames === undefined ||
+							(Array.isArray(artist.alternativeNames) &&
+								artist.alternativeNames.every(
+									(name) => typeof name === "string",
+								))),
+				))) &&
 		(highlight === undefined || isWrappedHighlight(highlight))
 	);
+}
+
+export function compatibleWrappedHighlight(
+	highlight: WrappedHighlight | undefined,
+	duration: number,
+) {
+	if (!highlight) return;
+	if (duration > 0 && Math.abs(highlight.durationMs / 1000 - duration) > 3)
+		return;
+	return highlight;
 }
 
 export function wrappedPreviewStart(
 	highlight: WrappedHighlight | undefined,
 	duration: number,
 ) {
-	if (!highlight) return 0;
-	if (duration > 0 && Math.abs(highlight.durationMs / 1000 - duration) > 3)
-		return 0;
-	return highlight.startMs / 1000;
+	return (compatibleWrappedHighlight(highlight, duration)?.startMs ?? 0) / 1000;
 }
 
 export async function canAnalyzeWrappedAudio() {

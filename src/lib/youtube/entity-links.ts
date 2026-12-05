@@ -1,4 +1,4 @@
-import { isVideoId } from "./youtube.utils";
+import { isVideoId } from "./youtube.utils.ts";
 
 type YouTubeLink = { url: string } & (
 	| { kind: "video" | "collection"; id: string }

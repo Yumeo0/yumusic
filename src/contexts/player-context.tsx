@@ -23,8 +23,10 @@ import {
 	useRoomRole,
 	useRoomUsername,
 } from "@/lib/listen-together/room";
-import { getCatalogTrack } from "@/lib/music/catalog";
+import { CATALOG_METADATA_VERSION, getCatalogTrack } from "@/lib/music/catalog";
+import { prioritizeCatalogVideo } from "@/lib/music/catalog-browse";
 import type { Song } from "@/lib/music/song";
+import { applySongEnrichment } from "@/lib/music/song-enrichment";
 import { LISTEN_GRACE_SECONDS, listeningSession } from "@/lib/player/listening";
 import { NativeAudioElement, nativeAudio } from "@/lib/player/native-audio";
 import {
@@ -51,7 +53,6 @@ import {
 } from "@/lib/stores/settings";
 import { songVersionReplacement } from "@/lib/stores/song-versions";
 import { showToast } from "@/lib/stores/toast";
-import { applySongDescription } from "@/lib/utils/description";
 import { IS_ANDROID } from "@/lib/utils/tauri";
 import { parseDuration } from "@/lib/utils/utils";
 import { applyArtistCredits } from "@/lib/youtube/artist-credits";
@@ -257,7 +258,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 	useEffect(() => {
 		if (!currentSongId) return;
 		let cancelled = false;
-		void getTrackMeta(currentSongId).then((meta) => {
+		const catalogTitle = getCatalogTrack(currentSongId).then((track) =>
+			track?.metadataVersion === CATALOG_METADATA_VERSION
+				? track.title
+				: undefined,
+		);
+		void getTrackMeta(currentSongId, catalogTitle).then((meta) => {
 			if (!cancelled) setSelectedTrackMeta({ songId: currentSongId, meta });
 		});
 		return () => {
@@ -274,7 +280,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 			const credited = artists.length
 				? applyArtistCredits(song, artists)
 				: song;
-			return upload && !credited.upload ? { ...credited, upload } : credited;
+			return upload && credited.upload === undefined
+				? { ...credited, upload }
+				: credited;
 		};
 		setCurrentSong((song) => (song ? enrich(song) : song));
 		setQueueState((songs) => songs.map(enrich));
@@ -472,18 +480,21 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 			nextEl.volume = volumeRef.current;
 
 			const { target, incoming } = state;
+			if (incoming.catalogContributionId)
+				prioritizeCatalogVideo(incoming.catalogContributionId);
 			setHistory((prev) => [...prev.slice(-99), state.fromSong]);
 			setCurrentIndex(target.index);
 			if (target.kind === "autoplay") {
 				setQueueState((prev) => [...prev, incoming.song]);
 				setAutoplayTracks((prev) => prev.slice(1));
-			} else if (incoming.song.id !== target.song.id) {
+			} else if (incoming.song.id !== target.song.id || incoming.enrichment) {
 				setQueueState((prev) =>
-					prev.map((entry) =>
-						entry.id === target.song.id
-							? { ...incoming.song, addedBy: entry.addedBy }
-							: entry,
-					),
+					prev.map((entry) => {
+						if (entry.id !== target.song.id) return entry;
+						return incoming.song.id === target.song.id
+							? applySongEnrichment(entry, incoming.enrichment)
+							: { ...incoming.song, addedBy: entry.addedBy };
+					}),
 				);
 			}
 
@@ -919,7 +930,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 					videoInfo: streamInfo,
 					videoId,
 					song: played,
-					description,
+					enrichment,
 				} = await loadTrack(deck, song, {
 					intent: exact ? "prepare" : "play",
 					signal,
@@ -931,12 +942,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 				});
 				signal.throwIfAborted();
 
-				if (streamInfo && (played.id !== song.id || description)) {
+				if (played.id !== song.id || enrichment) {
 					const enrich = (entry: Song) => {
 						if (entry.id === song.id && played.id !== song.id)
 							return { ...played, addedBy: entry.addedBy };
-						if (description && entry.id === played.id)
-							return applySongDescription(entry, description);
+						if (enrichment && entry.id === played.id)
+							return applySongEnrichment(entry, enrichment);
 						return entry;
 					};
 					setQueueState((previous) => previous.map(enrich));
@@ -945,8 +956,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 				setCurrentSong((previous) => {
 					const current =
 						previous?.id === played.id
-							? description
-								? applySongDescription(previous, description)
+							? enrichment
+								? applySongEnrichment(previous, enrichment)
 								: previous
 							: played;
 					return artwork ? { ...current, thumbnail: artwork } : current;

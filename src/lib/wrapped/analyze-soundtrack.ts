@@ -1,32 +1,35 @@
 import { isTauri } from "@tauri-apps/api/core";
+import { contributeCatalogVideo } from "../music/catalog";
+import { mbid } from "../music/musicbrainz";
 import type { Song } from "../music/song";
+import { applySongEnrichment } from "../music/song-enrichment";
 import { prepareTrackSource } from "../player/track-source";
-import { getSongStream } from "../youtube/playback-stream";
-import { getTrackQueueMeta } from "../youtube/track-meta";
+import { parseDuration } from "../utils/utils";
 import { isVideoId } from "../youtube/youtube.utils";
-import { cacheWrappedCatalogSong, lookupWrappedCatalog } from "./catalog";
+import { lookupWrappedCatalog, type WrappedCatalogMatch } from "./catalog";
 import {
 	analyzeWrappedAudio,
 	canAnalyzeWrappedAudio,
+	compatibleWrappedHighlight,
 	type SavedWrappedCue,
+	WRAPPED_ANALYZER,
 	type WrappedHighlight,
 } from "./highlights";
-import type { WrappedListen, WrappedProgress } from "./history";
-import { type Track, wrappedTrackIds } from "./recap";
+import type { WrappedProgress } from "./history";
+import type { Track } from "./recap";
 import type { WrappedSnapshot } from "./saved";
 import { matchWrappedSongs, resolveWrappedCue } from "./soundtrack";
 import { nextGenreCue, wrappedChapters, wrappedStorySoundtrack } from "./story";
 
 type AnalyzedSong = {
 	song: Song;
-	publicSong?: Song;
 	highlight?: WrappedHighlight;
+	contribution?: "metadata" | "highlight";
 };
 
 export async function analyzeWrappedSoundtrack(
 	snapshot: Pick<WrappedSnapshot, "range" | "sections" | "recap" | "insights">,
 	username: string,
-	listens: WrappedListen[],
 	owner: string | null,
 	progress: WrappedProgress,
 	signal: AbortSignal,
@@ -58,38 +61,21 @@ export async function analyzeWrappedSoundtrack(
 	const tracks = new Map<string, Track>();
 	for (const cue of cues)
 		for (const track of cue.tracks) tracks.set(track.id, track);
-	const creditByTrack = new Map<string, WrappedListen["artists"]>();
-	const trackIdOf = wrappedTrackIds(listens);
-	for (const listen of listens) {
-		const id = trackIdOf(listen)?.id;
-		if (!id || !tracks.has(id)) continue;
-		const current = creditByTrack.get(id);
-		if (!current?.some(({ mbid }) => mbid))
-			creditByTrack.set(id, listen.artists);
+	const catalog = await lookupWrappedCatalog([...tracks.values()], signal);
+	const byVideo = new Map<string, WrappedCatalogMatch | undefined>();
+	for (const { videoId } of tracks.values()) {
+		if (isVideoId(videoId)) byVideo.set(videoId, undefined);
 	}
+	for (const entry of catalog) byVideo.set(entry.song.id, entry);
 
-	const [catalog, canAnalyze] = await Promise.all([
-		lookupWrappedCatalog([...tracks.values()], signal),
-		canAnalyzeWrappedAudio(),
-	]);
-	const checkedCatalog = new Set(
-		[...tracks.values()].flatMap(({ videoId }) =>
-			isVideoId(videoId) ? [videoId] : [],
-		),
-	);
 	const known = new Map<string, Song | null>();
 	const analyzed = new Map<string, AnalyzedSong | undefined>();
 	const failedHighlights = new Set<string>();
-	for (const entry of catalog) {
-		checkedCatalog.add(entry.song.id);
-		if (entry.highlight)
-			analyzed.set(entry.song.id, { ...entry, publicSong: entry.song });
-	}
 	for (const track of tracks.values()) {
 		if (isVideoId(track.videoId)) continue;
-		const candidates = catalog.filter(
-			(row) => row.recording === track.recording && !!track.recording,
-		);
+		const recording = mbid(track.recording);
+		if (!recording) continue;
+		const candidates = catalog.filter((row) => row.recording === recording);
 		if (
 			candidates.length === 1 &&
 			matchWrappedSongs(track, [candidates[0].song]).length
@@ -100,20 +86,18 @@ export async function analyzeWrappedSoundtrack(
 			});
 	}
 
-	const findHighlight = async (videoId: string) => {
-		if (!checkedCatalog.has(videoId)) {
-			checkedCatalog.add(videoId);
+	const findCatalogEntry = async (videoId: string) => {
+		if (!byVideo.has(videoId)) {
 			const [match] = await lookupWrappedCatalog([{ videoId }], signal);
-			if (match?.highlight)
-				analyzed.set(videoId, { ...match, publicSong: match.song });
+			byVideo.set(videoId, match?.song.id === videoId ? match : undefined);
 		}
-		return analyzed.get(videoId)?.highlight;
+		return byVideo.get(videoId);
 	};
 
+	let analyzerSupport: Promise<boolean> | undefined;
 	let cueProgress = "";
 	const analyze = async (song: Song): Promise<AnalyzedSong | undefined> => {
 		if (failedHighlights.has(song.id)) return;
-		await findHighlight(song.id);
 		const existing = analyzed.get(song.id);
 		if (analyzed.has(song.id))
 			return (
@@ -125,6 +109,20 @@ export async function analyzeWrappedSoundtrack(
 					},
 				}
 			);
+		const entry = await findCatalogEntry(song.id);
+		const highlight = compatibleWrappedHighlight(
+			entry?.highlight,
+			parseDuration(song.duration) ||
+				(entry?.song.titleMetadata?.durationMs ?? 0) / 1000,
+		);
+		if (highlight)
+			return {
+				song: entry?.enrichment
+					? applySongEnrichment(song, entry.enrichment)
+					: song,
+				highlight,
+			};
+
 		const lookupBudget = AbortSignal.any([signal, AbortSignal.timeout(18_000)]);
 		let found: AnalyzedSong | undefined;
 		try {
@@ -141,58 +139,57 @@ export async function analyzeWrappedSoundtrack(
 			// Use the video that supplied the bytes even if YouTube redirected the lookup.
 			const mediaId = source.videoId ?? track.song.id;
 			if (!isVideoId(mediaId)) return;
-			const cached = await findHighlight(mediaId);
+			const actualEntry = source.videoId
+				? await findCatalogEntry(mediaId)
+				: undefined;
+			const previous = source.videoId ? analyzed.get(mediaId) : undefined;
+			const cached =
+				compatibleWrappedHighlight(actualEntry?.highlight, source.duration) ??
+				compatibleWrappedHighlight(previous?.highlight, source.duration);
+			const mediaSong =
+				track.song.id === mediaId
+					? track.song
+					: {
+							...track.song,
+							id: mediaId,
+							alternativeTitles: undefined,
+							titleMetadata: undefined,
+							classificationOverride: undefined,
+							catalogMetadataVersion: undefined,
+							catalogEditedAt: undefined,
+						};
 			found = {
-				song: { ...track.song, id: mediaId },
-				publicSong: analyzed.get(mediaId)?.publicSong,
-				highlight: source.videoId ? cached : undefined,
+				song: actualEntry?.enrichment
+					? applySongEnrichment(mediaSong, actualEntry.enrichment)
+					: mediaSong,
+				highlight: cached,
 			};
-			if (source.videoId && !analyzed.has(mediaId) && canAnalyze) {
-				progress(`Finding a highlight in ${found.song.title} ${cueProgress}…`);
-				const budget = AbortSignal.any([signal, AbortSignal.timeout(240_000)]);
-				try {
-					found.highlight = await analyzeWrappedAudio(source, budget);
-				} catch (error) {
-					signal.throwIfAborted();
-					console.warn("[wrapped] Could not analyze soundtrack audio", error);
-					failedHighlights.add(song.id);
-					return;
+			if (source.videoId && !cached && !previous) {
+				analyzerSupport ??= canAnalyzeWrappedAudio();
+				if (await analyzerSupport) {
+					progress(
+						`Finding a highlight in ${found.song.title} ${cueProgress}…`,
+					);
+					const budget = AbortSignal.any([
+						signal,
+						AbortSignal.timeout(240_000),
+					]);
+					try {
+						found.highlight = await analyzeWrappedAudio(source, budget);
+					} catch (error) {
+						signal.throwIfAborted();
+						console.warn("[wrapped] Could not analyze soundtrack audio", error);
+						failedHighlights.add(song.id);
+						return;
+					}
+					if (found.highlight) found.contribution = "highlight";
 				}
 			}
-			if (owner && source.videoId && !found.publicSong) {
-				const info =
-					track.videoInfo?.basic_info ??
-					(await getSongStream(
-						mediaId,
-						AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
-						true,
-					)
-						.then(({ videoInfo }) => videoInfo.basic_info)
-						.catch(() => undefined));
-				if (
-					info?.id === mediaId &&
-					info.is_unlisted === false &&
-					!info.is_private &&
-					info.title
-				) {
-					const metadata =
-						track.song.artists?.length && song.id === mediaId
-							? null
-							: await getTrackQueueMeta(mediaId);
-					const artists = metadata?.artists ?? track.song.artists;
-					found.publicSong = {
-						...found.song,
-						title: info.title,
-						artist:
-							artists?.map(({ name }) => name).join(", ") ||
-							info.author?.replace(/\s+-\s+Topic$/i, "").trim() ||
-							"",
-						artistId: artists?.[0]?.id,
-						artists,
-					};
-				}
+			if (source.videoId) {
+				if (!cached && !actualEntry?.enrichment)
+					found.contribution ??= "metadata";
+				analyzed.set(mediaId, found);
 			}
-			analyzed.set(mediaId, found);
 		} catch {
 			signal.throwIfAborted();
 		}
@@ -201,7 +198,7 @@ export async function analyzeWrappedSoundtrack(
 	};
 
 	const clips: SavedWrappedCue[] = [];
-	const published = new Set<string>();
+	const contributions = new Map<string, Promise<void>>();
 	for (const [index, cue] of cues.entries()) {
 		signal.throwIfAborted();
 		cueProgress = `(${index + 1} of ${cues.length})`;
@@ -220,7 +217,7 @@ export async function analyzeWrappedSoundtrack(
 		if (!resolved?.highlight && failedSong && !bonusCues.has(cue))
 			throw new Error(`Could not finish analyzing ${failedSong}. Try again.`);
 		if (!resolved) continue;
-		const { song, publicSong, trackId, highlight } = resolved;
+		const { song, contribution, trackId, highlight } = resolved;
 		clips.push({
 			key: cue.key,
 			trackId,
@@ -229,21 +226,38 @@ export async function analyzeWrappedSoundtrack(
 				title: song.title,
 				artist: song.artist,
 				thumbnail: song.thumbnail,
+				...(song.alternativeTitles?.length
+					? { alternativeTitles: song.alternativeTitles }
+					: {}),
+				...(song.artists?.some(
+					({ alternativeNames }) => alternativeNames?.length,
+				)
+					? { artists: song.artists }
+					: {}),
+				...(song.titleMetadata ? { titleMetadata: song.titleMetadata } : {}),
+				...(song.classificationOverride && {
+					classificationOverride: song.classificationOverride,
+				}),
+				...(song.catalogEditedAt
+					? { catalogEditedAt: song.catalogEditedAt }
+					: {}),
 			},
 			highlight,
 		});
-		if (owner && publicSong && !published.has(song.id)) {
-			published.add(song.id);
-			await cacheWrappedCatalogSong(
-				owner,
-				publicSong,
-				trackId ? tracks.get(trackId)?.recording : undefined,
-				trackId ? creditByTrack.get(trackId) : undefined,
-				highlight,
-				signal,
-			).catch(() => undefined);
+		if (owner && contribution && !contributions.has(song.id)) {
+			const timing =
+				contribution === "highlight" && highlight
+					? { ...highlight, analyzer: WRAPPED_ANALYZER }
+					: undefined;
+			contributions.set(
+				song.id,
+				contributeCatalogVideo(song.id, timing, signal, owner).catch(
+					() => undefined,
+				),
+			);
 		}
 	}
+	await Promise.all(contributions.values());
 	signal.throwIfAborted();
 	return clips;
 }

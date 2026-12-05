@@ -46,8 +46,9 @@ scenes within the story, and try the transitions with sample data.
 Wrapped starts its soundtrack at a detected chorus or another highlighted
 section. Navigate chapters with the chapter tabs, scrolling, or arrow keys.
 The first uncached analysis on a supported desktop downloads about
-335 MB of models and runtime files. Signed-in users can contribute timings for
-public tracks to the shared catalog, and mobile can reuse existing timings.
+335 MB of models and runtime files. The shared catalog supplies cleaned song
+titles, artist credits, MusicBrainz links, and Wrapped timings. Mobile can use
+published timings, and signed-in desktop users can submit new ones for review.
 
 For Android, install the Android SDK and NDK and set `JAVA_HOME` to a JDK
 supported by the Gradle wrapper; Java 21 matches the release workflow. The project

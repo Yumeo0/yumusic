@@ -1,14 +1,24 @@
 /**
- * ListenBrainz scrobbling with MusicBrainz track lookup: recordings are
- * searched on MusicBrainz first so the submitted listen carries the
- * recording MBID and ListenBrainz doesn't have to match it itself. The
- * artist is resolved on MusicBrainz first, because the queue's credit is
- * often a romanization/alias ("Sakamata Chloe") that the recording's artist
- * credit doesn't carry ("沙花叉クロヱ").
+ * ListenBrainz scrobbling resolves a recording by catalog entry or video URL
+ * before using a title and artist search.
  */
 
 import packageJson from "../../../package.json";
-import { getCatalogTrack } from "../music/catalog";
+import { getCatalogTrack, shouldCheckCatalogMatch } from "../music/catalog";
+import {
+	contributeCatalogRecording,
+	prioritizeCatalogVideo,
+} from "../music/catalog-browse";
+import {
+	type MusicBrainzUrlLookup,
+	mbid,
+	urlRelationshipIds,
+	youtubeRecordingLookupParams,
+} from "../music/musicbrainz";
+import {
+	type MusicBrainzRecording as MbRecording,
+	recordingScore,
+} from "../music/recording-match";
 import { LruCache } from "../utils/lru-cache";
 import { isVideoId } from "../youtube/youtube.utils";
 import {
@@ -36,11 +46,13 @@ export interface ListenPayload {
 	videoId?: string;
 	durationSeconds?: number;
 	mbids?: RecordingMbids | null;
+	artistMbids?: string[];
 	/** Unix seconds — omitted for "playing now" listens. */
 	listenedAt?: number;
 }
 
 const memoryCache = new LruCache<string, RecordingMbids | null>(CACHE_MAX);
+const videoLookups = new Map<string, Promise<RecordingMbids | null>>();
 /** Session-scoped negative cache so failed lookups aren't hammered. */
 const failedLookups = new LruCache<string, true>(CACHE_MAX);
 
@@ -59,17 +71,6 @@ function writeCache<T>(key: string, cache: Record<string, T>) {
 	} catch {
 		// storage unavailable — memory cache still applies
 	}
-}
-
-interface MbRecording {
-	id: string;
-	title?: string;
-	length?: number;
-	"artist-credit"?: Array<{
-		name?: string;
-		artist?: { id?: string; name?: string };
-	}>;
-	releases?: Array<{ id: string }>;
 }
 
 let mbQueue: Promise<unknown> = Promise.resolve();
@@ -270,10 +271,6 @@ async function findArtistName(artistName: string): Promise<string | null> {
 	return name;
 }
 
-/** Penalize instrumental/karaoke-style qualifiers when the query lacks them. */
-const VERSION_QUALIFIER =
-	/\b(?:instrumental|off\s?vocal|offvocal|karaoke|acapella|a\s?cappella|backing\s?track|tv\s?size|tv\s?ver(?:sion)?|game\s?ver(?:sion)?|movie\s?ver(?:sion)?|short\s?ver(?:sion)?|remix|cover)\b/i;
-
 /**
  * Whether the recording's artist credit names one of the wanted artists.
  * Wanted names are split ("A & B", "A, B") and compared folded, so spacing
@@ -298,39 +295,58 @@ function creditsArtist(rec: MbRecording, names: string[]): boolean {
 	});
 }
 
-function recordingScore(
-	rec: MbRecording,
-	trackName: string,
-	durationSec: number,
-): number {
-	let score = 0;
-	const recTitle = (rec.title ?? "").toLowerCase().trim();
-	const query = trackName.toLowerCase().trim();
-	if (recTitle === query) score += 120;
-	else if (recTitle.includes(query) || query.includes(recTitle)) score += 50;
-	if (VERSION_QUALIFIER.test(recTitle) && !VERSION_QUALIFIER.test(query)) {
-		score -= 100;
-	}
-	if (rec.length !== undefined && durationSec > 0) {
-		const diff = Math.abs(rec.length - durationSec * 1000);
-		if (diff <= 3000) score += 40;
-		else score -= Math.min(120, diff / 1000);
-	}
-	return score;
+function rememberRecording(key: string, pick: MbRecording): RecordingMbids {
+	const ids = {
+		recording: pick.id,
+		artists: (pick["artist-credit"] ?? [])
+			.map((credit) => credit.artist?.id)
+			.filter((id): id is string => Boolean(id)),
+		release: pick.releases?.[0]?.id,
+	};
+	memoryCache.set(key, ids);
+	const cache = readCache<RecordingMbids>(MBID_CACHE_KEY);
+	cache[key] = ids;
+	writeCache(MBID_CACHE_KEY, cache);
+	return ids;
 }
 
-/**
- * Finds the MusicBrainz recording for a track. `trackName` is the parsed
- * main title and `artistName` the primary credit; the artist is resolved to
- * MusicBrainz' canonical name first, and the recording is then searched with
- * that name (falling back to the given one). Results are cached in
- * localStorage (keyed by artist+track) so each track is looked up once.
- * Candidate selection requires the recording to credit the track's artist —
- * the title search also returns other artists' recordings, and an artist
- * that isn't on MusicBrainz must yield no match — then scores title
- * equality, qualifier penalties (instrumental/karaoke/…), featured-artist
- * matches and duration proximity.
- */
+async function lookupVideoRecording(
+	videoId: string,
+	key: string,
+): Promise<RecordingMbids | null> {
+	const params = new URLSearchParams({
+		...youtubeRecordingLookupParams(videoId),
+		fmt: "json",
+	});
+	let linked: MusicBrainzUrlLookup;
+	try {
+		linked = await mbRequest<MusicBrainzUrlLookup>(
+			`${MB_API}/url?${params}`,
+			0,
+			AbortSignal.timeout(5_000),
+		);
+	} catch (error) {
+		if (error instanceof MbRequestError && error.status === 404)
+			memoryCache.set(key, null);
+		return null;
+	}
+
+	const [recording, ...otherIds] = urlRelationshipIds(linked, "recording");
+	if (!recording || otherIds.length) {
+		memoryCache.set(key, null);
+		return null;
+	}
+
+	const details = await mbRequest<MbRecording>(
+		`${MB_API}/recording/${recording}?inc=artist-credits+releases&fmt=json`,
+		0,
+		AbortSignal.timeout(5_000),
+	).catch(() => undefined);
+	if (!details || mbid(details.id) !== recording) return { recording };
+	return rememberRecording(key, details);
+}
+
+/** Finds a scrobble's recording by catalog entry, then by exact URL, then by text. */
 export async function findRecording(
 	trackName: string,
 	artistName: string,
@@ -341,30 +357,89 @@ export async function findRecording(
 	const key =
 		`${artistName}::${trackName}::${[...featuringArtists].sort().join(",")}`.toLowerCase();
 	const memory = memoryCache.get(key);
-	if (isVideoId(videoId)) {
-		const linked = await getCatalogTrack(videoId).catch(() => null);
+	const stored = readCache<RecordingMbids>(MBID_CACHE_KEY);
+	const catalogVideoId = isVideoId(videoId) ? videoId : undefined;
+	const videoKey = catalogVideoId ? `video:${catalogVideoId}` : undefined;
+	const cachedVideo = videoKey ? memoryCache.get(videoKey) : undefined;
+	const exactVideo =
+		videoKey && cachedVideo === undefined ? stored[videoKey] : cachedVideo;
+	const linked = catalogVideoId
+		? await getCatalogTrack(catalogVideoId).catch(() => null)
+		: null;
+	if (catalogVideoId) {
 		if (linked?.recording) {
-			const local = memory ?? readCache<RecordingMbids>(MBID_CACHE_KEY)[key];
-			const primary = linked.artist?.musicbrainzId;
-			if (local?.recording === linked.recording) {
-				return primary && !local.artists?.length
-					? { ...local, artists: [primary] }
-					: local;
-			}
+			if (!linked.recordingCheckedAt)
+				void prioritizeCatalogVideo(catalogVideoId);
+			const local =
+				exactVideo?.recording === linked.recording
+					? exactVideo
+					: (memory ?? stored[key]);
+			const sameRecording =
+				local?.recording === linked.recording ? local : undefined;
+			const artists = [
+				...new Set([
+					...(linked.credits ?? []).flatMap(
+						({ musicbrainzId }) => musicbrainzId ?? [],
+					),
+					...(linked.artist?.musicbrainzId
+						? [linked.artist.musicbrainzId]
+						: []),
+					...(!linked.editedAt ? (sameRecording?.artists ?? []) : []),
+				]),
+			];
 			return {
 				recording: linked.recording,
-				...(primary ? { artists: [primary] } : {}),
+				...(sameRecording?.release ? { release: sameRecording.release } : {}),
+				...(artists.length ? { artists } : {}),
 			};
 		}
-	}
-	if (memory !== undefined) return memory;
-	if (failedLookups.has(key)) return null;
-	const stored = readCache<RecordingMbids>(MBID_CACHE_KEY)[key];
-	if (stored) {
-		memoryCache.set(key, stored);
-		return stored;
+		if (linked?.editedAt) return null;
 	}
 
+	let local = exactVideo;
+	if (catalogVideoId && videoKey && local === undefined) {
+		let pending = videoLookups.get(videoKey);
+		if (!pending) {
+			pending = lookupVideoRecording(catalogVideoId, videoKey).finally(() =>
+				videoLookups.delete(videoKey),
+			);
+			videoLookups.set(videoKey, pending);
+		}
+		local = await pending;
+	}
+	if (!local) {
+		local = memory;
+		if (local === undefined) {
+			if (failedLookups.has(key)) local = null;
+			else if (stored[key]) {
+				local = stored[key];
+				memoryCache.set(key, local);
+			} else {
+				local = await lookupLocalRecording(
+					key,
+					trackName,
+					artistName,
+					durationSec,
+					featuringArtists,
+				);
+			}
+		}
+	}
+	if (catalogVideoId) {
+		if (local) void contributeCatalogRecording(catalogVideoId, local.recording);
+		else if (shouldCheckCatalogMatch(linked?.recordingCheckedAt))
+			void prioritizeCatalogVideo(catalogVideoId);
+	}
+	return local ?? null;
+}
+
+async function lookupLocalRecording(
+	key: string,
+	trackName: string,
+	artistName: string,
+	durationSec: number,
+	featuringArtists: string[],
+): Promise<RecordingMbids | null> {
 	const featsLower = featuringArtists.map((f) => f.toLowerCase());
 
 	try {
@@ -440,18 +515,7 @@ export async function findRecording(
 				pick = rec;
 			}
 		}
-		const mbids: RecordingMbids = {
-			recording: pick.id,
-			artists: (pick["artist-credit"] ?? [])
-				.map((credit) => credit.artist?.id)
-				.filter((id): id is string => Boolean(id)),
-			release: pick.releases?.[0]?.id,
-		};
-		memoryCache.set(key, mbids);
-		const cache = readCache<RecordingMbids>(MBID_CACHE_KEY);
-		cache[key] = mbids;
-		writeCache(MBID_CACHE_KEY, cache);
-		return mbids;
+		return rememberRecording(key, pick);
 	} catch (error) {
 		// MusicBrainz busy/failed: resolve to null for this call, but don't
 		// remember a miss — the scrobble's own lookup, or the next play,
@@ -463,6 +527,9 @@ export async function findRecording(
 
 /** Submits a single (finished) or "playing now" listen. */
 export async function submitListen(payload: ListenPayload): Promise<void> {
+	const artistMbids = payload.mbids?.artists?.length
+		? payload.mbids.artists
+		: payload.artistMbids;
 	const listen: Record<string, unknown> = {
 		track_metadata: {
 			artist_name: payload.artistName,
@@ -475,9 +542,7 @@ export async function submitListen(payload: ListenPayload): Promise<void> {
 					? { duration_ms: Math.round(payload.durationSeconds * 1000) }
 					: {}),
 				...(payload.mbids ? { recording_mbid: payload.mbids.recording } : {}),
-				...(payload.mbids?.artists?.length
-					? { artist_mbids: payload.mbids.artists }
-					: {}),
+				...(artistMbids?.length ? { artist_mbids: artistMbids } : {}),
 				...(payload.mbids?.release
 					? { release_mbid: payload.mbids.release }
 					: {}),

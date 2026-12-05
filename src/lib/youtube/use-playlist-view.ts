@@ -22,7 +22,7 @@ import {
 	hasActivePlaylistTrackEdit,
 	removePlaylistTrack,
 } from "./playlist-mutations";
-import { enrichSongRows } from "./song-description";
+import { createSongRowEnrichment } from "./song-description";
 import { isAlbumId } from "./youtube.utils";
 
 export function usePlaylistView(
@@ -40,7 +40,9 @@ export function usePlaylistView(
 	const [error, setError] = useState<string | null>(null);
 	const displayed = useRef(playlist);
 	const requestRef = useRef<AbortController | null>(null);
-	const cancelEnrichment = useRef<(() => void) | null>(null);
+	const enrichmentRef = useRef<ReturnType<
+		typeof createSongRowEnrichment
+	> | null>(null);
 	const pendingEnrichment = useRef(new Map<string, SongEnrichment>());
 	const flushTimer = useRef<number | null>(null);
 	const playing = useRef(playingId);
@@ -69,13 +71,9 @@ export function usePlaylistView(
 		pendingEnrichment.current.clear();
 	}, [id]);
 
-	const publishLoaded = useCallback(
-		(view: PlaylistView) => {
-			publish(view);
-			syncDownloadedPlaylist(id, view.title, view.songs);
-			cancelEnrichment.current?.();
-			cancelEnrichment.current = enrichSongRows(
-				view.songs,
+	const enrichRows = useCallback(
+		(songs: PlaylistTrack[]) => {
+			enrichmentRef.current ??= createSongRowEnrichment(
 				(videoId, enrichment) => {
 					const current = displayed.current;
 					if (!current) return;
@@ -93,16 +91,25 @@ export function usePlaylistView(
 					if (flushTimer.current === null)
 						flushTimer.current = window.setTimeout(flush, 1500);
 				},
-				playing.current,
 			);
+			enrichmentRef.current.add(songs, playing.current);
 		},
-		[flush, id, publish],
+		[flush, publish],
+	);
+	const publishLoaded = useCallback(
+		(view: PlaylistView) => {
+			publish(view);
+			syncDownloadedPlaylist(id, view.title, view.songs);
+			enrichRows(view.songs);
+		},
+		[enrichRows, id, publish],
 	);
 
 	const refresh = useCallback(
 		async (force = false) => {
 			requestRef.current?.abort();
-			cancelEnrichment.current?.();
+			enrichmentRef.current?.cancel();
+			enrichmentRef.current = null;
 			if (flushTimer.current !== null) window.clearTimeout(flushTimer.current);
 			flush();
 			setLoadingMore(false);
@@ -117,6 +124,7 @@ export function usePlaylistView(
 
 			if (!displayed.current && cached) publish(forRoute(cached.data, id));
 			const previous = displayed.current;
+			if (previous) enrichRows(previous.songs);
 			const hasContent = previous !== null;
 			setLoading(!hasContent);
 			setRefreshing(hasContent);
@@ -141,6 +149,7 @@ export function usePlaylistView(
 						firstPage = first;
 						if (merge) publishPage(first, first.songs);
 						else publish(first);
+						enrichRows(first.songs);
 						setLoading(false);
 						setLoadingMore(!first.complete);
 					},
@@ -149,6 +158,7 @@ export function usePlaylistView(
 						if (merge && firstPage) publishPage(firstPage, batch);
 						else if (current)
 							publish({ ...current, songs: [...current.songs, ...batch] });
+						enrichRows(batch);
 					},
 				});
 				if (signal.aborted) return;
@@ -199,14 +209,15 @@ export function usePlaylistView(
 				}
 			}
 		},
-		[flush, id, publish, publishLoaded],
+		[enrichRows, flush, id, publish, publishLoaded],
 	);
 
 	useEffect(() => {
 		const unsubscribe = subscribeToPlaylistChanges(id, (change) => {
 			if (change.type === "delete") {
 				requestRef.current?.abort();
-				cancelEnrichment.current?.();
+				enrichmentRef.current?.cancel();
+				enrichmentRef.current = null;
 				onDelete();
 				return;
 			}
@@ -214,6 +225,7 @@ export function usePlaylistView(
 			if (current) {
 				const next = applyPlaylistChange(current, change);
 				publish(next);
+				enrichRows(next.songs);
 				if (!readPlaylistView(id)) writePlaylistView(id, next);
 			} else void refresh(true);
 		});
@@ -221,11 +233,12 @@ export function usePlaylistView(
 		return () => {
 			unsubscribe();
 			requestRef.current?.abort();
-			cancelEnrichment.current?.();
+			enrichmentRef.current?.cancel();
+			enrichmentRef.current = null;
 			if (flushTimer.current !== null) window.clearTimeout(flushTimer.current);
 			flush();
 		};
-	}, [flush, id, onDelete, publish, refresh]);
+	}, [enrichRows, flush, id, onDelete, publish, refresh]);
 
 	const removeTrack = useCallback(
 		async (track: PlaylistTrack, index: number) => {

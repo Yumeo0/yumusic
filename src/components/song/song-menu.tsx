@@ -12,6 +12,7 @@ import {
 	ListStart,
 	type LucideIcon,
 	MicVocal,
+	PencilLine,
 	Share2,
 	Trash2,
 } from "lucide-react";
@@ -26,21 +27,27 @@ import {
 	useDownloadStatus,
 } from "@/lib/downloads/downloads";
 import { preventSwipeContextMenu } from "@/lib/motion/swipe-context-menu";
+import { getCatalogTrack } from "@/lib/music/catalog";
 import type { Song } from "@/lib/music/song";
+import {
+	applySongEnrichment,
+	catalogSongEnrichment,
+	resolveCatalogSongArtists,
+} from "@/lib/music/song-enrichment";
+import {
+	songDisplayArtist,
+	songDisplayTitle,
+	songTitleParts,
+} from "@/lib/music/song-title-metadata";
 import { shareSong } from "@/lib/services/share";
 import { type Settings, useSettings } from "@/lib/stores/settings";
 import { showToast } from "@/lib/stores/toast";
 import { applySongDescription } from "@/lib/utils/description";
-import {
-	creditedVideoArtist,
-	detectTitleTags,
-	displayTitle,
-	formatArtistName,
-	formatTitleParts,
-} from "@/lib/utils/title";
 import { cn, formatDuration, parseDuration } from "@/lib/utils/utils";
 import { fetchSongDescription } from "@/lib/youtube/song-description";
+import { isVideoId } from "@/lib/youtube/youtube.utils";
 import { AddToPlaylistDialog } from "./add-to-playlist-dialog";
+import { CatalogEditDialog } from "./catalog-edit-dialog";
 
 /** Copies text to the clipboard and reports the result as a toast. */
 async function copyText(text: string, label: string) {
@@ -67,42 +74,63 @@ async function copySongData(
 	/** Player's length in seconds, when this is the current song. */
 	knownDuration = 0,
 ) {
+	if (!song.titleMetadata)
+		song = applySongEnrichment(
+			song,
+			catalogSongEnrichment(await getCatalogTrack(song.id)),
+		);
 	const description =
 		song.description ?? (await fetchSongDescription(song.id)) ?? undefined;
-	const described = applySongDescription(song, description);
+	song = await resolveCatalogSongArtists(song);
+	const described = song.titleMetadata
+		? song
+		: applySongDescription(song, description);
 	const seconds =
-		knownDuration > 0 ? knownDuration : parseDuration(song.duration);
+		knownDuration > 0
+			? knownDuration
+			: song.titleMetadata?.durationMs
+				? song.titleMetadata.durationMs / 1000
+				: parseDuration(song.duration);
+	const metadata = song.catalogEditedAt ? undefined : song.titleMetadata;
+	const parsedTitle = songTitleParts(
+		described.title,
+		"original",
+		settings.cleanTitles,
+		described.artist,
+		song.upload,
+		metadata,
+		song.classificationOverride,
+	);
 	const data = {
 		...song,
 		description,
 		url: `https://music.youtube.com/watch?v=${song.id}`,
 		length: seconds > 0 ? formatDuration(seconds) : undefined,
 		lengthSeconds: seconds > 0 ? Math.round(seconds) : undefined,
-		displayTitle: displayTitle(
+		displayTitle: songDisplayTitle(
 			described.title,
 			settings.titleMode,
 			settings.cleanTitles,
 			described.artist,
 			song.upload,
+			metadata,
+			song,
 		),
-		displayArtist:
-			creditedVideoArtist(described)?.name ??
-			formatArtistName(described.artist),
-		originalTitle: displayTitle(
+		displayArtist: songDisplayArtist(described, settings.titleMode),
+		originalTitle: songDisplayTitle(
 			described.title,
 			"original",
 			settings.cleanTitles,
 			described.artist,
 			song.upload,
+			metadata,
+			song,
 		),
-		parsedTitle: formatTitleParts(
-			described.title,
-			"original",
-			settings.cleanTitles,
-			described.artist,
-			song.upload,
-		),
-		tags: detectTitleTags(song.title),
+		parsedTitle,
+		tags:
+			song.classificationOverride?.tags ??
+			song.titleMetadata?.tags ??
+			parsedTitle.tags,
 	};
 	await copyText(JSON.stringify(data, null, 2), "Song data");
 }
@@ -162,6 +190,7 @@ export function SongContextMenu({
 	const downloadEntry = useDownloadEntry(song?.id);
 	const downloadStatus = useDownloadStatus(song?.id);
 	const [playlistSong, setPlaylistSong] = useState<Song | null>(null);
+	const [correctionSong, setCorrectionSong] = useState<Song | null>(null);
 	const navigate = useNavigate();
 
 	if (!song) return <>{children}</>;
@@ -239,6 +268,13 @@ export function SongContextMenu({
 								label="Share song"
 								onClick={() => void shareSong(song)}
 							/>
+							{isVideoId(song.id) && (
+								<MenuItem
+									icon={PencilLine}
+									label="Fix song details"
+									onClick={() => setCorrectionSong(song)}
+								/>
+							)}
 							{(onRemove || queueIndex !== undefined) && (
 								<ContextMenu.Separator className="my-1 h-px bg-foreground/8" />
 							)}
@@ -268,12 +304,14 @@ export function SongContextMenu({
 											label="Copy original title"
 											onClick={() =>
 												void copyText(
-													displayTitle(
+													songDisplayTitle(
 														song.title,
 														"original",
 														settings.cleanTitles,
 														song.artist,
 														song.upload,
+														song.titleMetadata,
+														song,
 													),
 													"Original title",
 												)
@@ -321,6 +359,13 @@ export function SongContextMenu({
 				open={playlistSong !== null}
 				song={playlistSong}
 			/>
+			{correctionSong && (
+				<CatalogEditDialog
+					key={correctionSong.id}
+					onClose={() => setCorrectionSong(null)}
+					song={correctionSong}
+				/>
+			)}
 		</>
 	);
 }

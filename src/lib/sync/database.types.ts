@@ -14,20 +14,59 @@ export type Database = {
 	};
 	public: {
 		Tables: {
+			music_catalog_artist_channels: {
+				Row: {
+					alternative_names: string[] | null;
+					alternative_names_override: string[] | null;
+					edited_at: string | null;
+					artist_id: string | null;
+					checked_at: string | null;
+					name: string;
+					verified_at: string | null;
+					youtube_id: string;
+				};
+				Insert: {
+					alternative_names?: string[] | null;
+					alternative_names_override?: string[] | null;
+					artist_id?: string | null;
+					checked_at?: string | null;
+					name: string;
+					verified_at?: string | null;
+					youtube_id: string;
+				};
+				Update: Partial<
+					Database["public"]["Tables"]["music_catalog_artist_channels"]["Insert"]
+				>;
+				Relationships: [
+					{
+						foreignKeyName: "music_catalog_artist_channels_artist_id_fkey";
+						columns: ["artist_id"];
+						isOneToOne: false;
+						referencedRelation: "music_catalog_artists";
+						referencedColumns: ["id"];
+					},
+				];
+			};
 			music_catalog_artists: {
 				Row: {
+					alternative_names: string[] | null;
+					youtube_checked_at: string | null;
 					id: string;
 					musicbrainz_id: string | null;
 					name: string;
 					youtube_id: string | null;
 				};
 				Insert: {
+					alternative_names?: string[] | null;
+					youtube_checked_at?: string | null;
 					id?: string;
 					musicbrainz_id?: string | null;
 					name: string;
 					youtube_id?: string | null;
 				};
 				Update: {
+					alternative_names?: string[] | null;
+					youtube_checked_at?: string | null;
 					musicbrainz_id?: string | null;
 					youtube_id?: string | null;
 				};
@@ -54,25 +93,83 @@ export type Database = {
 					},
 				];
 			};
-			music_catalog_songs: {
+			music_catalog_song_credits: {
 				Row: {
-					artist_credit: string;
 					artist_id: string | null;
-					recording_mbid: string | null;
-					title: string;
+					channel_id: string | null;
+					credited_name: string;
+					role: string | null;
+					position: number;
 					youtube_id: string;
 				};
 				Insert: {
-					artist_credit: string;
 					artist_id?: string | null;
-					recording_mbid?: string | null;
-					title: string;
+					channel_id?: string | null;
+					credited_name: string;
+					role?: string | null;
+					position: number;
 					youtube_id: string;
 				};
-				Update: {
-					artist_id?: string | null;
-					recording_mbid?: string | null;
+				Update: Partial<
+					Database["public"]["Tables"]["music_catalog_song_credits"]["Insert"]
+				>;
+				Relationships: [
+					{
+						foreignKeyName: "music_catalog_song_credits_artist_id_fkey";
+						columns: ["artist_id"];
+						isOneToOne: false;
+						referencedRelation: "music_catalog_artists";
+						referencedColumns: ["id"];
+					},
+					{
+						foreignKeyName: "music_catalog_song_credits_youtube_id_fkey";
+						columns: ["youtube_id"];
+						isOneToOne: false;
+						referencedRelation: "music_catalog_songs";
+						referencedColumns: ["youtube_id"];
+					},
+				];
+			};
+			music_catalog_songs: {
+				Row: {
+					alternative_titles: string[] | null;
+					alternative_titles_override: string[] | null;
+					edited_at: string | null;
+					artist_credit: string;
+					artist_id: string | null;
+					metadata_version: number | null;
+					recording_checked_at: string | null;
+					recording_mbid: string | null;
+					recording_source: string | null;
+					recording_status: string | null;
+					title: string;
+					title_metadata: Json | null;
+					classification_override: Json | null;
+					upload: boolean | null;
+					verified_at: string | null;
+					youtube_id: string;
 				};
+				Insert: {
+					alternative_titles?: string[] | null;
+					alternative_titles_override?: string[] | null;
+					edited_at?: string | null;
+					artist_credit: string;
+					artist_id?: string | null;
+					metadata_version?: number | null;
+					recording_checked_at?: string | null;
+					recording_mbid?: string | null;
+					recording_source?: string | null;
+					recording_status?: string | null;
+					title: string;
+					title_metadata?: Json | null;
+					classification_override?: Json | null;
+					upload?: boolean | null;
+					verified_at?: string | null;
+					youtube_id: string;
+				};
+				Update: Partial<
+					Database["public"]["Tables"]["music_catalog_songs"]["Insert"]
+				>;
 				Relationships: [
 					{
 						foreignKeyName: "music_catalog_songs_artist_id_fkey";
@@ -205,8 +302,81 @@ export type Database = {
 			[_ in never]: never;
 		};
 		Functions: {
+			catalog_admin_list: {
+				Args: { p_section: string; p_query: string; p_offset: number };
+				Returns: Json;
+			};
+			catalog_admin_list_artists: {
+				Args: { p_query: string; p_offset: number };
+				Returns: Json;
+			};
+			catalog_admin_update: {
+				Args: { p_actor: string; p_action: string; p_data: Json };
+				Returns: string;
+			};
+			catalog_is_trusted_user: {
+				Args: { p_user_id: string };
+				Returns: boolean;
+			};
+			catalog_submit_correction: {
+				Args: {
+					p_actor: string;
+					p_video: string;
+					p_base: string | null;
+					p_proposed: Json;
+					p_original_title: string | null;
+					p_admin: boolean;
+				};
+				Returns: Json;
+			};
+			allow_music_catalog_submission: {
+				Args:
+					| { p_user_id: string }
+					| { p_user_id: string; p_followup: boolean };
+				Returns: boolean;
+			};
+			claim_music_catalog_job: {
+				Args: { p_key: string; p_kind: string };
+				Returns: string | null;
+			};
 			delete_custom_wrapped: {
 				Args: { wrapped_id: string };
+				Returns: undefined;
+			};
+			publish_music_catalog_artist: {
+				Args: {
+					p_musicbrainz_id: string | null;
+					p_name: string;
+					p_youtube_id: string;
+				};
+				Returns: undefined;
+			};
+			publish_music_catalog_video: {
+				Args: {
+					p_highlight: Json;
+					p_metadata: Json;
+					p_trusted: boolean;
+					p_youtube_id: string;
+				};
+				Returns: undefined;
+			};
+			publish_music_catalog_artist_names: {
+				Args: {
+					p_alternative_names: string[];
+					p_match_checked: boolean;
+					p_musicbrainz_id: string | null;
+					p_name: string;
+					p_youtube_id: string;
+				};
+				Returns: undefined;
+			};
+			save_music_catalog_musicbrainz_channel: {
+				Args: {
+					p_artist_mbid: string;
+					p_youtube_id: string | null;
+					p_name: string | null;
+					p_alternative_names: string[];
+				};
 				Returns: undefined;
 			};
 			publish_playback_device: {
@@ -234,6 +404,22 @@ export type Database = {
 					isOneToOne: false;
 					isSetofReturn: true;
 				};
+			};
+			release_music_catalog_job: {
+				Args: { p_key: string; p_kind: string; p_token: string };
+				Returns: undefined;
+			};
+			reserve_music_catalog_provider_slot: {
+				Args: Record<PropertyKey, never>;
+				Returns: boolean;
+			};
+			withdraw_music_catalog_artist: {
+				Args: { p_youtube_id: string };
+				Returns: undefined;
+			};
+			withdraw_music_catalog_video: {
+				Args: { p_youtube_id: string };
+				Returns: undefined;
 			};
 			write_sync_record: {
 				Args: {

@@ -147,6 +147,7 @@ export function Player() {
 												<SongTitle
 													artist={currentSong.artist}
 													keepTitle={currentSong.upload}
+													song={currentSong}
 													title={currentSong.title}
 												/>
 											</span>

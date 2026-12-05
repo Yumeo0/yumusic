@@ -386,9 +386,27 @@ describe("noise, credit and decoration tails", () => {
 	});
 
 	test("decorative tails peel off", () => {
+		const title = "失楽園 - Paradise Lost -『 失楽園 』MV【 #VocaDuo2026 】";
+		expect(cleanUpTitle(title)).toBe("失楽園 - Paradise Lost");
+		expect(formatTitleParts(title, "both", true, "Ririsya", true).main).toBe(
+			"失楽園 - Paradise Lost",
+		);
 		expect(
-			cleanUpTitle("失楽園 - Paradise Lost -『 失楽園 』MV【 #VocDuo2026 】"),
-		).toBe("失楽園 - Paradise Lost");
+			formatTitleParts(title, "original", true, "Ririsya", true).main,
+		).toBe("失楽園");
+		expect(
+			formatTitleParts(title, "translation", true, "Ririsya", true).main,
+		).toBe("Paradise Lost");
+		expect(
+			formatTitleParts(title, "original", false, "Ririsya", true).main,
+		).toBe(title);
+	});
+
+	test("an unrelated quoted tag does not confirm a bilingual upload", () => {
+		const title = "かめりあ - Towards the Horizon -『 イベント 』MV";
+		expect(
+			formatTitleParts(title, "original", true, undefined, true).main,
+		).toBe("かめりあ - Towards the Horizon");
 	});
 
 	test("remix bracket with possessive author and ascii video tail", () => {
@@ -744,6 +762,16 @@ describe("cover markers and artist credit tails", () => {
 		expect(main("G4L - English Cover")).toBe("G4L");
 		expect(main("G4L / Japanese Cover")).toBe("G4L");
 		expect(main("Song (English Cover)")).toBe("Song");
+		expect(
+			main(
+				"とても素敵な六月でした - 英語で",
+				"Kotoka Torahime【NIJISANJI EN】",
+			),
+		).toBe("とても素敵な六月でした");
+		expect(main("とても素敵な六月でした（英語で歌ってみた）")).toBe(
+			"とても素敵な六月でした",
+		);
+		expect(main("Song - 英語で話そう")).toBe("Song - 英語で話そう");
 	});
 
 	test("song titles containing a cover word are kept", () => {
@@ -961,6 +989,32 @@ describe("VTuber cover title shapes", () => {
 		const parts = formatTitleParts(title, "original", true, "湊あくあ");
 		expect(parts.main).toBe("ソラシド～ねえねえ～");
 		expect(parts.coverArtists).toEqual(["神楽めあ", "湊あくあ"]);
+	});
+
+	test("a cover artist and their channel label render as a single linked credit", () => {
+		const title = "❥ バッドエンドメーカー／香椎モイミ【Covered by 月乃】";
+		const channel = "月乃 / Tsukino Channel";
+		const id = "UCkyKFiCLAsZL-TLk7psDggQ";
+		const parts = formatTitleParts(title, "both", true, channel, true);
+		expect(parts.coverArtists).toEqual(["月乃"]);
+		expect(
+			mergeArtistNames(
+				[{ name: "月乃" }, { name: channel, id }],
+				parts.coverArtists,
+			),
+		).toEqual([{ name: "月乃", id }]);
+		expect(
+			mergeArtistNames(
+				[
+					{ name: channel, id },
+					{ name: "月乃", id: "another-channel" },
+				],
+				parts.coverArtists,
+			),
+		).toEqual([
+			{ name: "月乃", id },
+			{ name: "月乃", id: "another-channel" },
+		]);
 	});
 
 	test("flavor tag brackets and trailing 歌ってみた marker", () => {

@@ -77,6 +77,7 @@ export function applySongVersion(song: Song, version: SongVersion): Song {
 		...song,
 		id: version.id,
 		title: version.title ?? song.title,
+		alternativeTitles: undefined,
 		artist: artists
 			? artists.map((artist) => artist.name).join(", ")
 			: song.artist,
@@ -86,5 +87,9 @@ export function applySongVersion(song: Song, version: SongVersion): Song {
 		duration: version.duration ?? song.duration,
 		description: undefined,
 		upload: undefined,
+		catalogMetadataVersion: undefined,
+		catalogEditedAt: undefined,
+		titleMetadata: undefined,
+		classificationOverride: undefined,
 	};
 }

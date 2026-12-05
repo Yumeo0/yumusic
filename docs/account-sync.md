@@ -187,6 +187,91 @@ while the other is offline. Reconnect it and verify the trust entry stays
 removed. Sign out of YouTube and into another Google account to verify list isolation. Exercise
 Google success, cancellation and denial on Windows, Linux, and Android.
 
+## Shared music catalog
+
+YuMusic reads the shared catalog with the publishable key. It uses catalog data
+on home and playlist rows, during playback, for artist links and ListenBrainz
+scrobbling, and when choosing Wrapped previews. A hit can contain a cleaned
+title, ordered credits, a MusicBrainz recording ID, or a Wrapped cue. Each part
+can be populated independently. Multiple YouTube videos can share a recording,
+and multiple YouTube channels can link to the same MusicBrainz artist. A cue
+belongs to the exact YouTube video and analyzer version.
+
+Each parsed video also stores its source title, prepared title modes, duration,
+featured and cover credits, cover/remix/edit tags, and any explicitly identified
+remix types or version labels. The app uses those fields before parsing a title
+locally. Older catalog rows get the new metadata when a signed-in client next
+submits them. The catalog admin's song view shows the derived fields for review.
+
+When a matching Google account has enabled sync, opening Home or a playlist
+queues missing videos and credited channels in the background. The resolver
+checks YouTube visibility before saving anything and applies the same request
+budget as playback. Browsing and playback continue if the resolver is offline.
+
+Deploy `music-catalog` alongside the database migration for this feature. The
+migration keeps legacy catalog rows readable and changes direct catalog access
+to read-only for app clients. Deploy and configure the function before applying
+the migration to a shared backend, then release the updated app. The function
+uses the Supabase runtime's service-role key and verifies the caller's Auth
+token on each submission.
+
+Set these Edge Function secrets on the backend:
+
+- `YOUTUBE_DATA_API_KEY` is a server-side key for YouTube Data API v3. The
+  function checks that the supplied video or channel is public and derives its
+  metadata from YouTube. Keep the key out of the app.
+- `MUSIC_CATALOG_USER_AGENT` optionally overrides the app's default MusicBrainz
+  identification, for example `YuMusic/1.2.2 (https://your-project.example/contact)`.
+- `MUSIC_CATALOG_TIMING_CONTRIBUTORS` is a comma-separated list of Supabase Auth
+  user UUIDs whose timings can publish automatically. Other signed-in users'
+  timings remain private until reviewed.
+
+```sh
+supabase functions deploy music-catalog
+```
+
+Review ambiguous recording matches in
+`music_catalog_private.recording_candidates` and pending timings in
+`music_catalog_private.highlight_candidates`. The service-only
+`publish_music_catalog_video` function can publish a reviewed result. For a cue,
+pass its analyzer, start, end, duration in milliseconds, and label as the timing
+JSON and set `p_trusted` to `true`. For an already verified video, pass SQL `null`
+as `p_metadata` when publishing timings alone. The corresponding service-only
+withdrawal functions remove a catalog entry if a video or channel becomes
+private or unavailable.
+
+To verify a deployment, play a public song on a signed-in device, then load it
+on a second device and confirm the same title, credits, and recording link are
+available. Generate a Wrapped cue with a trusted contributor and verify the
+other device starts the same video at the saved highlight without analyzing it.
+`supabase/tests/wrapped_soundtrack_catalog_security.sql` covers public reads,
+service-only writes, legacy data, candidate isolation, and timing validation.
+
+### Song corrections and catalog admin
+
+Use **Fix song details** from a song's context menu. Account sync is required to
+submit a correction. Untrusted submissions stay in the review queue. Published
+corrections display an **Edited** tag and take precedence over automatic title,
+credit, and recording updates. Review history keeps the previous values, the
+proposed values, and any contributor note.
+
+The bootstrap administrator signs in with the designated verified Google
+account. In **Settings**, turn on **Developer mode** and select **Open catalog
+admin**. The admin page shows corrections, songs and ambiguous recording
+matches, artist links, Wrapped timings, and contributors. Trusting a user
+allows their future song corrections and timings to publish automatically.
+Revoking trust returns future submissions to review. The optional timing
+allowlist configured in the Edge Function remains independent of this setting.
+
+Forgejo's **Deploy Supabase** workflow runs on pushes to `main` that change the
+catalog backend or migrations. Set `SUPABASE_POOLER_URL` as a repository secret
+using the project's **Connect → Session pooler** URL on port `5432`. Replace the
+password placeholder with the URL-encoded database password. The session pooler
+lets the IPv4 runner apply migrations. Set `SUPABASE_ACCESS_TOKEN` as a
+repository secret with Edge Function deployment access. To target a different
+backend, update the pooler URL and the `SUPABASE_PROJECT_REF` repository variable
+together.
+
 ## Account trust
 
 When a signed-in device connects to a room, it registers an account-scoped

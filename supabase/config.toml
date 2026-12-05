@@ -17,3 +17,11 @@ enabled = false
 # of the device key. Anonymous GET exposes only a targeted opaque-account lookup.
 [functions.room-identity]
 verify_jwt = false
+
+# The function checks the caller's Auth session before accepting contributions.
+[functions.music-catalog]
+verify_jwt = false
+
+# Catalog permissions are checked against the verified Auth user in the function.
+[functions.catalog-moderation]
+verify_jwt = false
