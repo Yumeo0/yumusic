@@ -1,4 +1,12 @@
+import { splitFeaturedTitle } from "../utils/title.ts";
 import { mbid } from "./musicbrainz.ts";
+
+type MusicBrainzRecordingArtist = {
+	id?: string;
+	name?: string;
+	"sort-name"?: string;
+	aliases?: Array<{ name?: string; type?: string | null }>;
+};
 
 export type MusicBrainzRecording = {
 	id: string;
@@ -8,11 +16,14 @@ export type MusicBrainzRecording = {
 	aliases?: Array<{ name?: string }>;
 	"artist-credit"?: Array<{
 		name?: string;
-		artist?: {
-			id?: string;
-			name?: string;
-			aliases?: Array<{ name?: string; type?: string | null }>;
-		};
+		artist?: MusicBrainzRecordingArtist;
+	}>;
+	relations?: Array<{
+		type?: string;
+		ended?: boolean;
+		artist?: MusicBrainzRecordingArtist;
+		url?: { resource?: string };
+		work?: { relations?: MusicBrainzRecording["relations"] };
 	}>;
 	releases?: Array<{ id: string }>;
 };
@@ -66,21 +77,41 @@ export function catalogIdentityKey(value: string): string {
 		.replace(/[^\p{L}\p{M}\p{N}]+/gu, "");
 }
 
-type RecordingArtist = { id?: string; names: Set<string> };
+type RecordingArtist = {
+	id?: string;
+	names: Set<string>;
+	shortLegalNames: Set<string>;
+};
 
 export function matchRecordingArtists(
 	recording: MusicBrainzRecording,
 	names: string[],
 ) {
 	const artists = new Map<string | number, RecordingArtist>();
-	for (const [index, credit] of (recording["artist-credit"] ?? []).entries()) {
-		const id = mbid(credit.artist?.id);
-		const key = id ?? index;
-		const artist = artists.get(key) ?? { id, names: new Set<string>() };
+	const billed = new Set<RecordingArtist>();
+	const add = (
+		key: string | number,
+		reference?: MusicBrainzRecordingArtist,
+		creditedName?: string,
+	) => {
+		const artist = artists.get(key) ?? {
+			id: mbid(reference?.id),
+			names: new Set<string>(),
+			shortLegalNames: new Set<string>(),
+		};
+		for (const { name, type } of reference?.aliases ?? []) {
+			if (type !== "Legal name" || !name) continue;
+			const parts = name.trim().split(/\s+/u);
+			if (parts.length > 2)
+				artist.shortLegalNames.add(
+					catalogIdentityKey(`${parts[0]} ${parts.at(-1)}`),
+				);
+		}
 		for (const name of [
-			credit.name,
-			credit.artist?.name,
-			...(credit.artist?.aliases ?? [])
+			creditedName,
+			reference?.name,
+			reference?.["sort-name"],
+			...(reference?.aliases ?? [])
 				.filter(
 					({ type }) =>
 						type === "Artist name" || type === "Legal name" || type === null,
@@ -91,19 +122,74 @@ export function matchRecordingArtists(
 			if (nameKey) artist.names.add(nameKey);
 		}
 		artists.set(key, artist);
+		return artist;
+	};
+	for (const [index, credit] of (recording["artist-credit"] ?? []).entries()) {
+		billed.add(
+			add(mbid(credit.artist?.id) ?? index, credit.artist, credit.name),
+		);
+	}
+	for (const relation of recording.relations ?? []) {
+		const id = mbid(relation.artist?.id);
+		if (id && relation.type === "vocal" && !relation.ended)
+			add(id, relation.artist);
 	}
 
-	const matches = names.map((name) => {
-		const key = catalogIdentityKey(name);
-		const candidates = [...artists.values()].filter((artist) =>
-			artist.names.has(key),
-		);
+	const keys = names.map(catalogIdentityKey);
+	const known = [...artists.values()];
+	const exact = keys.map((key) =>
+		known.filter((artist) => artist.names.has(key)),
+	);
+	const corroborated = new Set(
+		exact.flatMap((candidates) => (candidates.length === 1 ? candidates : [])),
+	);
+	const matches = keys.map((key, index) => {
+		const candidates = exact[index].length
+			? exact[index]
+			: known.filter(
+					(artist) =>
+						billed.has(artist) &&
+						corroborated.has(artist) &&
+						artist.shortLegalNames.has(key),
+				);
 		return candidates.length === 1 ? candidates[0] : undefined;
 	});
+	// Vocal relationships can corroborate an extra source credit. The main billing
+	// must still agree, and an uncredited vocalist does not invalidate a match.
+	const matched = new Set(matches);
 	return {
 		matches,
-		complete: matches.every(Boolean) && new Set(matches).size === artists.size,
+		complete:
+			billed.size > 0 &&
+			!matched.has(undefined) &&
+			[...billed].every((artist) => matched.has(artist)),
 	};
+}
+
+export function recordingMatchesMetadata(
+	candidate: MusicBrainzRecording,
+	title: string,
+	sourceTitle: string,
+	durationMs: number,
+) {
+	const titleKey = catalogIdentityKey(title);
+	const tolerance = Math.min(7_000, Math.max(3_000, durationMs * 0.04));
+	return (
+		titleKey !== "" &&
+		durationMs > 0 &&
+		!!candidate.length &&
+		[
+			candidate.title,
+			...(candidate.aliases ?? []).map(({ name }) => name),
+		].some(
+			(name) =>
+				name && catalogIdentityKey(splitFeaturedTitle(name).main) === titleKey,
+		) &&
+		Math.abs(candidate.length - durationMs) <= tolerance &&
+		recordingVersion(
+			`${candidate.title ?? ""} ${candidate.disambiguation ?? ""}`,
+		) === recordingVersion(sourceTitle)
+	);
 }
 
 /** A shared link needs stronger evidence than a best-effort local scrobble. */
@@ -114,23 +200,14 @@ export function matchingRecordings(
 	durationMs: number,
 	artistNames: string[],
 ): MusicBrainzRecording[] {
-	const titleKey = catalogIdentityKey(title);
 	const expectedArtists = artistNames.filter(catalogIdentityKey);
-	if (!titleKey || !expectedArtists.length || durationMs <= 0) return [];
-	const durationTolerance = Math.min(7_000, Math.max(3_000, durationMs * 0.04));
-	const version = recordingVersion(sourceTitle);
+	if (!expectedArtists.length) return [];
 	const matches = new Map<string, MusicBrainzRecording>();
 	for (const candidate of candidates) {
 		if (
-			catalogIdentityKey(candidate.title ?? "") !== titleKey ||
-			recordingVersion(
-				`${candidate.title ?? ""} ${candidate.disambiguation ?? ""}`,
-			) !== version ||
-			!candidate.length ||
-			Math.abs(candidate.length - durationMs) > durationTolerance
+			recordingMatchesMetadata(candidate, title, sourceTitle, durationMs) &&
+			matchRecordingArtists(candidate, expectedArtists).complete
 		)
-			continue;
-		if (matchRecordingArtists(candidate, expectedArtists).complete)
 			matches.set(candidate.id, candidate);
 	}
 	return [...matches.values()];

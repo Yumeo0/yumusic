@@ -12,7 +12,7 @@ import {
 	Loader2,
 	X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { PlaylistContextMenu } from "@/components/playlist/playlist-menu";
 import { SwipeToQueue } from "@/components/queue/swipe-to-queue";
@@ -22,6 +22,7 @@ import { DownloadedBadge } from "@/components/song/downloaded-badge";
 import { SongContextMenu } from "@/components/song/song-menu";
 import { SongTitle } from "@/components/song/song-title";
 import { usePlayer } from "@/contexts/player-context";
+import { prefetchCatalogSongs } from "@/lib/music/catalog-browse";
 import type { Song } from "@/lib/music/song";
 import {
 	hideHomeSection,
@@ -39,16 +40,13 @@ import { MOBILE_QUERY, useMediaQuery } from "@/lib/utils/viewport";
 import {
 	type FeedItem,
 	feedItemKey,
-	feedSongs,
 	type HomeSection,
 } from "@/lib/youtube/feed-items";
 import {
 	getHomeFeed,
-	patchCachedHomeFeedSong,
 	readCachedHomeFeed,
 	subscribeToHomeFeed,
 } from "@/lib/youtube/home-feed-cache";
-import { createSongRowEnrichment } from "@/lib/youtube/song-description";
 
 /** Devices with a touchscreen — the only ones that can swipe rows. */
 const TOUCH_QUERY = "(any-pointer: coarse)";
@@ -167,16 +165,7 @@ function FeedCard({ item, onClick }: { item: FeedItem; onClick: () => void }) {
 			</div>
 			<h3 className="mt-2.5 flex items-center gap-1.5 text-sm font-medium transition-colors group-hover:text-primary">
 				<span className="line-clamp-1 min-w-0">
-					{item.kind === "song" ? (
-						<SongTitle
-							artist={item.song.artist}
-							keepTitle={item.song.upload}
-							song={item.song}
-							title={item.song.title}
-						/>
-					) : (
-						title
-					)}
+					{item.kind === "song" ? <SongTitle song={item.song} /> : title}
 				</span>
 				{item.kind === "song" && <DownloadedBadge songId={item.song.id} />}
 			</h3>
@@ -294,16 +283,7 @@ function FeedRow({
 						isCurrent && "text-primary",
 					)}
 				>
-					{item.kind === "song" ? (
-						<SongTitle
-							artist={item.song.artist}
-							keepTitle={item.song.upload}
-							song={item.song}
-							title={item.song.title}
-						/>
-					) : (
-						title
-					)}
+					{item.kind === "song" ? <SongTitle song={item.song} /> : title}
 				</span>
 				<span className="mt-0.5 block truncate text-xs text-muted-foreground">
 					{item.kind === "song" ? (
@@ -378,6 +358,16 @@ export function HomeFeed() {
 	const [sections, setSections] = useState<HomeSection[] | null>(() =>
 		readCachedHomeFeed(),
 	);
+	useEffect(() => {
+		const controller = new AbortController();
+		void prefetchCatalogSongs(
+			sections?.flatMap(({ items }) =>
+				items.flatMap((item) => (item.kind === "song" ? [item.song] : [])),
+			) ?? [],
+			controller.signal,
+		);
+		return () => controller.abort();
+	}, [sections]);
 	const [failed, setFailed] = useState(false);
 	const [loadingMore, setLoadingMore] = useState(false);
 	const [expandedSections, setExpandedSections] = useState<Set<string>>(
@@ -386,8 +376,6 @@ export function HomeFeed() {
 	const [swipeHint, setSwipeHint] = useState(() => !swipeHintDismissed());
 	// Read at prefetch start; whatever is playing gets its description from
 	// the player response, so fetching it here would be a duplicate request.
-	const playingIdRef = useRef(currentSong?.id);
-	playingIdRef.current = currentSong?.id;
 	// Video cards already resolved to their song version while playing.
 	const versions = useSongVersionReplacements();
 
@@ -446,14 +434,10 @@ export function HomeFeed() {
 	useEffect(() => {
 		let cancelled = false;
 		let totalSections = 0;
-		const enrichment = createSongRowEnrichment(patchCachedHomeFeedSong);
 		const receive = (loaded: HomeSection[]) => {
-			const added = loaded.slice(totalSections);
 			totalSections = loaded.length;
 			setSections(loaded);
 			setFailed(false);
-			if (added.length > 0)
-				enrichment.add(feedSongs(added), playingIdRef.current);
 		};
 		const unsubscribe = subscribeToHomeFeed(receive);
 		const cached = readCachedHomeFeed();
@@ -478,7 +462,6 @@ export function HomeFeed() {
 		return () => {
 			cancelled = true;
 			unsubscribe();
-			enrichment.cancel();
 		};
 	}, []);
 

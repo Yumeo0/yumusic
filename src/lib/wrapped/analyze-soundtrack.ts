@@ -1,8 +1,8 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { contributeCatalogVideo } from "../music/catalog";
+import { applyCatalogSong } from "../music/catalog-song";
 import { mbid } from "../music/musicbrainz";
 import type { Song } from "../music/song";
-import { applySongEnrichment } from "../music/song-enrichment";
 import { prepareTrackSource } from "../player/track-source";
 import { parseDuration } from "../utils/utils";
 import { isVideoId } from "../youtube/youtube.utils";
@@ -117,9 +117,7 @@ export async function analyzeWrappedSoundtrack(
 		);
 		if (highlight)
 			return {
-				song: entry?.enrichment
-					? applySongEnrichment(song, entry.enrichment)
-					: song,
+				song: applyCatalogSong(song, entry?.track),
 				highlight,
 			};
 
@@ -159,9 +157,7 @@ export async function analyzeWrappedSoundtrack(
 							catalogEditedAt: undefined,
 						};
 			found = {
-				song: actualEntry?.enrichment
-					? applySongEnrichment(mediaSong, actualEntry.enrichment)
-					: mediaSong,
+				song: applyCatalogSong(mediaSong, actualEntry?.track),
 				highlight: cached,
 			};
 			if (source.videoId && !cached && !previous) {
@@ -186,8 +182,7 @@ export async function analyzeWrappedSoundtrack(
 				}
 			}
 			if (source.videoId) {
-				if (!cached && !actualEntry?.enrichment)
-					found.contribution ??= "metadata";
+				if (!cached && !actualEntry?.track) found.contribution ??= "metadata";
 				analyzed.set(mediaId, found);
 			}
 		} catch {

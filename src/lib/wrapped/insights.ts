@@ -40,7 +40,7 @@ interface Tag {
 interface Metadata {
 	recording?: { first_release_date?: string; length?: number };
 	release?: { year?: number; release_group_mbid?: string };
-	tag?: { recording?: Tag[]; release_group?: Tag[]; artist?: Tag[] };
+	tag?: { recording?: Tag[]; release_group?: Tag[] };
 }
 
 interface Genre extends Count {
@@ -58,7 +58,6 @@ export class WrappedMetadata {
 	taggedRecordings = new LruCache<string, Metadata | null>(8_000);
 	releaseGroups = new LruCache<string, Metadata | null>(4_000);
 	albumDetails = new LruCache<string, AlbumDetails | null>(4_000);
-	artists = new LruCache<string, Metadata | null>(4_000);
 	listeners = new LruCache<string, number | null>(8_000);
 }
 
@@ -486,11 +485,9 @@ export async function makeInsights(
 	if (needGenres) {
 		const recordingGenres = new Map<string, Genre[]>();
 		const groupGenres = new Map<string, Genre[]>();
-		const creditGenres = new Map<string, Genre[]>();
 		for (const [id, metadata] of recordings.data) {
 			recordingGenres.set(id, uniqueGenres(metadata.tag?.recording));
 			groupGenres.set(id, uniqueGenres(metadata.tag?.release_group));
-			creditGenres.set(id, uniqueGenres(metadata.tag?.artist));
 		}
 		const groupIds = new Set<string>();
 		for (const { group, recording } of listens) {
@@ -538,55 +535,14 @@ export async function makeInsights(
 					: recording
 						? groupGenres.get(recording)
 						: undefined;
-			if (album?.length) return album;
-			return recording ? creditGenres.get(recording) : undefined;
+			return album ?? [];
 		}
-		const artistIds = new Set<string>();
-		for (const listen of listens) {
-			if (!knownGenres(listen)?.length) {
-				for (const artist of listen.artists)
-					if (artist.mbid) artistIds.add(artist.mbid);
-			}
-		}
-		const artists = await lookup(
-			artistIds,
-			cache.artists,
-			URL_BATCH_SIZE,
-			async (batch) => {
-				const response = await listenBrainzRequest(
-					`/metadata/artist/?inc=tag&artist_mbids=${batch.join(",")}`,
-					token,
-					signal,
-				);
-				return (await response.json()) as Record<string, Metadata>;
-			},
-			"Reading artist genres",
-			progress,
-			signal,
-		);
-		const fallbackGenres = new Map<string, Genre[]>();
 		genres = buildGenres(
 			listens,
 			trackOf,
-			(listen) => {
-				const known = knownGenres(listen);
-				if (known?.length) return known;
-				const ids = listen.artists.flatMap((artist) =>
-					artist.mbid ? [artist.mbid] : [],
-				);
-				if (!ids.length) return [];
-				const key = ids.join(",");
-				let found = fallbackGenres.get(key);
-				if (!found) {
-					found = uniqueGenres(
-						ids.flatMap((id) => artists.data.get(id)?.tag?.artist ?? []),
-					);
-					fallbackGenres.set(key, found);
-				}
-				return found;
-			},
+			knownGenres,
 			recap.activity.unit === "year",
-			recordings.unavailable || groups.unavailable || artists.unavailable,
+			recordings.unavailable || groups.unavailable,
 		);
 	}
 	const eras = needEras

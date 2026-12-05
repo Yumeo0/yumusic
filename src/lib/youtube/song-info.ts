@@ -1,12 +1,6 @@
 import { catalogNeedsEnrichment, getCatalogTrack } from "@/lib/music/catalog";
 import { prioritizeCatalogVideo } from "@/lib/music/catalog-browse";
 import type { Song } from "@/lib/music/song";
-import {
-	applySongEnrichment,
-	catalogSongEnrichment,
-	resolveCatalogSongArtists,
-} from "@/lib/music/song-enrichment";
-import { applySongDescription } from "@/lib/utils/description";
 import { biggestThumb, formatDuration, hiResThumb } from "@/lib/utils/utils";
 import { getYoutubeClient } from "./client-session";
 import { rememberSongDescription } from "./song-description";
@@ -29,9 +23,8 @@ function cleanAuthor(name: string | null | undefined): string | undefined {
  * artwork, length and description, and the up-next queue supplies the artist
  * entities with their channel ids (a plain uploader name is the fallback).
  * The uploader's original oEmbed title beats the player title, which can be
- * locale-influenced, and the description is applied exactly like playback
- * does — so the preview shows the parsed title and credits, not the raw
- * uploader strings. A music video previews as the album track it resolves
+ * locale-influenced. The preview subscribes to the same catalog as playback.
+ * A music video previews as the album track it resolves
  * to, since that is what playback will use. Resolves to null when neither
  * source can load the video (private, deleted, …).
  */
@@ -93,10 +86,8 @@ export async function getSongPreview(
 			(basic?.duration ? formatDuration(basic.duration) : undefined),
 		// No release behind the video: its title is the uploader's own string.
 		upload: version ? undefined : meta ? !meta.album : undefined,
+		description,
 	};
-	const described = description
-		? applySongDescription(song, description)
-		: song;
 	const track = await (song.id === videoId
 		? catalog
 		: getCatalogTrack(song.id));
@@ -107,9 +98,7 @@ export async function getSongPreview(
 	)
 		prioritizeCatalogVideo(song.id);
 	return {
-		song: await resolveCatalogSongArtists(
-			applySongEnrichment(described, catalogSongEnrichment(track)),
-		),
+		song,
 		album: version?.album ?? meta?.album,
 	};
 }

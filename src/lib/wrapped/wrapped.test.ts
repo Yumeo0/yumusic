@@ -2,6 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { strToU8, zipSync } from "fflate";
 import { type Innertube, YTNodes } from "youtubei.js/web";
 import * as musicCatalog from "../music/catalog";
+import * as catalogBrowse from "../music/catalog-browse";
 import * as trackSource from "../player/track-source";
 import * as youtubeSession from "../youtube/client-session";
 import {
@@ -522,6 +523,10 @@ test("generation saves shared chorus timing for the exact soundtrack video", asy
 	const prepare = spyOn(trackSource, "prepareTrackSource");
 	const supported = spyOn(highlights, "canAnalyzeWrappedAudio");
 	const contribute = spyOn(musicCatalog, "contributeCatalogVideo");
+	const prefetch = spyOn(
+		catalogBrowse,
+		"queueCatalogBrowseTargets",
+	).mockImplementation(() => undefined);
 	const runtime = Object.getOwnPropertyDescriptor(globalThis, "isTauri");
 	Object.defineProperty(globalThis, "isTauri", {
 		configurable: true,
@@ -555,6 +560,7 @@ test("generation saves shared chorus timing for the exact soundtrack video", asy
 		expect(prepare).not.toHaveBeenCalled();
 		expect(supported).not.toHaveBeenCalled();
 		expect(contribute).not.toHaveBeenCalled();
+		expect(prefetch).toHaveBeenCalledWith([{ videoId: song.id }]);
 		expect(lookup).toHaveBeenCalledTimes(1);
 		expect(lookup.mock.calls[0]?.[0]).toMatchObject({
 			videoIds: [song.id],
@@ -565,6 +571,7 @@ test("generation saves shared chorus timing for the exact soundtrack video", asy
 		prepare.mockRestore();
 		supported.mockRestore();
 		contribute.mockRestore();
+		prefetch.mockRestore();
 		if (runtime) Object.defineProperty(globalThis, "isTauri", runtime);
 		else Reflect.deleteProperty(globalThis, "isTauri");
 	}
@@ -1529,7 +1536,7 @@ const releaseTrack = (id: string, title: string) =>
 		navigationEndpoint: { watchEndpoint: { videoId: id } },
 	});
 
-test("artist portraits use MusicBrainz-linked channels before trying artist names", async () => {
+test("artist portraits use verified Supabase channels before trying artist names", async () => {
 	const examples = [
 		{
 			id: "130d679a-9a92-4373-8348-0800b6b93a30",
@@ -1542,19 +1549,17 @@ test("artist portraits use MusicBrainz-linked channels before trying artist name
 			channel: "UC6pM_fjt__KO-KS61goPlGQ",
 		},
 	];
-	stubFetch((url) => {
-		expect(url.pathname).toBe("/1/metadata/artist/");
-		expect(url.searchParams.get("inc")).toBe("artist");
-		expect(url.searchParams.get("artist_mbids")).toBe(
-			examples.map(({ id }) => id).join(","),
-		);
-		return Response.json(
-			examples.map(({ id, channel }) => ({
-				artist_mbid: id,
-				rels: { youtube: `https://www.youtube.com/channel/${channel}` },
-			})),
-		);
+	stubFetch(() => {
+		throw new Error("Artist metadata must come from the catalog");
 	});
+	const lookup = spyOn(musicCatalog, "lookupCatalogArtists").mockResolvedValue(
+		examples.map(({ id, channel, name }) => ({
+			musicbrainzId: id,
+			channelId: channel,
+			name,
+			verifiedAt: "2026-12-05",
+		})),
+	);
 	const fetched: string[] = [];
 	const client = spyOn(youtubeSession, "getYoutubeClient").mockResolvedValue({
 		getChannel: async (id: string) => {
@@ -1571,12 +1576,15 @@ test("artist portraits use MusicBrainz-linked channels before trying artist name
 			signal,
 		);
 		for (const { id, name, channel } of examples) {
-			const portraits = wrappedArtistPortraitCandidates(
-				name,
+			const portraits = wrappedRankedArtistProfiles(
+				{ id, label: name, count: 1, tracks: 1 },
 				signal,
-				channels.get(id),
+				Promise.resolve(channels),
 			);
-			expect((await portraits.next()).value?.cover).toBe(
+			let portrait = await portraits.next();
+			while (!portrait.done && !portrait.value.cover)
+				portrait = await portraits.next();
+			expect(portrait.value?.cover).toBe(
 				`https://yt3.ggpht.com/${channel}=w384-h384-l90-rj`,
 			);
 			await portraits.return(undefined);
@@ -1584,6 +1592,7 @@ test("artist portraits use MusicBrainz-linked channels before trying artist name
 		expect(fetched).toEqual(examples.map(({ channel }) => channel));
 	} finally {
 		client.mockRestore();
+		lookup.mockRestore();
 	}
 });
 
@@ -1695,23 +1704,23 @@ test("artist portraits fall back to an unambiguous YouTube channel when music se
 	}
 });
 
-test("a MusicBrainz English alias resolves the artist's localized profile", async () => {
+test("a catalog alias resolves the artist's localized profile", async () => {
 	const artist = {
 		id: recording(987),
 		label: "鸣潮先约电台",
 		count: 8,
 		tracks: 1,
 	};
-	stubFetch((url) => {
-		expect(url.pathname).toBe(`/ws/2/artist/${artist.id}`);
-		expect(url.searchParams.get("inc")).toBe("aliases");
-		return Response.json({
-			aliases: [
-				{ name: "鳴潮", locale: "ja", primary: true },
-				{ name: "Wuthering Waves", locale: "en", primary: true },
-			],
-		});
+	stubFetch(() => {
+		throw new Error("Artist aliases must come from the catalog");
 	});
+	const verified = {
+		channelId: "UC1111111111111111111111",
+		name: artist.label,
+		alternativeNames: ["Wuthering Waves"],
+		verifiedAt: "2026-12-05",
+		musicbrainzId: artist.id,
+	};
 	const client = spyOn(youtubeSession, "getYoutubeClient").mockResolvedValue({
 		music: { search: async () => ({ contents: [] }) },
 		search: async (name: string) => ({
@@ -1733,7 +1742,14 @@ test("a MusicBrainz English alias resolves the artist's localized profile", asyn
 		const profiles = wrappedRankedArtistProfiles(
 			artist,
 			new AbortController().signal,
-			undefined,
+			Promise.resolve(
+				new Map([
+					[
+						artist.id,
+						[verified, { ...verified, channelId: "UC2222222222222222222222" }],
+					],
+				]),
+			),
 		);
 		const alias = (await profiles.next()).value;
 		const profile = (await profiles.next()).value;

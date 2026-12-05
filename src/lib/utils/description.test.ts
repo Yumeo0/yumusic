@@ -1,11 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Song } from "@/lib/music/song";
-import { applySongEnrichment } from "@/lib/music/song-enrichment";
-import {
-	applySongDescription,
-	parseDescriptionCredits,
-	titleNeedsDescription,
-} from "./description";
+import { applySongDescription, parseDescriptionCredits } from "./description";
 import { formatTitleParts } from "./title";
 
 const song = (overrides: Partial<Song> = {}): Song => ({
@@ -127,8 +122,7 @@ describe("applySongDescription", () => {
 			artists: [{ name: "MO2", id: "UCHMLXT0wc0jCQba_uuEcB0w" }],
 			description,
 		});
-		expect(titleNeedsDescription(raw)).toBe(true);
-		const enriched = applySongEnrichment(raw, { description });
+		const enriched = applySongDescription(raw, description);
 		expect(enriched.title).toBe("Colorful Mess");
 		expect(enriched.artist).toBe("KARUT");
 		expect(enriched.artists).toEqual([{ name: "KARUT" }]);
@@ -178,7 +172,7 @@ describe("applySongDescription", () => {
 			expect(parsed.feats).toEqual(["Hatsune Miku"]);
 		}
 		const cached: Song = { ...raw, description };
-		expect(applySongEnrichment(cached, { description })).toEqual(updated);
+		expect(applySongDescription(cached, description)).toEqual(updated);
 		expect(applySongDescription(updated, description)).toBe(updated);
 		for (const unmatched of [
 			description.replace("02.", "03."),
@@ -465,113 +459,5 @@ describe("applySongDescription", () => {
 		const updated = applySongDescription(song(), long);
 		expect(updated.description?.length).toBe(4000);
 		expect(updated.artist).toBe("Nameless");
-	});
-});
-
-describe("titleNeedsDescription", () => {
-	test("flags a leading credit the channel does not explain", () => {
-		expect(titleNeedsDescription(song())).toBe(true);
-	});
-
-	test("flags a leading performer list the channel does not explain", () => {
-		expect(
-			titleNeedsDescription(
-				song({
-					title:
-						"藍月なくる×DECO*27×tepe「Hookah, whoo!」MV / ゲーム『Hookah Haze』主題歌",
-					artist: "アニプレックス チャンネル",
-					artists: [{ name: "アニプレックス チャンネル" }],
-				}),
-			),
-		).toBe(true);
-		// A channel that is one of the listed performers needs no lookup.
-		expect(
-			titleNeedsDescription(
-				song({
-					title: "藍月なくる×DECO*27×tepe「Hookah, whoo!」MV",
-					artist: "藍月なくる",
-					artists: [{ name: "藍月なくる" }],
-				}),
-			),
-		).toBe(false);
-	});
-
-	test("ignores credits that match a known artist", () => {
-		expect(
-			titleNeedsDescription(
-				song({
-					title: "Doga - Milk Crown on Sonnetica",
-					artist: "Doga",
-					artists: [{ name: "Doga" }],
-				}),
-			),
-		).toBe(false);
-		// Trailing " - <artist>" credit.
-		expect(
-			titleNeedsDescription(
-				song({
-					title: "Overdose - Kobo Kanaeru",
-					artist: "Kobo Kanaeru Ch. hololive",
-					artists: [{ name: "Kobo Kanaeru Ch. hololive" }],
-				}),
-			),
-		).toBe(false);
-	});
-
-	test("ignores channel-decorated credits the prefix pipeline strips", () => {
-		expect(
-			titleNeedsDescription(
-				song({
-					title: "Kobo Kanaeru - Overdose",
-					artist: "Kobo Kanaeru Ch. hololive",
-					artists: [{ name: "Kobo Kanaeru Ch. hololive" }],
-				}),
-			),
-		).toBe(false);
-	});
-
-	test("ignores dual titles and version/feat tails", () => {
-		expect(titleNeedsDescription(song({ title: "夜駆け - Night Run" }))).toBe(
-			false,
-		);
-		expect(titleNeedsDescription(song({ title: "Song - ft. Laffey II" }))).toBe(
-			false,
-		);
-		expect(
-			titleNeedsDescription(
-				song({ title: "Song (Music Video) - ft. Laffey II" }),
-			),
-		).toBe(false);
-		expect(titleNeedsDescription(song({ title: "Song Name - Live" }))).toBe(
-			false,
-		);
-	});
-
-	test("ignores titles without a credit separator", () => {
-		expect(
-			titleNeedsDescription(song({ title: "Milk Crown on Sonnetica" })),
-		).toBe(false);
-		expect(
-			titleNeedsDescription(
-				song({
-					title: "AC/DC - Thunderstruck",
-					artist: "AC/DC",
-					artists: [{ name: "AC/DC" }],
-				}),
-			),
-		).toBe(false);
-		expect(titleNeedsDescription(song({ title: "24/7 Heaven" }))).toBe(false);
-	});
-
-	test("ignores full-width slash credits that name the artist", () => {
-		expect(
-			titleNeedsDescription(
-				song({
-					title: "snooze／眠雲ツクリ",
-					artist: "眠雲ツクリ",
-					artists: [{ name: "眠雲ツクリ" }],
-				}),
-			),
-		).toBe(false);
 	});
 });

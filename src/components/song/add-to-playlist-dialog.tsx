@@ -12,6 +12,7 @@ import {
 	createPlaylistWithTrack,
 } from "@/lib/youtube/playlist-mutations";
 import { usePlaylistLibrary } from "@/lib/youtube/use-playlist-library";
+import { SongTitle } from "./song-title";
 
 export function AddToPlaylistDialog({
 	song,
@@ -88,7 +89,7 @@ export function AddToPlaylistDialog({
 							</Dialog.Title>
 							{song && (
 								<p className="mt-0.5 truncate text-xs text-muted-foreground">
-									{song.title}
+									<SongTitle showWarning song={song} />
 								</p>
 							)}
 						</div>

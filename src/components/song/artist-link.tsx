@@ -1,57 +1,63 @@
+import { isTauri } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { TriangleAlert } from "lucide-react";
 import { Fragment } from "react";
 import { useNavigate } from "react-router-dom";
+import {
+	type CatalogTrack,
+	catalogNeedsEnrichment,
+	catalogSongPending,
+	isPublishedCatalogTrack,
+} from "@/lib/music/catalog";
+import { provisionalArtistCredits } from "@/lib/music/catalog-song";
 import type { Song } from "@/lib/music/song";
-import { knownSongArtistChannel } from "@/lib/music/song-enrichment";
 import { useCatalogTrack } from "@/lib/music/use-catalog-track";
 import { closeNowPlaying } from "@/lib/player/player-ui";
-import {
-	creditedVideoArtist,
-	findArtistCredit,
-	formatArtistName,
-	mergeArtistNames,
-} from "@/lib/utils/title";
-import {
-	useArtistDisplayName,
-	useFormatTitle,
-} from "@/lib/utils/use-song-title";
+import { useSettings } from "@/lib/stores/settings";
+import { showToast } from "@/lib/stores/toast";
+import { displayArtistName } from "@/lib/utils/title";
 import { cn } from "@/lib/utils/utils";
-import { artistSubtitle } from "@/lib/youtube/youtube.utils";
+import { isVideoId } from "@/lib/youtube/youtube.utils";
 
-interface ArtistLinkProps {
-	interactive?: boolean;
-	id?: string;
-	name: string;
-	canonicalName?: string;
-	alternativeNames?: string[];
-	className?: string;
-}
-
-/**
- * Clickable artist name that opens the artist page (closing the fullscreen
- * lyrics view). Renders as plain text when no channel id is known.
- * Anchor-based so it can live inside other buttons without invalid nesting
- * (navigation goes through the hash router).
- */
-export function ArtistLink({
+function ArtistLink({
 	id,
+	musicbrainzId,
 	name,
-	canonicalName,
-	alternativeNames,
 	className,
-	interactive = true,
-}: ArtistLinkProps) {
+}: {
+	id?: string;
+	musicbrainzId?: string;
+	name: string;
+	className?: string;
+}) {
 	const navigate = useNavigate();
-	const displayName = useArtistDisplayName(
-		name,
-		id,
-		alternativeNames,
-		canonicalName,
-	);
-
-	if (!id || !interactive) {
-		return <span className={className}>{displayName}</span>;
+	if (!id && musicbrainzId) {
+		const url = `https://musicbrainz.org/artist/${musicbrainzId}`;
+		return (
+			<a
+				aria-label={`${name} on MusicBrainz`}
+				className={cn(
+					"underline-offset-2 transition-colors hover:text-foreground hover:underline",
+					className,
+				)}
+				href={url}
+				onClick={(e) => {
+					e.stopPropagation();
+					if (isTauri()) {
+						e.preventDefault();
+						void openUrl(url).catch(() =>
+							showToast("Could not open MusicBrainz"),
+						);
+					}
+				}}
+				rel="noreferrer"
+				target="_blank"
+			>
+				{name}
+			</a>
+		);
 	}
-
+	if (!id) return <span className={className}>{name}</span>;
 	return (
 		<a
 			className={cn(
@@ -66,18 +72,39 @@ export function ArtistLink({
 				navigate(`/artist/${id}`);
 			}}
 		>
-			{displayName}
+			{name}
 		</a>
 	);
 }
 
-const creditNameKey = (name: string) =>
-	formatArtistName(name).trim().normalize("NFC").toLowerCase();
+export const pendingSongDetails =
+	"Catalog details pending. Showing provisional YouTube details.";
+export const pendingSongLinks = "Catalog links may still be incomplete.";
 
-/**
- * Renders every artist of a song as its own clickable link, followed by the
- * featured credits and any cover performers from the source title.
- */
+export function CatalogSongWarning({
+	id,
+	track,
+}: {
+	id: string;
+	track?: CatalogTrack;
+}) {
+	if (!isVideoId(id)) return null;
+	const warning = catalogSongPending(track)
+		? pendingSongDetails
+		: catalogNeedsEnrichment(track)
+			? pendingSongLinks
+			: undefined;
+	if (!warning) return null;
+	return (
+		<span aria-label={warning} data-motion-fixed role="img" title={warning}>
+			<TriangleAlert
+				aria-hidden="true"
+				className="mr-1 inline size-3 align-[-0.1em]"
+			/>
+		</span>
+	);
+}
+
 export function ArtistLinks({
 	song,
 	className,
@@ -89,162 +116,58 @@ export function ArtistLinks({
 	showType?: boolean;
 	interactive?: boolean;
 }) {
-	const formatTitle = useFormatTitle();
+	const [{ titleMode }] = useSettings();
 	const track = useCatalogTrack(song.id);
-	const saved = track?.titleMetadata ?? song.titleMetadata;
-	const catalogArtists = track?.credits.map(
-		({ name, canonicalName, youtubeId: id, role, alternativeNames }) => ({
-			name,
-			canonicalName,
-			id,
-			role,
-			alternativeNames,
-		}),
-	);
-	const corrected =
-		(track?.editedAt ? catalogArtists : undefined) ??
-		(song.catalogEditedAt ? song.artists : undefined);
-	const cleanCredit = (artist: NonNullable<Song["artists"]>[number]) => ({
-		...artist,
-		name: artist.id ? artist.name : artistSubtitle(artist.name),
-	});
-	const { feats, coverArtists } = formatTitle(
-		song.title,
-		song.artist,
-		song.upload,
-		saved,
-	);
-	const manual = !!corrected?.length;
-	const allCredits = manual
-		? corrected
-		: (catalogArtists?.length &&
-			(saved || catalogArtists.some(({ role }) => role))
-				? catalogArtists
-				: (song.artists ?? [])
-			)
-				.map(cleanCredit)
-				.map((credit) => ({
-					...credit,
-					id: credit.id ?? knownSongArtistChannel(song, credit.name),
-				}))
-				.filter((credit) => credit.name);
-	const featureNames = feats.map(
-		(name) => findArtistCredit(name, allCredits)?.name ?? name,
-	);
-	const sourceFeatureKeys = new Set(featureNames.map(creditNameKey));
-	const featured = new Map<string, string>();
-	const list = allCredits.filter(({ name, role }, index) => {
-		const key = creditNameKey(name);
-		if (
-			role === "featured" ||
-			(!role && (saved || manual) && index > 0 && sourceFeatureKeys.has(key))
-		) {
-			featured.set(key, name);
-			return false;
-		}
-		return true;
-	});
-	const videoArtist =
-		manual || saved || allCredits.some(({ role }) => role)
-			? null
-			: creditedVideoArtist(song);
-	const primaries = videoArtist
-		? [videoArtist]
-		: allCredits.length > 0
-			? list
-			: [cleanCredit({ name: song.artist, id: song.artistId })];
-	// Cover performers render after the song's own artists. Cross-script duplicates ("Minato Aqua" /
-	// "湊あくあ") merge to the original-script name; placeholder credits
-	// ("Unknown Artist") step aside when there are real names to show.
-	const covers = manual
-		? []
-		: coverArtists.filter(
-				(name) => name.trim() !== "" && !featured.has(creditNameKey(name)),
-			);
-	const isPlaceholder = (name: string) =>
-		name.trim() === "" || /^unknown artist$/i.test(name.trim());
-	const merged = manual ? primaries : mergeArtistNames(primaries, covers);
-	const hasRealPrimary = primaries.some((a) => !isPlaceholder(a.name));
-	const artists = hasRealPrimary
-		? merged
-		: merged.filter((a) => !isPlaceholder(a.name));
-	if (artists.length === 0 && featured.size === 0)
-		artists.push({ name: "Unknown Artist" });
-	const known = new Set<string>();
-	for (const artist of artists) {
-		known.add(creditNameKey(artist.name));
-		for (const part of artist.name.split(/[,，&]/))
-			known.add(creditNameKey(part));
-	}
-	if (!manual)
-		for (const name of featureNames) {
-			const key = creditNameKey(name);
-			if (!featured.has(key)) featured.set(key, name);
-		}
-	const extras = [...featured]
-		.filter(([key]) => !known.has(key))
-		.map(([, name]) => name);
-	/** Prefer the catalog's channel and reuse the song's channel when needed. */
-	const creditId = (name: string): string | undefined => {
-		const wanted = creditNameKey(name);
-		return (
-			allCredits.find(
-				(credit) => credit.id && creditNameKey(credit.name) === wanted,
-			)?.id ?? (manual ? undefined : knownSongArtistChannel(song, name))
-		);
-	};
-	const displayCredit = (name: string, id?: string) =>
-		findArtistCredit(name, allCredits, id) ??
-		(id ? allCredits.find((credit) => credit.id === id) : undefined);
-
+	const published = isPublishedCatalogTrack(track);
+	const credits = (
+		published ? track.credits : provisionalArtistCredits(song)
+	).map((credit) => ({
+		...credit,
+		label: displayArtistName(
+			credit.name,
+			titleMode,
+			credit.alternativeNames,
+			credit.canonicalName,
+		),
+	}));
+	const artist = (published && track.artistCredit) || "Unknown Artist";
 	return (
 		<>
 			{showType && "Song · "}
-			{artists.map((a, i) => {
-				const id = a.id ?? (manual ? undefined : creditId(a.name));
-				const credit = displayCredit(a.name, id);
-				return (
-					<span
-						// biome-ignore lint/suspicious/noArrayIndexKey: artists may repeat names
-						key={`${a.id ?? "na"}-${a.name}-${i}`}
-					>
-						<ArtistLink
-							alternativeNames={credit?.alternativeNames}
-							canonicalName={credit?.canonicalName}
-							className={className}
-							id={id}
-							interactive={interactive}
-							name={a.name}
-						/>
-						{i < artists.length - 1 ? ", " : ""}
-					</span>
-				);
-			})}
-			{extras.length > 0 && (
-				<span className="text-muted-foreground/70">
-					{artists.length > 0 ? " " : ""}
-					feat.{" "}
-					{extras.map((feat, index) => {
-						const id = creditId(feat);
-						const credit = displayCredit(feat, id);
+			<CatalogSongWarning id={song.id} track={track} />
+			<span
+				title={
+					credits.length ? credits.map(({ label }) => label).join(", ") : artist
+				}
+			>
+				{credits.length ? (
+					credits.map((credit, index) => {
+						const previous = credits[index - 1];
+						const separator =
+							credit.role === "featured"
+								? previous?.role === "featured"
+									? " & "
+									: `${previous ? " " : ""}feat. `
+								: previous
+									? ", "
+									: "";
 						return (
-							<Fragment
-								// biome-ignore lint/suspicious/noArrayIndexKey: featured names may repeat
-								key={`${feat}-${index}`}
-							>
-								{index === 0 ? "" : index === extras.length - 1 ? " & " : ", "}
+							// biome-ignore lint/suspicious/noArrayIndexKey: a catalog can repeat a credit
+							<Fragment key={`${credit.name}-${credit.youtubeId}-${index}`}>
+								{separator}
 								<ArtistLink
-									alternativeNames={credit?.alternativeNames}
-									canonicalName={credit?.canonicalName}
-									id={id}
-									interactive={interactive}
-									name={feat}
+									className={className}
+									id={interactive ? credit.youtubeId : undefined}
+									musicbrainzId={interactive ? credit.musicbrainzId : undefined}
+									name={credit.label}
 								/>
 							</Fragment>
 						);
-					})}
-				</span>
-			)}
+					})
+				) : (
+					<span className={className}>{artist}</span>
+				)}
+			</span>
 		</>
 	);
 }

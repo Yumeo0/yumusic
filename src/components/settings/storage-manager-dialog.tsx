@@ -1,8 +1,11 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { HardDrive, Loader2, Music2, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { ArtistLinks } from "@/components/song/artist-link";
+import { SongTitle } from "@/components/song/song-title";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { removeDownloads, useDownloads } from "@/lib/downloads/downloads";
+import { prefetchCatalogSongs } from "@/lib/music/catalog-browse";
 import { proxiedImageUrl } from "@/lib/utils/tauri";
 import { formatBytes } from "@/lib/utils/utils";
 
@@ -37,6 +40,15 @@ export function StorageManagerDialog({
 	onOpenChange: (open: boolean) => void;
 }) {
 	const downloads = useDownloads();
+	useEffect(() => {
+		if (!open) return;
+		const controller = new AbortController();
+		void prefetchCatalogSongs(
+			[...downloads.entries.values()],
+			controller.signal,
+		);
+		return () => controller.abort();
+	}, [downloads.entries, open]);
 	const [busy, setBusy] = useState(false);
 	const list = [...downloads.entries.values()].sort(
 		(a, b) => b.downloadedAt - a.downloadedAt,
@@ -86,31 +98,40 @@ export function StorageManagerDialog({
 								viewportClassName="max-h-[min(22rem,calc(100vh-12rem))]"
 							>
 								<ul className="space-y-1 pr-1">
-									{list.map((entry) => (
-										<li
-											className="flex items-center gap-3 rounded-lg px-2 py-1.5 transition-colors duration-150 hover:bg-foreground/5"
-											key={entry.id}
-										>
-											<DownloadThumb thumbnail={entry.thumbnail} />
-											<div className="min-w-0 flex-1">
-												<p className="truncate text-sm font-medium">
-													{entry.title}
-												</p>
-												<p className="truncate text-xs text-muted-foreground">
-													{entry.artist} · {formatBytes(entry.size)}
-												</p>
-											</div>
-											<button
-												aria-label={`Remove ${entry.title}`}
-												className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-destructive/10 hover:text-destructive disabled:pointer-events-none disabled:opacity-50"
-												disabled={busy}
-												onClick={() => void removeDownloads([entry.id])}
-												type="button"
+									{list.map((entry) => {
+										const song = {
+											id: entry.id,
+											title: entry.title,
+											artist: entry.artist,
+											thumbnail: entry.thumbnail ?? "",
+										};
+										return (
+											<li
+												className="flex items-center gap-3 rounded-lg px-2 py-1.5 transition-colors duration-150 hover:bg-foreground/5"
+												key={entry.id}
 											>
-												<Trash2 className="size-3.5" />
-											</button>
-										</li>
-									))}
+												<DownloadThumb thumbnail={entry.thumbnail} />
+												<div className="min-w-0 flex-1">
+													<p className="truncate text-sm font-medium">
+														<SongTitle song={song} />
+													</p>
+													<p className="truncate text-xs text-muted-foreground">
+														<ArtistLinks interactive={false} song={song} /> ·{" "}
+														{formatBytes(entry.size)}
+													</p>
+												</div>
+												<button
+													aria-label={`Remove ${entry.title}`}
+													className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-destructive/10 hover:text-destructive disabled:pointer-events-none disabled:opacity-50"
+													disabled={busy}
+													onClick={() => void removeDownloads([entry.id])}
+													type="button"
+												>
+													<Trash2 className="size-3.5" />
+												</button>
+											</li>
+										);
+									})}
 								</ul>
 							</ScrollArea>
 						</>

@@ -3,7 +3,6 @@ import type { Song } from "@/lib/music/song";
 import { seedSongRatings } from "@/lib/stores/song-ratings";
 import { biggestThumb, hiResThumb } from "@/lib/utils/utils";
 import type { PlaylistTrack, PlaylistView } from "../music/playlist";
-import { applySongEnrichment } from "../music/song-enrichment";
 import { type RowFallback, songFromMusicRow } from "./music-row";
 import {
 	type Album,
@@ -135,12 +134,7 @@ export function createPlaylistPageMerge(previous: PlaylistTrack[]) {
 				reordered ||= index < boundary;
 				boundary = Math.max(boundary, index);
 				const candidate = previous[index];
-				const enriched = applySongEnrichment(song, {
-					description: candidate.description,
-					upload: candidate.upload,
-					catalog: candidate,
-				});
-				fetched.push(sameSong(candidate, enriched) ? candidate : enriched);
+				fetched.push(sameSong(candidate, song) ? candidate : song);
 			}
 		},
 		snapshot(complete: boolean): PlaylistTrack[] {

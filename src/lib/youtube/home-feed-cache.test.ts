@@ -124,43 +124,6 @@ describe("full homepage preload", () => {
 		unsubscribe();
 	});
 
-	test("applies a song's enrichment to each occurrence with its own artwork and credits", async () => {
-		const id = "abcdefghijk";
-		const first: FeedItem = {
-			kind: "song",
-			song: { id, title: "Some Song", thumbnail: "first", artist: "One" },
-		};
-		const second: FeedItem = {
-			kind: "song",
-			song: { id, title: "Some Song", thumbnail: "second", artist: "Two" },
-		};
-		const cache = new HomeFeedCache(
-			async () => page([{ title: "Tracks", items: [first, second] }]),
-			parse,
-		);
-		await cache.get();
-		cache.patchSong(id, { upload: true });
-		cache.patchSong(id, { description: "Unstructured notes" });
-		expect(cache.read()?.[0]?.items).toEqual([
-			{
-				kind: "song",
-				song: {
-					...first.song,
-					upload: true,
-					description: "Unstructured notes",
-				},
-			},
-			{
-				kind: "song",
-				song: {
-					...second.song,
-					upload: true,
-					description: "Unstructured notes",
-				},
-			},
-		]);
-	});
-
 	test("bounds an endlessly continuing upstream feed", async () => {
 		let calls = 0;
 		const endless = page([section("First")], async () => {

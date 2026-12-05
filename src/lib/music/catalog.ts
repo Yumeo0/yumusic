@@ -15,11 +15,16 @@ import { catalogAliases, withoutYouTubeTopicAliases } from "./catalog-aliases";
 import {
 	CATALOG_METADATA_VERSION,
 	CATALOG_RECORDING_CREDIT_VERSION,
+	CATALOG_RECORDING_MATCH_VERSION,
 	shouldCheckCatalogMatch,
 	shouldRetryCatalogRecording,
 	uncheckedReleaseCredit,
 	unresolvedCatalogArtistChannel,
 } from "./catalog-policy";
+import {
+	type CatalogRecordingSearch,
+	recordingHintFor,
+} from "./catalog-recording-links";
 import { mbid } from "./musicbrainz";
 import { readSongArtistRole, type SongArtistRole } from "./song-artist-role";
 import {
@@ -55,7 +60,9 @@ export type CatalogTrack = {
 	metadataVersion?: number;
 	upload?: boolean;
 	recording?: string;
+	recordingStatus?: "matched" | "ambiguous" | "no_match";
 	recordingCheckedAt?: string;
+	verifiedAt?: string;
 	editedAt?: string;
 	titleMetadata?: SongTitleMetadata;
 	classificationOverride?: SongClassification;
@@ -88,6 +95,7 @@ type CreditChannelRow = {
 };
 type CreditArtistRow = ArtistRow & {
 	youtube_checked_at: string | null;
+	youtube_check_version: number | null;
 	music_catalog_artist_channels: CreditChannelRow[];
 };
 type ChannelRow = {
@@ -108,7 +116,9 @@ type TrackRow = {
 	metadata_version: number | null;
 	upload: boolean | null;
 	recording_mbid: string | null;
+	recording_status: string | null;
 	recording_checked_at: string | null;
+	verified_at: string | null;
 	edited_at: string | null;
 	title_metadata: unknown;
 	classification_override: unknown;
@@ -133,8 +143,8 @@ type TrackRow = {
 
 const creditChannels =
 	"music_catalog_artist_channels(youtube_id,name,verified_at,alternative_names,alternative_names_override)";
-const creditArtistColumns = `name,musicbrainz_id,alternative_names,youtube_checked_at,${creditChannels}`;
-const trackColumns = `youtube_id,title,alternative_titles,alternative_titles_override,artist_credit,metadata_version,upload,recording_mbid,recording_checked_at,edited_at,title_metadata,classification_override,music_catalog_artists(youtube_id,${creditArtistColumns}),music_catalog_song_credits(position,credited_name,channel_id,role,music_catalog_artists(${creditArtistColumns}),catalog_credit_channel_artist(${creditArtistColumns}))`;
+const creditArtistColumns = `name,musicbrainz_id,alternative_names,youtube_checked_at,youtube_check_version,${creditChannels}`;
+const trackColumns = `youtube_id,title,alternative_titles,alternative_titles_override,artist_credit,metadata_version,upload,recording_mbid,recording_status,recording_checked_at,verified_at,edited_at,title_metadata,classification_override,music_catalog_artists(youtube_id,${creditArtistColumns}),music_catalog_song_credits(position,credited_name,channel_id,role,music_catalog_artists(${creditArtistColumns}),catalog_credit_channel_artist(${creditArtistColumns}))`;
 const highlightColumns =
 	"music_catalog_highlights(duration_ms,start_ms,end_ms,label)";
 const channelColumns =
@@ -265,7 +275,14 @@ function readTrack(row: TrackRow): CatalogTrack {
 		metadataVersion: row.metadata_version ?? undefined,
 		upload: row.upload ?? undefined,
 		recording: mbid(row.recording_mbid),
+		recordingStatus:
+			row.recording_status === "matched" ||
+			row.recording_status === "ambiguous" ||
+			row.recording_status === "no_match"
+				? row.recording_status
+				: undefined,
 		recordingCheckedAt: row.recording_checked_at ?? undefined,
+		verifiedAt: row.verified_at ?? undefined,
 		editedAt: row.edited_at ?? undefined,
 		titleMetadata,
 		classificationOverride: readSongClassification(row.classification_override),
@@ -281,7 +298,10 @@ function readTrack(row: TrackRow): CatalogTrack {
 }
 
 type Cached<T> = { value: T | null; expires: number };
-const tracks = new LruCache<string, Cached<CatalogTrack>>(512);
+const tracks = new LruCache<string, Cached<CatalogTrack> & { request: number }>(
+	5_000,
+);
+let trackRequest = 0;
 const artists = new LruCache<string, Cached<CatalogArtist>>(256);
 const pendingTracks = new Map<string, Promise<CatalogTrack | null>>();
 const pendingArtists = new Map<string, Promise<CatalogArtist | null>>();
@@ -306,6 +326,10 @@ export function watchCatalogArtist(channelId: string, listener: () => void) {
 
 function rememberArtist(channelId: string, artist: CatalogArtist | null) {
 	const prior = cachedCatalogArtist(channelId);
+	if (prior && artist && JSON.stringify(prior) === JSON.stringify(artist)) {
+		remember(artists, channelId, prior);
+		return;
+	}
 	remember(artists, channelId, artist);
 	if (prior || artist)
 		for (const listener of artistListeners.get(channelId) ?? []) listener();
@@ -325,17 +349,48 @@ export function watchCatalogTrack(videoId: string, listener: () => void) {
 	};
 }
 
-function rememberTrack(videoId: string, track: CatalogTrack | null) {
-	const prior = cachedCatalogTrack(videoId);
+function rememberTrack(
+	videoId: string,
+	track: CatalogTrack | null,
+	request: number,
+) {
+	const prior = tracks.get(videoId);
+	if (prior && prior.request > request) return prior.value;
 	if (
-		prior?.editedAt &&
+		prior?.value &&
 		track &&
-		(!track.editedAt || prior.editedAt > track.editedAt)
-	)
-		return;
-	remember(tracks, videoId, track);
-	if (prior || track)
+		JSON.stringify(prior.value) === JSON.stringify(track)
+	) {
+		tracks.set(videoId, {
+			value: prior.value,
+			expires: Date.now() + hitMs,
+			request,
+		});
+		return prior.value;
+	}
+	tracks.set(videoId, {
+		value: track,
+		expires: Date.now() + (track ? hitMs : missMs),
+		request,
+	});
+	if (prior?.value || track)
 		for (const listener of trackListeners.get(videoId) ?? []) listener();
+	return track;
+}
+
+export function isPublishedCatalogTrack(
+	track: CatalogTrack | null | undefined,
+): track is CatalogTrack {
+	return (
+		!!track &&
+		(!!track.editedAt || track.metadataVersion === CATALOG_METADATA_VERSION)
+	);
+}
+
+export function catalogSongPending(track: CatalogTrack | null | undefined) {
+	return (
+		!isPublishedCatalogTrack(track) || (!track.editedAt && !track.titleMetadata)
+	);
 }
 
 export function catalogNeedsEnrichment(track: CatalogTrack | null | undefined) {
@@ -343,17 +398,48 @@ export function catalogNeedsEnrichment(track: CatalogTrack | null | undefined) {
 		!track?.titleMetadata ||
 		track.aliasesPending ||
 		track.artistChannelsPending ||
-		(!track.editedAt &&
-			(track.metadataVersion !== CATALOG_METADATA_VERSION ||
-				track.titleMetadata.recordingCreditVersion !==
-					CATALOG_RECORDING_CREDIT_VERSION ||
-				!track.recordingCheckedAt ||
-				(!track.recording &&
-					shouldRetryCatalogRecording(
-						track.recordingCheckedAt,
-						track.titleMetadata.recordingMatchVersion,
-					))))
+		catalogRecordingNeedsEnrichment(track)
 	);
+}
+
+export function catalogRecordingNeedsEnrichment(
+	track: CatalogTrack | undefined,
+) {
+	return (
+		!track?.editedAt &&
+		(track?.metadataVersion !== CATALOG_METADATA_VERSION ||
+			track.titleMetadata?.recordingCreditVersion !==
+				CATALOG_RECORDING_CREDIT_VERSION ||
+			track.titleMetadata?.recordingMatchVersion !==
+				CATALOG_RECORDING_MATCH_VERSION ||
+			!track.recordingCheckedAt ||
+			(!track.recording &&
+				shouldRetryCatalogRecording(
+					track.recordingCheckedAt,
+					track.titleMetadata.recordingMatchVersion,
+				)))
+	);
+}
+
+export function catalogRecordingSearch(
+	track?: CatalogTrack,
+): CatalogRecordingSearch | undefined {
+	const title = track?.titleMetadata;
+	if (
+		track?.upload !== false ||
+		!title?.durationMs ||
+		!track.credits.length ||
+		title.titles.original.length > 200 ||
+		track.credits[0].name.length > 200
+	)
+		return;
+	return {
+		videoId: track.videoId,
+		title: title.titles.original,
+		sourceTitle: title.sourceTitle,
+		durationMs: title.durationMs,
+		artists: track.credits.map(({ name }) => name),
+	};
 }
 
 export function catalogArtistNeedsEnrichment(
@@ -367,26 +453,41 @@ export function catalogArtistNeedsEnrichment(
 }
 
 export async function refreshCatalogTrack(videoId: string) {
-	if (!isVideoId(videoId)) return;
-	await queryTracks("youtube_id", [videoId], AbortSignal.timeout(3_000)).catch(
-		() => undefined,
+	if (!isVideoId(videoId)) return null;
+	return queryTracks("youtube_id", [videoId], AbortSignal.timeout(3_000)).then(
+		([track]) => track ?? null,
+		() => cachedCatalogTrack(videoId) ?? null,
 	);
 }
 
-export async function refreshCatalogArtist(musicbrainzId: string) {
+export async function refreshCatalogArtist({
+	channelId,
+	musicbrainzId,
+}: {
+	channelId?: string;
+	musicbrainzId?: string;
+}) {
+	const videoIds: string[] = [];
 	for (const [videoId, entry] of tracks) {
 		if (
 			!entry.value?.credits.some(
-				(credit) => credit.musicbrainzId === musicbrainzId,
+				(credit) =>
+					(channelId && credit.youtubeId === channelId) ||
+					(musicbrainzId && credit.musicbrainzId === musicbrainzId),
 			)
 		)
 			continue;
 		entry.expires = 0;
-		if (trackListeners.has(videoId)) void refreshCatalogTrack(videoId);
+		if (trackListeners.has(videoId)) videoIds.push(videoId);
 	}
-	await lookupCatalogArtists({ musicbrainzIds: [musicbrainzId] }).catch(
-		() => [],
-	);
+	await Promise.all([
+		lookupCatalogArtists({
+			channelIds: channelId ? [channelId] : [],
+			musicbrainzIds: musicbrainzId ? [musicbrainzId] : [],
+			refresh: true,
+		}),
+		lookupCatalogTracks({ videoIds, refresh: true }),
+	]);
 }
 
 function remember<T>(
@@ -403,6 +504,7 @@ async function queryTracks(
 	signal: AbortSignal,
 	analyzer?: string,
 ) {
+	const request = ++trackRequest;
 	let query = supabase
 		.from("music_catalog_songs")
 		.select(analyzer ? `${trackColumns},${highlightColumns}` : trackColumns)
@@ -416,12 +518,22 @@ async function queryTracks(
 		.filter(({ youtube_id }) => isVideoId(youtube_id))
 		.map(readTrack);
 	const foundIds = new Set(found.map(({ videoId }) => videoId));
-	for (const track of found)
-		rememberTrack(track.videoId, { ...track, highlight: undefined });
+	const tracks = found.flatMap((track) => {
+		const published = rememberTrack(
+			track.videoId,
+			{ ...track, highlight: undefined },
+			request,
+		);
+		return published ? [{ ...published, highlight: track.highlight }] : [];
+	});
 	if (column === "youtube_id") {
-		for (const id of ids) if (!foundIds.has(id)) rememberTrack(id, null);
+		for (const id of ids) {
+			if (foundIds.has(id)) continue;
+			const published = rememberTrack(id, null, request);
+			if (published) tracks.push({ ...published, highlight: undefined });
+		}
 	}
-	return found;
+	return tracks;
 }
 
 export async function lookupCatalogTracks(
@@ -429,10 +541,12 @@ export async function lookupCatalogTracks(
 		videoIds = [],
 		recordingIds = [],
 		analyzer,
+		refresh,
 	}: {
 		videoIds?: string[];
 		recordingIds?: string[];
 		analyzer?: string;
+		refresh?: boolean;
 	},
 	signal?: AbortSignal,
 ): Promise<CatalogTrack[]> {
@@ -440,7 +554,7 @@ export async function lookupCatalogTracks(
 	const budget = signal ? AbortSignal.any([signal, timeout]) : timeout;
 	const found = new Map<string, CatalogTrack>();
 	const uncached = videoIds.filter(isVideoId).filter((id) => {
-		if (analyzer) return true;
+		if (analyzer || refresh) return true;
 		const cached = tracks.get(id);
 		if (!cached || cached.expires <= Date.now()) return true;
 		if (cached.value) found.set(id, cached.value);
@@ -540,13 +654,15 @@ export async function lookupCatalogArtists(
 	{
 		channelIds = [],
 		musicbrainzIds = [],
-	}: { channelIds?: string[]; musicbrainzIds?: string[] },
+		refresh,
+	}: { channelIds?: string[]; musicbrainzIds?: string[]; refresh?: boolean },
 	signal?: AbortSignal,
 ): Promise<CatalogArtist[]> {
 	const timeout = AbortSignal.timeout(2_000);
 	const budget = signal ? AbortSignal.any([signal, timeout]) : timeout;
 	const found = new Map<string, CatalogArtist>();
 	const uncached = channelIds.filter(isCatalogChannelId).filter((id) => {
+		if (refresh) return true;
 		const cached = artists.get(id);
 		if (!cached || cached.expires <= Date.now()) return true;
 		if (cached.value) found.set(id, cached.value);
@@ -624,9 +740,80 @@ type Contribution =
 			videoId: string;
 			highlight?: WrappedHighlight & { analyzer: string };
 			recordingHint?: string;
+			recordingHintSource?: "youtube_url" | "metadata";
 			playback?: true;
+			sourceFirst?: true;
 	  }
 	| { channelId: string };
+
+async function catalogContributionToken(owner?: string, signal?: AbortSignal) {
+	if (getYouTubeSyncAccount().status !== "ready" || signal?.aborted) return;
+	const {
+		data: { session },
+		error,
+	} = await supabase.auth.getSession();
+	if (error || !session) return;
+	return {
+		token: syncSessionToken(owner ?? session.user.id, session),
+		userId: session.user.id,
+	};
+}
+
+async function catalogContributionPause(response: Response) {
+	const details = (await response.json().catch(() => undefined)) as
+		| { status?: string; followup?: boolean }
+		| undefined;
+	if (response.status === 429) {
+		const retryAfter = Number(response.headers.get("Retry-After"));
+		const resumeAt =
+			Date.now() +
+			(Number.isFinite(retryAfter) && retryAfter > 0
+				? Math.min(retryAfter, 3600) * 1_000
+				: 60_000);
+		if (details?.followup) contributionsPausedUntil = resumeAt;
+		else discoveriesPausedUntil = resumeAt;
+		return true;
+	}
+	if (details?.status === "youtube_key_unconfigured") {
+		console.warn(
+			"[music-catalog] Set YOUTUBE_DATA_API_KEY in Supabase to enable catalog contributions.",
+		);
+		contributionsPausedUntil = Date.now() + 60_000;
+		return true;
+	}
+	return false;
+}
+
+export async function contributeCatalogVideoSources(
+	videoIds: string[],
+	owner: string,
+	signal: AbortSignal,
+) {
+	if (Date.now() < catalogContributionResumeAt()) return "paused" as const;
+	const auth = await catalogContributionToken(owner, signal);
+	if (!auth || signal.aborted) return;
+	const { data, error } = await supabase.functions.invoke<{
+		items: { videoId: string; status: ContributionStatus }[];
+	}>("music-catalog", {
+		body: { sourceVideos: videoIds },
+		headers: { Authorization: `Bearer ${auth.token}` },
+		timeout: 18_000,
+		signal,
+	});
+	if (
+		error instanceof FunctionsHttpError &&
+		(await catalogContributionPause(error.context))
+	)
+		return "paused" as const;
+	if (!error && Array.isArray(data?.items))
+		return new Map(data.items.map(({ videoId, status }) => [videoId, status]));
+	if (
+		error instanceof FunctionsFetchError ||
+		error instanceof FunctionsRelayError ||
+		(error instanceof FunctionsHttpError && error.context.status >= 500)
+	)
+		return "pending" as const;
+}
 
 async function contribute(
 	body: Contribution,
@@ -634,23 +821,22 @@ async function contribute(
 	owner?: string,
 ): Promise<ContributionStatus | "paused" | undefined> {
 	if (getYouTubeSyncAccount().status !== "ready" || signal?.aborted) return;
-	const playback = "videoId" in body && (body.playback || !!body.recordingHint);
+	const playback =
+		"videoId" in body &&
+		(body.playback || (!!body.recordingHint && !body.recordingHintSource));
 	if (
 		Date.now() <
 			catalogContributionResumeAt(playback || isCatalogFollowup(body)) &&
 		!("highlight" in body && body.highlight)
 	)
 		return "paused";
-	const {
-		data: { session },
-		error,
-	} = await supabase.auth.getSession();
-	if (error || !session) return;
-	const token = syncSessionToken(owner ?? session.user.id, session);
+	const auth = await catalogContributionToken(owner, signal);
+	if (!auth) return;
+	const { token, userId } = auth;
 	const key =
 		"videoId" in body
-			? `${session.user.id}:video:${body.videoId}:${body.recordingHint ? "recording" : (body.highlight?.analyzer ?? (playback ? "playback" : "metadata"))}`
-			: `${session.user.id}:artist:${body.channelId}`;
+			? `${userId}:video:${body.videoId}:${body.recordingHint && !body.recordingHintSource ? "recording" : (body.highlight?.analyzer ?? (playback ? "playback" : "metadata"))}`
+			: `${userId}:artist:${body.channelId}`;
 	if ((submitted.get(key) ?? 0) > Date.now()) return "pending";
 	submitted.set(key, Date.now() + missMs);
 	const { data, error: contributionError } = await supabase.functions.invoke<{
@@ -668,27 +854,7 @@ async function contribute(
 	if (contributionError instanceof FunctionsHttpError) {
 		const response = contributionError.context;
 		if (response.status === 429 || response.status >= 500) {
-			const details = (await response.json().catch(() => undefined)) as
-				| { status?: string; followup?: boolean }
-				| undefined;
-			if (response.status === 429) {
-				const retryAfter = Number(response.headers.get("Retry-After"));
-				const resumeAt =
-					Date.now() +
-					(Number.isFinite(retryAfter) && retryAfter > 0
-						? Math.min(retryAfter, 3600) * 1_000
-						: 60_000);
-				if (details?.followup) contributionsPausedUntil = resumeAt;
-				else discoveriesPausedUntil = resumeAt;
-				return "paused";
-			}
-			if (details?.status === "youtube_key_unconfigured") {
-				console.warn(
-					"[music-catalog] Set YOUTUBE_DATA_API_KEY in Supabase to enable catalog contributions.",
-				);
-				contributionsPausedUntil = Date.now() + 60_000;
-				return "paused";
-			}
+			if (await catalogContributionPause(response)) return "paused";
 			if (playback) submitted.set(key, Date.now() + CATALOG_PLAYBACK_RETRY_MS);
 			return "pending";
 		}
@@ -703,14 +869,17 @@ async function contribute(
 			const cached = tracks.get(body.videoId);
 			if (cached) cached.expires = 0;
 			if (
-				playback &&
-				(data.status === "pending" || data.status === "recording_pending")
+				data.status === "pending" ||
+				data.status === "recording_pending" ||
+				data.status === "artist_pending"
 			)
 				submitted.set(key, Date.now() + CATALOG_PLAYBACK_RETRY_MS);
 		} else {
 			const cached = artists.get(body.channelId);
 			if (cached) cached.expires = 0;
-			if (artistListeners.has(body.channelId))
+			if (data.status === "accepted" || data.status === "unavailable") {
+				void refreshCatalogArtist({ channelId: body.channelId });
+			} else if (artistListeners.has(body.channelId))
 				void getCatalogArtist(body.channelId);
 		}
 		if (data.status === "unavailable") submitted.set(key, Date.now() + hitMs);
@@ -718,12 +887,30 @@ async function contribute(
 	}
 }
 
-export function contributeCatalogBrowseTarget(
+export async function contributeCatalogBrowseTarget(
 	target: CatalogBrowseTarget,
 	owner: string,
 	signal: AbortSignal,
 ) {
-	return contribute(target, signal, owner);
+	if (!("videoId" in target)) return contribute(target, signal, owner);
+	const track = cachedCatalogTrack(target.videoId);
+	const hint =
+		isPublishedCatalogTrack(track) && catalogRecordingNeedsEnrichment(track)
+			? await recordingHintFor(target.videoId)
+			: undefined;
+	return contribute(
+		{
+			...target,
+			sourceFirst: true,
+			...(hint &&
+				!target.recordingHint && {
+					recordingHint: hint.id,
+					recordingHintSource: hint.source,
+				}),
+		},
+		signal,
+		owner,
+	);
 }
 
 export async function contributeCatalogVideo(

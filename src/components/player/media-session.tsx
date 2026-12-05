@@ -3,8 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef } from "react";
 import { usePlayer, usePlayerControls } from "@/contexts/player-context";
 import {
+	catalogSongDisplayTitle,
 	songDisplayArtist,
-	songDisplayTitle,
 } from "@/lib/music/song-title-metadata";
 import {
 	NATIVE_AUDIO_EVENT,
@@ -119,14 +119,10 @@ export function MediaSessionSync() {
 	}, []);
 
 	const title = currentSong
-		? songDisplayTitle(
-				currentSong.title,
+		? catalogSongDisplayTitle(
+				currentSong,
 				settings.titleMode,
 				settings.cleanTitles,
-				currentSong.artist,
-				currentSong.upload,
-				currentSong.titleMetadata,
-				currentSong,
 			)
 		: null;
 	const artist = currentSong

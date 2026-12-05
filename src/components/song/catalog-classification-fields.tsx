@@ -27,7 +27,13 @@ export type ClassificationDraft = {
 };
 
 export function classificationDraft(
-	value: SongClassification,
+	value: SongClassification = {
+		tags: [],
+		credits: [],
+		remixTypes: [],
+		mixNames: [],
+		versions: [],
+	},
 ): ClassificationDraft {
 	const authorsFor = (tag: TitleTag) =>
 		catalogListDraft(

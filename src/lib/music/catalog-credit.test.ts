@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { catalogCreditAliases, catalogCreditChannel } from "./catalog";
+import { inheritedCorrectionCreditChannel } from "./catalog-moderation";
 import {
 	releaseCreditCheckKey,
 	uncheckedReleaseCredit,
@@ -35,6 +36,46 @@ test("song credits reuse a verified channel for the same catalog artist", () => 
 		catalogCreditChannel("Miki Maria", null, [
 			{ ...official, verified_at: null },
 		]),
+	).toBeUndefined();
+});
+
+test("the correction form shows Aiobahn's inherited channel for the selected MusicBrainz artist", () => {
+	const musicbrainzId = "85188b12-0c2a-4879-a98d-fa0f6efb4e89";
+	const youtubeId = "UCU2P3WIPJ7TddZYDZ6SA9tA";
+	const credit = {
+		name: "Aiobahn",
+		artistMbid: `https://musicbrainz.org/artist/${musicbrainzId}`,
+	};
+	const known = {
+		name: credit.name,
+		musicbrainzId,
+		youtubeId,
+		channelFromArtist: true,
+	};
+	expect(inheritedCorrectionCreditChannel(credit, [known])).toBe(youtubeId);
+	expect(
+		inheritedCorrectionCreditChannel({ ...credit, channelId: directId }, [
+			known,
+		]),
+	).toBeUndefined();
+	expect(
+		inheritedCorrectionCreditChannel({ ...credit, artistMbid: "" }, [known]),
+	).toBeUndefined();
+	expect(
+		inheritedCorrectionCreditChannel(credit, [
+			{ ...known, channelFromArtist: false },
+		]),
+	).toBeUndefined();
+	const multiple = [
+		known,
+		{ ...known, name: "Aiobahn - Topic", youtubeId: topic.youtube_id },
+	];
+	expect(inheritedCorrectionCreditChannel(credit, multiple)).toBe(youtubeId);
+	expect(
+		inheritedCorrectionCreditChannel(
+			{ ...credit, name: "Other billing" },
+			multiple,
+		),
 	).toBeUndefined();
 });
 
@@ -82,14 +123,19 @@ test("an artist without a verified mapping can be checked for channels and alias
 	const artist = {
 		musicbrainz_id: "3360de99-2f4b-45d0-9c5c-b6cfb43e5edf",
 		youtube_checked_at: null,
+		youtube_check_version: null,
 		music_catalog_artist_channels: [],
 	};
 	expect(unresolvedCatalogArtistChannel(artist)).toBe(artist.musicbrainz_id);
 	const checked = new Date().toISOString();
 	expect(
+		unresolvedCatalogArtistChannel({ ...artist, youtube_checked_at: checked }),
+	).toBe(artist.musicbrainz_id);
+	expect(
 		unresolvedCatalogArtistChannel({
 			...artist,
 			youtube_checked_at: checked,
+			youtube_check_version: 1,
 		}),
 	).toBeUndefined();
 	expect(

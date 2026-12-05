@@ -1,9 +1,10 @@
-import { isTauri } from "@tauri-apps/api/core";
 import { YTNodes } from "youtubei.js/web";
-import { contributeCatalogArtist } from "../music/catalog";
-import { musicBrainzEnglishArtistName } from "../services/listenbrainz";
-import { listenBrainzRequest } from "../services/listenbrainz-api";
-import { formatArtistName, translatedArtistName } from "../utils/title";
+import { type CatalogArtist, lookupCatalogArtists } from "../music/catalog";
+import {
+	displayArtistName,
+	formatArtistName,
+	translatedArtistName,
+} from "../utils/title";
 import { biggestThumb, hiResThumb, type ThumbCandidate } from "../utils/utils";
 import {
 	channelSearchEntries,
@@ -11,9 +12,8 @@ import {
 	musicArtistProfile,
 } from "../youtube/channel-data";
 import { getYoutubeClient } from "../youtube/client-session";
-import { findYouTubeLink } from "../youtube/entity-links";
+import type { findYouTubeLink } from "../youtube/entity-links";
 import { wrappedTrackCover } from "./artwork";
-import { lookupWrappedArtistChannels } from "./catalog";
 import { knownWrappedArtistProfile, wrappedArtistNames } from "./display";
 import { mbid } from "./history";
 import type { RankedEntity, Track, WrappedRecap } from "./recap";
@@ -30,61 +30,18 @@ export async function loadWrappedArtistChannels(
 	artistIds: string[],
 	signal: AbortSignal,
 ) {
-	const ids = new Set(artistIds.map(mbid).filter((id) => id !== undefined));
-	const channels = new Map<string, ArtistChannel>();
-	if (!ids.size) return channels;
-	if (isTauri()) {
-		const cached = await lookupWrappedArtistChannels([...ids], signal).catch(
-			() => [],
-		);
-		signal.throwIfAborted();
-		for (const { musicbrainzId, youtubeId } of cached) {
-			if (!ids.has(musicbrainzId)) continue;
-			const link = findYouTubeLink(
-				`https://www.youtube.com/channel/${youtubeId}`,
-			);
-			if (link?.kind !== "channel") continue;
-			channels.set(musicbrainzId, link);
-			ids.delete(musicbrainzId);
-		}
-		if (!ids.size) return channels;
-	}
-	// The artist metadata response includes MusicBrainz's YouTube URL relationships.
-	const query = new URLSearchParams({
-		inc: "artist",
-		artist_mbids: [...ids].join(","),
-	});
-	const artists = await listenBrainzRequest(
-		`/metadata/artist/?${query}`,
-		"",
+	const artists = await lookupCatalogArtists(
+		{ musicbrainzIds: artistIds },
 		signal,
-		undefined,
-		false,
-	)
-		.then(
-			(response) =>
-				response.json() as Promise<
-					{
-						artist_mbid?: string;
-						rels?: { youtube?: string };
-					}[]
-				>,
-		)
-		.catch((error: unknown) => {
-			signal.throwIfAborted();
-			if (!channels.size) throw error;
-			return [];
-		});
+	);
+	const identities = new Map<string, CatalogArtist[]>();
 	for (const artist of artists) {
-		const id = mbid(artist.artist_mbid);
-		const url = artist.rels?.youtube;
-		if (!id || !ids.has(id) || typeof url !== "string") continue;
-		const link = findYouTubeLink(url);
-		if (link?.kind !== "channel") continue;
-		channels.set(id, link);
-		if (link.id) void contributeCatalogArtist(link.id);
+		if (!artist.verifiedAt || !artist.musicbrainzId) continue;
+		const channels = identities.get(artist.musicbrainzId) ?? [];
+		channels.push(artist);
+		identities.set(artist.musicbrainzId, channels);
 	}
-	return channels;
+	return identities;
 }
 
 export async function* wrappedArtistPortraitCandidates(
@@ -235,25 +192,41 @@ export async function* wrappedArtistPortraitCandidates(
 export async function* wrappedRankedArtistProfiles(
 	artist: RankedEntity,
 	signal: AbortSignal,
-	linked: Promise<Map<string, ArtistChannel>> | undefined,
+	linked: ReturnType<typeof loadWrappedArtistChannels> | undefined,
 ): AsyncGenerator<WrappedArtistProfile> {
 	const { name, alternate } = wrappedArtistNames(artist);
 	const id = mbid(artist.id);
-	const english =
-		alternate ??
-		(id && /\p{L}/u.test(name.replace(/\p{Script=Latin}/gu, ""))
-			? await musicBrainzEnglishArtistName(
-					id,
-					AbortSignal.any([signal, AbortSignal.timeout(4_000)]),
-				).catch(() => undefined)
-			: undefined);
+	const channels = id ? ((await linked)?.get(id) ?? []) : [];
 	signal.throwIfAborted();
+	const catalogArtist = channels[0];
+	const translated =
+		catalogArtist &&
+		displayArtistName(
+			catalogArtist.name ?? name,
+			"translation",
+			catalogArtist.alternativeNames,
+			catalogArtist.name,
+		);
+	const english =
+		(translated &&
+			wrappedArtistNames({ label: artist.label, alternateName: translated })
+				.alternate) ||
+		alternate;
 	if (english) yield { name: english };
 	if (artist.cover) yield { cover: artist.cover, name: english };
-	const known = knownWrappedArtistProfile(artist.label);
+	const known = channels.length
+		? undefined
+		: knownWrappedArtistProfile(artist.label);
 	if (known && known.cover !== artist.cover)
 		yield { cover: known.cover, name: known.alternate };
-	const channel = id ? (await linked)?.get(id) : undefined;
+	const channel =
+		channels.length === 1
+			? {
+					kind: "channel" as const,
+					id: channels[0].channelId,
+					url: `https://www.youtube.com/channel/${channels[0].channelId}`,
+				}
+			: undefined;
 	yield* wrappedArtistPortraitCandidates(
 		english ?? artist.label,
 		signal,

@@ -5,26 +5,37 @@ import { isVideoId } from "../youtube/youtube.utils";
 import {
 	CATALOG_PLAYBACK_RETRY_MS,
 	type CatalogBrowseTarget,
-	type CatalogTrack,
 	cachedCatalogTrack,
 	catalogArtistNeedsEnrichment,
 	catalogContributionResumeAt,
+	catalogNeedsEnrichment,
+	catalogRecordingNeedsEnrichment,
+	catalogRecordingSearch,
 	contributeCatalogBrowseTarget,
-	getCatalogTrack,
+	contributeCatalogVideoSources,
 	isCatalogChannelId,
 	isCatalogFollowup,
+	isPublishedCatalogTrack,
 	lookupCatalogArtists,
+	lookupCatalogTracks,
+	refreshCatalogTrack,
 } from "./catalog";
-import { mbid } from "./musicbrainz";
+import {
+	prefetchRecordingHints,
+	recordingLinksBatchSize,
+} from "./catalog-recording-links";
+import type { Song } from "./song";
 
 const maxPending = 5_000;
 const pendingRetryMs = 30_000;
 const recentMs = 5 * 60_000;
+const observedVideos = new Set<string>();
 type QueuedContribution = {
 	target: CatalogBrowseTarget;
 	attempts: number;
 	readyAt: number;
 };
+type CatalogQueueEntry = { key: string; item: QueuedContribution };
 
 function targetKey(target: CatalogBrowseTarget) {
 	if ("videoId" in target && isVideoId(target.videoId))
@@ -57,7 +68,7 @@ function restoreQueue(owner: string) {
 	}
 }
 
-function createCatalogBrowseQueue(onTrack: (track: CatalogTrack) => void) {
+function createCatalogBrowseQueue() {
 	const controller = new AbortController();
 	const pending = new Map<string, QueuedContribution>();
 	const recent = new LruCache<string, number>(maxPending);
@@ -66,6 +77,7 @@ function createCatalogBrowseQueue(onTrack: (track: CatalogTrack) => void) {
 	let previousOwner: string | undefined;
 	let draining = false;
 	let retryTimer: ReturnType<typeof setTimeout> | undefined;
+	let batchSupported = true;
 
 	function persist() {
 		if (!owner) return;
@@ -130,6 +142,60 @@ function createCatalogBrowseQueue(onTrack: (track: CatalogTrack) => void) {
 		if (added) persist();
 	}
 
+	async function publishReadySources(
+		ready: CatalogQueueEntry[],
+		submittingOwner: string,
+	) {
+		const jobs = ready
+			.flatMap((job) => {
+				const target = job.item.target;
+				return "videoId" in target &&
+					!target.playback &&
+					!isPublishedCatalogTrack(cachedCatalogTrack(target.videoId))
+					? [{ ...job, videoId: target.videoId }]
+					: [];
+			})
+			.slice(0, recordingLinksBatchSize);
+		if (jobs.length < 2) return false;
+		const ids = jobs.map(({ videoId }) => videoId);
+		const { signal } = controller;
+		const result = await contributeCatalogVideoSources(
+			ids,
+			submittingOwner,
+			signal,
+		).catch(() => "pending" as const);
+		if (owner !== submittingOwner || signal.aborted || result === "paused")
+			return true;
+		if (!result) {
+			batchSupported = false;
+			return false;
+		}
+		if (result !== "pending")
+			await lookupCatalogTracks({ videoIds: ids, refresh: true }, signal).catch(
+				() => [],
+			);
+		if (owner !== submittingOwner || signal.aborted) return true;
+		for (const { key, item, videoId } of jobs) {
+			if (pending.get(key) !== item) continue;
+			const status = result === "pending" ? result : result.get(videoId);
+			const track = cachedCatalogTrack(videoId);
+			if (
+				status === "unavailable" ||
+				(track && !catalogNeedsEnrichment(track))
+			) {
+				pending.delete(key);
+				recent.set(key, Date.now() + recentMs);
+			} else if (isPublishedCatalogTrack(track)) {
+				item.readyAt = 0;
+			} else {
+				item.readyAt = Date.now() + pendingRetryMs * 2 ** item.attempts;
+				item.attempts = Math.min(item.attempts + 1, 5);
+			}
+		}
+		persist();
+		return true;
+	}
+
 	async function drain() {
 		if (draining || !owner || controller.signal.aborted) return;
 		draining = true;
@@ -145,16 +211,25 @@ function createCatalogBrowseQueue(onTrack: (track: CatalogTrack) => void) {
 					);
 					return { key, item, followup, readyAt };
 				});
+				const ready = queue.filter(({ readyAt }) => readyAt <= now);
 				const next =
-					queue.find(
-						({ readyAt, item: { target } }) =>
-							"videoId" in target && target.playback && readyAt <= now,
+					ready.find(
+						({ item: { target } }) => "videoId" in target && target.playback,
 					) ??
-					queue.find(({ readyAt, followup }) => followup && readyAt <= now) ??
-					queue.find(
-						({ readyAt, item }) => "videoId" in item.target && readyAt <= now,
+					ready.find(
+						({ item: { target } }) =>
+							"videoId" in target &&
+							observedVideos.has(target.videoId) &&
+							!isPublishedCatalogTrack(cachedCatalogTrack(target.videoId)),
 					) ??
-					queue.find(({ readyAt }) => readyAt <= now);
+					ready.find(
+						({ item: { target } }) =>
+							"videoId" in target &&
+							!isPublishedCatalogTrack(cachedCatalogTrack(target.videoId)),
+					) ??
+					ready.find(({ followup }) => followup) ??
+					ready.find(({ item }) => "videoId" in item.target) ??
+					ready[0];
 				if (!next) {
 					schedule(Math.min(...queue.map(({ readyAt }) => readyAt)));
 					return;
@@ -162,6 +237,35 @@ function createCatalogBrowseQueue(onTrack: (track: CatalogTrack) => void) {
 				const { key, item: queued } = next;
 				const { target } = queued;
 				const submittingOwner: string = owner;
+				if ("videoId" in target) {
+					const prioritized = [
+						next,
+						...ready.filter((entry) => entry !== next),
+					];
+					const recordingWork = prioritized.flatMap(({ item: { target } }) => {
+						if (!("videoId" in target)) return [];
+						const track = cachedCatalogTrack(target.videoId);
+						return track?.verifiedAt && catalogRecordingNeedsEnrichment(track)
+							? [
+									{
+										videoId: target.videoId,
+										search: catalogRecordingSearch(track),
+									},
+								]
+							: [];
+					});
+					prefetchRecordingHints(
+						recordingWork.map(({ videoId }) => videoId),
+						recordingWork.flatMap(({ search }) => search ?? []),
+					);
+					if (
+						batchSupported &&
+						!target.playback &&
+						!isPublishedCatalogTrack(cachedCatalogTrack(target.videoId)) &&
+						(await publishReadySources(prioritized, submittingOwner))
+					)
+						continue;
+				}
 				const status = await contributeCatalogBrowseTarget(
 					target,
 					submittingOwner,
@@ -185,11 +289,15 @@ function createCatalogBrowseQueue(onTrack: (track: CatalogTrack) => void) {
 					status === "recording_pending" ||
 					status === "artist_pending";
 				if (unfinished) {
-					const base =
-						"videoId" in target && target.playback && queued.attempts < 2
-							? CATALOG_PLAYBACK_RETRY_MS
-							: pendingRetryMs;
-					queued.readyAt = Date.now() + base * 2 ** queued.attempts;
+					const foreground =
+						"videoId" in target &&
+						(target.playback || observedVideos.has(target.videoId));
+					const delay =
+						foreground && queued.attempts < 2
+							? CATALOG_PLAYBACK_RETRY_MS * 2 ** queued.attempts
+							: pendingRetryMs *
+								2 ** (foreground ? queued.attempts - 2 : queued.attempts);
+					queued.readyAt = Date.now() + delay;
 					queued.attempts = Math.min(queued.attempts + 1, 5);
 				} else {
 					pending.delete(key);
@@ -203,11 +311,11 @@ function createCatalogBrowseQueue(onTrack: (track: CatalogTrack) => void) {
 						status === "recording_pending" ||
 						status === "artist_pending")
 				) {
-					const track = await getCatalogTrack(target.videoId);
+					const track = await refreshCatalogTrack(target.videoId);
 					if (!track || controller.signal.aborted || owner !== submittingOwner)
 						continue;
-					onTrack(track);
 					const channels = track.credits
+						.filter(({ musicbrainzId }) => !musicbrainzId)
 						.map(({ youtubeId }) => youtubeId)
 						.filter(isCatalogChannelId)
 						.filter(
@@ -281,29 +389,17 @@ function createCatalogBrowseQueue(onTrack: (track: CatalogTrack) => void) {
 	};
 }
 
-const observers = new Set<(track: CatalogTrack) => void>();
 let sharedQueue: ReturnType<typeof createCatalogBrowseQueue> | undefined;
 
 function currentQueue() {
-	sharedQueue ??= createCatalogBrowseQueue((track) => {
-		for (const listener of observers) listener(track);
-	});
+	sharedQueue ??= createCatalogBrowseQueue();
 	return sharedQueue;
 }
 
 export function prioritizeCatalogVideo(videoId: string) {
 	// The catalog API calls this priority flag "playback".
-	currentQueue().add([{ videoId, playback: true }]);
-}
-
-export function contributeCatalogRecording(
-	videoId: string,
-	recordingId: string,
-) {
-	const recordingHint = mbid(recordingId);
-	const track = cachedCatalogTrack(videoId);
-	if (!recordingHint || track?.recording || track?.editedAt) return;
-	currentQueue().add([{ videoId, playback: true, recordingHint }]);
+	if (catalogNeedsEnrichment(cachedCatalogTrack(videoId)))
+		currentQueue().add([{ videoId, playback: true }]);
 }
 
 export function startCatalogBrowseQueue() {
@@ -315,18 +411,50 @@ export function startCatalogBrowseQueue() {
 	};
 }
 
-export function createCatalogBrowseContributions(
-	onTrack: (track: CatalogTrack) => void,
+export function queueCatalogBrowseTargets(targets: CatalogBrowseTarget[]) {
+	if (targets.length) currentQueue().add(targets);
+}
+
+export async function loadCatalogVideoIds(
+	ids: readonly string[],
+	{ refresh, signal }: { refresh?: boolean; signal?: AbortSignal } = {},
 ) {
-	let active = true;
-	return {
-		add(targets: CatalogBrowseTarget[]) {
-			if (active) observers.add(onTrack);
-			currentQueue().add(targets);
-		},
-		cancel() {
-			active = false;
-			observers.delete(onTrack);
-		},
-	};
+	const videoIds = [...new Set(ids.filter(isVideoId))];
+	for (
+		let start = 0;
+		start < videoIds.length && !signal?.aborted;
+		start += 240
+	) {
+		const batch = videoIds.slice(start, start + 240);
+		const tracks = await lookupCatalogTracks(
+			{ videoIds: batch, refresh },
+			signal,
+		).catch(() => []);
+		if (signal?.aborted) return;
+		const byId = new Map(tracks.map((track) => [track.videoId, track]));
+		const targets: CatalogBrowseTarget[] = [];
+		for (const videoId of batch) {
+			const track = byId.get(videoId) ?? cachedCatalogTrack(videoId);
+			if (catalogNeedsEnrichment(track)) targets.push({ videoId });
+			for (const { youtubeId, musicbrainzId } of track?.credits ?? []) {
+				if (youtubeId && !musicbrainzId) targets.push({ channelId: youtubeId });
+			}
+		}
+		queueCatalogBrowseTargets(targets);
+	}
+}
+
+export function prefetchCatalogSongs(
+	songs: readonly Pick<Song, "id">[],
+	signal?: AbortSignal,
+) {
+	return loadCatalogVideoIds(
+		songs.map(({ id }) => id),
+		{ signal },
+	);
+}
+
+export function watchCatalogBrowseVideo(videoId: string) {
+	observedVideos.add(videoId);
+	return () => observedVideos.delete(videoId);
 }

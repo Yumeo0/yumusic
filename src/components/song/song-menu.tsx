@@ -27,22 +27,22 @@ import {
 	useDownloadStatus,
 } from "@/lib/downloads/downloads";
 import { preventSwipeContextMenu } from "@/lib/motion/swipe-context-menu";
-import { getCatalogTrack } from "@/lib/music/catalog";
+import {
+	catalogSongPending,
+	getCatalogTrack,
+	isPublishedCatalogTrack,
+} from "@/lib/music/catalog";
+import { applyCatalogSong } from "@/lib/music/catalog-song";
 import type { Song } from "@/lib/music/song";
 import {
-	applySongEnrichment,
-	catalogSongEnrichment,
-	resolveCatalogSongArtists,
-} from "@/lib/music/song-enrichment";
-import {
+	catalogSongDisplayTitle,
 	songDisplayArtist,
-	songDisplayTitle,
 	songTitleParts,
 } from "@/lib/music/song-title-metadata";
+import { useCatalogTrack } from "@/lib/music/use-catalog-track";
 import { shareSong } from "@/lib/services/share";
 import { type Settings, useSettings } from "@/lib/stores/settings";
 import { showToast } from "@/lib/stores/toast";
-import { applySongDescription } from "@/lib/utils/description";
 import { cn, formatDuration, parseDuration } from "@/lib/utils/utils";
 import { fetchSongDescription } from "@/lib/youtube/song-description";
 import { isVideoId } from "@/lib/youtube/youtube.utils";
@@ -74,17 +74,10 @@ async function copySongData(
 	/** Player's length in seconds, when this is the current song. */
 	knownDuration = 0,
 ) {
-	if (!song.titleMetadata)
-		song = applySongEnrichment(
-			song,
-			catalogSongEnrichment(await getCatalogTrack(song.id)),
-		);
+	const track = await getCatalogTrack(song.id);
+	song = applyCatalogSong(song, track);
 	const description =
 		song.description ?? (await fetchSongDescription(song.id)) ?? undefined;
-	song = await resolveCatalogSongArtists(song);
-	const described = song.titleMetadata
-		? song
-		: applySongDescription(song, description);
 	const seconds =
 		knownDuration > 0
 			? knownDuration
@@ -92,45 +85,42 @@ async function copySongData(
 				? song.titleMetadata.durationMs / 1000
 				: parseDuration(song.duration);
 	const metadata = song.catalogEditedAt ? undefined : song.titleMetadata;
-	const parsedTitle = songTitleParts(
-		described.title,
-		"original",
-		settings.cleanTitles,
-		described.artist,
-		song.upload,
-		metadata,
-		song.classificationOverride,
-	);
+	const parsedTitle =
+		metadata &&
+		songTitleParts(
+			song.title,
+			"original",
+			settings.cleanTitles,
+			song.artist,
+			song.upload,
+			metadata,
+			song.classificationOverride,
+		);
 	const data = {
 		...song,
+		catalogPending: catalogSongPending(track),
+		catalogRecordingId: track?.recording,
+		catalogRecordingStatus: track?.recordingStatus,
 		description,
 		url: `https://music.youtube.com/watch?v=${song.id}`,
 		length: seconds > 0 ? formatDuration(seconds) : undefined,
 		lengthSeconds: seconds > 0 ? Math.round(seconds) : undefined,
-		displayTitle: songDisplayTitle(
-			described.title,
+		displayTitle: catalogSongDisplayTitle(
+			song,
 			settings.titleMode,
 			settings.cleanTitles,
-			described.artist,
-			song.upload,
-			metadata,
-			song,
 		),
-		displayArtist: songDisplayArtist(described, settings.titleMode),
-		originalTitle: songDisplayTitle(
-			described.title,
+		displayArtist: songDisplayArtist(song, settings.titleMode),
+		originalTitle: catalogSongDisplayTitle(
+			song,
 			"original",
 			settings.cleanTitles,
-			described.artist,
-			song.upload,
-			metadata,
-			song,
 		),
 		parsedTitle,
 		tags:
 			song.classificationOverride?.tags ??
 			song.titleMetadata?.tags ??
-			parsedTitle.tags,
+			parsedTitle?.tags,
 	};
 	await copyText(JSON.stringify(data, null, 2), "Song data");
 }
@@ -187,6 +177,7 @@ export function SongContextMenu({
 		duration: playerDuration,
 	} = usePlayer();
 	const [settings] = useSettings();
+	const track = useCatalogTrack(song?.id);
 	const downloadEntry = useDownloadEntry(song?.id);
 	const downloadStatus = useDownloadStatus(song?.id);
 	const [playlistSong, setPlaylistSong] = useState<Song | null>(null);
@@ -194,6 +185,10 @@ export function SongContextMenu({
 	const navigate = useNavigate();
 
 	if (!song) return <>{children}</>;
+	const published = applyCatalogSong(song, track);
+	const artistId = isPublishedCatalogTrack(track)
+		? published.artistId
+		: undefined;
 
 	return (
 		<>
@@ -256,17 +251,17 @@ export function SongContextMenu({
 								/>
 							)}
 							<ContextMenu.Separator className="my-1 h-px bg-foreground/8" />
-							{song.artistId && (
+							{artistId && (
 								<MenuItem
 									icon={MicVocal}
 									label="Go to artist"
-									onClick={() => navigate(`/artist/${song.artistId}`)}
+									onClick={() => navigate(`/artist/${artistId}`)}
 								/>
 							)}
 							<MenuItem
 								icon={Share2}
 								label="Share song"
-								onClick={() => void shareSong(song)}
+								onClick={() => void shareSong(published)}
 							/>
 							{isVideoId(song.id) && (
 								<MenuItem
@@ -304,14 +299,10 @@ export function SongContextMenu({
 											label="Copy original title"
 											onClick={() =>
 												void copyText(
-													songDisplayTitle(
-														song.title,
+													catalogSongDisplayTitle(
+														published,
 														"original",
 														settings.cleanTitles,
-														song.artist,
-														song.upload,
-														song.titleMetadata,
-														song,
 													),
 													"Original title",
 												)

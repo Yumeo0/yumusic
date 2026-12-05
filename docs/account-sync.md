@@ -189,31 +189,34 @@ Google success, cancellation and denial on Windows, Linux, and Android.
 
 ## Shared music catalog
 
-YuMusic reads the shared catalog with the publishable key. It uses catalog data
-on home and playlist rows, during playback, for artist links and ListenBrainz
-scrobbling, and when choosing Wrapped previews. A hit can contain a cleaned
-title, ordered credits, a MusicBrainz recording ID, or a Wrapped cue. Each part
-can be populated independently. Multiple YouTube videos can share a recording,
-and multiple YouTube channels can link to the same MusicBrainz artist. A cue
-belongs to the exact YouTube video and analyzer version.
+YuMusic reads the shared catalog with the publishable key. Playback, song lists,
+link previews, the correction editor, and ListenBrainz use the published title
+and ordered credits for the exact YouTube video. Artist names, aliases, channel
+links, and MusicBrainz IDs come from Supabase. The client looks up recording
+candidates in MusicBrainz and sends their IDs to the `music-catalog` Edge
+Function. Supabase verifies those candidates before publishing them. The
+function can run a deeper match when a client search is inconclusive.
 
 Each parsed video also stores its source title, prepared title modes, duration,
 featured and cover credits, cover/remix/edit tags, and any explicitly identified
-remix types or version labels. The app uses those fields before parsing a title
-locally. Older catalog rows get the new metadata when a signed-in client next
-submits them. The catalog admin's song view shows the derived fields for review.
+remix types or version labels. Songs awaiting published details show a warning
+with provisional titles and artist names parsed locally. The resolver publishes
+YouTube details in batches, then verifies recordings and missing artist links in
+follow-up jobs. The app marks incomplete links while those checks are pending. Visible
+songs refresh when the app returns to the foreground and periodically while it
+stays open. A signed-in client can queue older recording and channel checks for
+reprocessing as updated resolvers become available.
 
-When a matching Google account has enabled sync, opening Home or a playlist
-queues missing videos and credited channels in the background. The resolver
-checks YouTube visibility before saving anything and applies the same request
-budget as playback. Browsing and playback continue if the resolver is offline.
+Loaded playlist, home, search, artist, queue, and autoplay entries are read from
+Supabase in batches and cached for the session. With a matching Google sync
+account, missing details are queued for publication. The client can check 50
+videos per MusicBrainz URL request using both YouTube domains. Playback and open
+rows awaiting their first catalog details receive priority. Wrapped cues belong
+to the exact video and analyzer version.
 
-Deploy `music-catalog` alongside the database migration for this feature. The
-migration keeps legacy catalog rows readable and changes direct catalog access
-to read-only for app clients. Deploy and configure the function before applying
-the migration to a shared backend, then release the updated app. The function
-uses the Supabase runtime's service-role key and verifies the caller's Auth
-token on each submission.
+Apply the catalog migrations before deploying `music-catalog` and releasing
+the updated app. The function uses the Supabase runtime's service-role key and
+verifies the caller's Auth token on each submission.
 
 Set these Edge Function secrets on the backend:
 
@@ -254,6 +257,10 @@ submit a correction. Untrusted submissions stay in the review queue. Published
 corrections display an **Edited** tag and take precedence over automatic title,
 credit, and recording updates. Review history keeps the previous values, the
 proposed values, and any contributor note.
+
+Each credit can have a song-specific channel or use the catalog channel linked
+to its MusicBrainz artist. The correction editor shows the inherited link below
+the channel field and saves a song-specific override when that field is filled.
 
 The bootstrap administrator signs in with the designated verified Google
 account. In **Settings**, turn on **Developer mode** and select **Open catalog

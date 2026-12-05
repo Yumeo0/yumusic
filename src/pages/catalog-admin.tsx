@@ -936,8 +936,10 @@ function ArtistDetails({
 				);
 		if (saved) {
 			setEditing(false);
-			if (!entry.channelId && entry.musicbrainzId)
-				void refreshCatalogArtist(entry.musicbrainzId);
+			void refreshCatalogArtist({
+				channelId: entry.channelId,
+				musicbrainzId: entry.musicbrainzId ?? undefined,
+			});
 		}
 	}
 	return (
@@ -996,7 +998,12 @@ function ArtistDetails({
 											"clear-artist",
 											{ channelId: entry.channelId },
 											"Channel entry cleared",
-										);
+										).then((cleared) => {
+											if (cleared)
+												void refreshCatalogArtist({
+													channelId: entry.channelId,
+												});
+										});
 								}}
 							/>
 						)}

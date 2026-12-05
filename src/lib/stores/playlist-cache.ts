@@ -4,10 +4,6 @@ import type {
 	PlaylistTrack,
 	PlaylistView,
 } from "../music/playlist";
-import {
-	applySongEnrichment,
-	type SongEnrichment,
-} from "../music/song-enrichment";
 import { LruCache } from "../utils/lru-cache";
 import { canonicalPlaylistId, playlistBrowseId } from "../youtube/playlist-id";
 
@@ -316,27 +312,6 @@ export function removePlaylistFromCaches(id: string) {
 	}
 	emitPlaylistChange({ id, type: "delete" });
 	emitLibraryChange();
-}
-
-/**
- * Replaces cached songs matched by video id, e.g. after a description has
- * resolved a track's title/artist. Playlists without a cache entry are left
- * alone — there is nothing to patch.
- */
-export function patchCachedPlaylistSongs(
-	id: string,
-	updates: ReadonlyMap<string, SongEnrichment>,
-) {
-	if (updates.size === 0) return;
-	const cached = readPlaylistView(id);
-	if (!cached) return;
-	writePlaylistView(id, {
-		...cached.data,
-		songs: cached.data.songs.map((song) => {
-			const update = updates.get(song.id);
-			return update ? applySongEnrichment(song, update) : song;
-		}),
-	});
 }
 
 const LIBRARY_CHANGED_EVENT = "yumusic:library-changed";

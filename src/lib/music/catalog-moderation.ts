@@ -5,6 +5,8 @@ import {
 	matchesYouTubeAccount,
 	syncSessionToken,
 } from "../sync/youtube-account";
+import type { CatalogCredit } from "./catalog";
+import { mbid } from "./musicbrainz";
 import type { SongArtistRole } from "./song-artist-role";
 import type {
 	SongClassification,
@@ -247,4 +249,28 @@ export function catalogMusicBrainzInput(
 		),
 	);
 	return match?.[1] ?? trimmed;
+}
+
+export function inheritedCorrectionCreditChannel(
+	credit: CorrectionCredit,
+	knownCredits: CatalogCredit[],
+) {
+	if (credit.channelId?.trim()) return;
+	const artistMbid = mbid(
+		catalogMusicBrainzInput(credit.artistMbid ?? "", "artist"),
+	);
+	if (!artistMbid) return;
+	const artistCredits = knownCredits.filter(
+		({ musicbrainzId }) => musicbrainzId === artistMbid,
+	);
+	const namedCredits = artistCredits.filter(
+		({ name }) => name === credit.name.trim(),
+	);
+	const channels = new Set(
+		(namedCredits.length ? namedCredits : artistCredits).map(
+			({ channelFromArtist, youtubeId }) =>
+				channelFromArtist ? youtubeId : undefined,
+		),
+	);
+	if (channels.size === 1) return channels.values().next().value;
 }

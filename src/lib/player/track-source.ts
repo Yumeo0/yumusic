@@ -1,13 +1,11 @@
 import type { YT } from "youtubei.js/web";
 import { getDownloadEntry, hydrateDownloads } from "@/lib/downloads/downloads";
-import { catalogNeedsEnrichment, getCatalogTrack } from "@/lib/music/catalog";
+import {
+	cachedCatalogTrack,
+	catalogNeedsEnrichment,
+} from "@/lib/music/catalog";
 import { prioritizeCatalogVideo } from "@/lib/music/catalog-browse";
 import type { Song } from "@/lib/music/song";
-import {
-	applySongEnrichment,
-	catalogSongEnrichment,
-	type SongEnrichment,
-} from "@/lib/music/song-enrichment";
 import { rememberSongVersion } from "@/lib/stores/song-versions";
 import { biggestThumb, hiResThumb, parseDuration } from "@/lib/utils/utils";
 import {
@@ -23,7 +21,6 @@ export interface LoadedTrack {
 	song: Song;
 	videoId?: string;
 	videoInfo?: YT.VideoInfo;
-	enrichment?: SongEnrichment;
 	artwork?: string;
 	catalogContributionId?: string;
 }
@@ -80,7 +77,6 @@ export async function prepareTrackSource<T>(
 	{ intent, signal, background, preferKnownVideo }: TrackSourceOptions,
 	prepare: (source: DeckSource) => Promise<T>,
 ): Promise<{ track: LoadedTrack; prepared: T }> {
-	const catalog = getCatalogTrack(song.id).catch(() => null);
 	await hydrateDownloads();
 	signal.throwIfAborted();
 	const entry = getDownloadEntry(song.id);
@@ -94,18 +90,21 @@ export async function prepareTrackSource<T>(
 		};
 		try {
 			const prepared = await prepare(source);
-			const metadata = catalogSongEnrichment(await catalog);
-			const enrichment = entry.description
-				? { ...metadata, description: entry.description }
-				: metadata;
 			signal.throwIfAborted();
 			return {
 				prepared,
 				track: {
 					videoId: source.videoId,
-					song: applySongEnrichment(song, enrichment),
-					enrichment,
+					song: entry.description
+						? { ...song, description: entry.description }
+						: song,
 					artwork: entry.thumbnail ?? undefined,
+					catalogContributionId:
+						intent !== "prepare" &&
+						source.videoId === song.id &&
+						catalogNeedsEnrichment(cachedCatalogTrack(song.id))
+							? song.id
+							: undefined,
 				},
 			};
 		} catch (error) {
@@ -128,7 +127,6 @@ export async function prepareTrackSource<T>(
 			song,
 			{ intent, signal, background },
 			prepare,
-			catalog,
 		);
 	} catch (error) {
 		signal.throwIfAborted();
@@ -142,7 +140,6 @@ async function prepareStreamTrack<T>(
 	song: Song,
 	{ intent, signal, background }: TrackSourceOptions,
 	prepare: (source: DeckSource) => Promise<T>,
-	requestedCatalog: ReturnType<typeof getCatalogTrack>,
 ): Promise<{ track: LoadedTrack; prepared: T }> {
 	if (!isVideoId(song.id))
 		throw new Error(`Invalid video id "${song.id}" for "${song.title}"`);
@@ -167,12 +164,6 @@ async function prepareStreamTrack<T>(
 		info.is_post_live_dvr
 	)
 		throw new Error("This track is unavailable on this device.");
-	const catalog =
-		videoId !== song.id
-			? null
-			: videoId === requested.id
-				? requestedCatalog
-				: getCatalogTrack(videoId).catch(() => null);
 	const source: DeckSource = {
 		kind: "stream",
 		duration: info.duration ?? 0,
@@ -183,21 +174,18 @@ async function prepareStreamTrack<T>(
 			}),
 	};
 	const prepared = await prepare(source);
-	const cached = await catalog;
 	signal.throwIfAborted();
 	const description = info.short_description?.trim();
 	if (description && videoId === song.id)
 		rememberSongDescription(videoId, description);
-	const metadata = catalogSongEnrichment(cached);
-	const enrichment = description ? { ...metadata, description } : metadata;
-	song = applySongEnrichment(song, enrichment);
+	if (description && videoId === song.id) song = { ...song, description };
 	if (stream.songVersion) rememberSongVersion(requested, song);
 	const catalogContributionId =
 		intent !== "prepare" &&
 		videoId === song.id &&
 		info.is_unlisted !== true &&
 		!info.is_private &&
-		catalogNeedsEnrichment(cached)
+		catalogNeedsEnrichment(cachedCatalogTrack(videoId))
 			? videoId
 			: undefined;
 	const best = biggestThumb(info.thumbnail);
@@ -214,7 +202,6 @@ async function prepareStreamTrack<T>(
 			videoId,
 			videoInfo,
 			song,
-			enrichment,
 			artwork,
 			catalogContributionId,
 		},

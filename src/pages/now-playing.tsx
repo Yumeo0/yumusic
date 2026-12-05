@@ -735,12 +735,7 @@ function TrackHeading({
 				>
 					<span className="animate-track-in block truncate">
 						<span data-motion-text>
-							<SongTitle
-								artist={song.artist}
-								keepTitle={song.upload}
-								song={song}
-								title={song.title}
-							/>
+							<SongTitle song={song} />
 						</span>
 					</span>
 				</span>
@@ -752,7 +747,7 @@ function TrackHeading({
 				style={morphStyle("--np-artist", true)}
 			>
 				<p
-					className="animate-track-in mt-1 truncate text-base text-muted-foreground"
+					className="animate-track-in mt-1 text-base wrap-anywhere text-muted-foreground"
 					key={`artist-${song.id}`}
 					style={{ animationDelay: "60ms" }}
 				>
@@ -1018,12 +1013,7 @@ function QueueRow({
 				)}
 				<div className="min-w-0 flex-1">
 					<p className="truncate text-sm font-medium">
-						<SongTitle
-							artist={song.artist}
-							keepTitle={song.upload}
-							song={song}
-							title={song.title}
-						/>
+						<SongTitle song={song} />
 					</p>
 					<p className="truncate text-xs text-muted-foreground">
 						<ArtistLinks song={song} />

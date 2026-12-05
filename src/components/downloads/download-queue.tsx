@@ -2,6 +2,8 @@ import { Popover } from "@base-ui/react/popover";
 import { Download, HardDrive, Loader2, RotateCw, X } from "lucide-react";
 import { useState } from "react";
 import { StorageManagerDialog } from "@/components/settings/storage-manager-dialog";
+import { ArtistLinks } from "@/components/song/artist-link";
+import { SongTitle } from "@/components/song/song-title";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
 	cancelDownload,
@@ -106,7 +108,10 @@ export function DownloadQueueButton({
 											>
 												<div className="min-w-0 flex-1">
 													<p className="truncate text-xs font-medium">
-														{task.song.title}
+														<SongTitle
+															showWarning={task.phase === "downloading"}
+															song={task.song}
+														/>
 													</p>
 													{task.phase === "downloading" ? (
 														<div className="mt-1 h-1 overflow-hidden rounded-full bg-foreground/10">
@@ -123,7 +128,11 @@ export function DownloadQueueButton({
 														</div>
 													) : (
 														<p className="truncate text-[11px] text-muted-foreground">
-															Queued · {task.song.artist}
+															Queued ·{" "}
+															<ArtistLinks
+																interactive={false}
+																song={task.song}
+															/>
 														</p>
 													)}
 												</div>
@@ -151,7 +160,7 @@ export function DownloadQueueButton({
 										>
 											<div className="min-w-0 flex-1">
 												<p className="truncate text-xs font-medium">
-													{song.title}
+													<SongTitle showWarning song={song} />
 												</p>
 												<p className="truncate text-[11px] text-destructive">
 													Download failed

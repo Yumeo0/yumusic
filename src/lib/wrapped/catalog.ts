@@ -1,10 +1,12 @@
-import { lookupCatalogArtists, lookupCatalogTracks } from "../music/catalog";
+import {
+	type CatalogTrack,
+	catalogNeedsEnrichment,
+	lookupCatalogTracks,
+} from "../music/catalog";
+import { queueCatalogBrowseTargets } from "../music/catalog-browse";
+import { applyCatalogSong } from "../music/catalog-song";
 import { mbid } from "../music/musicbrainz";
 import type { Song } from "../music/song";
-import {
-	catalogSongEnrichment,
-	type SongEnrichment,
-} from "../music/song-enrichment";
 import { formatDuration } from "../utils/utils";
 import { isVideoId } from "../youtube/youtube.utils";
 import {
@@ -17,24 +19,9 @@ import type { Track } from "./recap";
 export type WrappedCatalogMatch = {
 	song: Song;
 	recording?: string;
-	enrichment?: SongEnrichment;
+	track?: CatalogTrack;
 	highlight?: WrappedHighlight;
 };
-
-export async function lookupWrappedArtistChannels(
-	ids: string[],
-	signal: AbortSignal,
-) {
-	const budget = AbortSignal.any([signal, AbortSignal.timeout(2_000)]);
-	const artists = await lookupCatalogArtists(
-		{ musicbrainzIds: ids },
-		budget,
-	).catch(() => []);
-	signal.throwIfAborted();
-	return artists.flatMap(({ musicbrainzId, channelId }) =>
-		musicbrainzId && channelId ? [{ musicbrainzId, youtubeId: channelId }] : [],
-	);
-}
 
 export async function lookupWrappedCatalog(
 	tracks: Pick<Track, "videoId" | "recording">[],
@@ -55,32 +42,27 @@ export async function lookupWrappedCatalog(
 		budget,
 	).catch(() => []);
 	signal.throwIfAborted();
+	const byVideo = new Map(rows.map((row) => [row.videoId, row]));
+	queueCatalogBrowseTargets(
+		videoIds
+			.filter((id) => catalogNeedsEnrichment(byVideo.get(id)))
+			.map((videoId) => ({ videoId })),
+	);
 	return rows.map((row) => ({
-		song: {
-			id: row.videoId,
-			title: row.title,
-			alternativeTitles: row.alternativeTitles,
-			artist: row.artistCredit,
-			artistId: row.credits[0]?.youtubeId ?? row.artist?.youtubeId,
-			artists: row.credits.length
-				? row.credits.map(({ name, youtubeId, role, alternativeNames }) => ({
-						name,
-						id: youtubeId,
-						...(role && { role }),
-						...(alternativeNames && { alternativeNames }),
-					}))
-				: undefined,
-			thumbnail: "",
-			upload: row.upload,
-			titleMetadata: row.titleMetadata,
-			classificationOverride: row.classificationOverride,
-			catalogEditedAt: row.editedAt,
-			duration: row.titleMetadata?.durationMs
-				? formatDuration(row.titleMetadata.durationMs / 1000)
-				: undefined,
-		},
+		song: applyCatalogSong(
+			{
+				id: row.videoId,
+				title: row.title,
+				artist: row.artistCredit,
+				thumbnail: "",
+				duration: row.titleMetadata?.durationMs
+					? formatDuration(row.titleMetadata.durationMs / 1000)
+					: undefined,
+			},
+			row,
+		),
 		recording: row.recording,
-		enrichment: catalogSongEnrichment(row),
+		track: row,
 		highlight: isWrappedHighlight(row.highlight) ? row.highlight : undefined,
 	}));
 }

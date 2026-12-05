@@ -16,8 +16,8 @@ select pg_temp.assert_channel(public.claim_music_catalog_job('musicbrainz_artist
 select public.save_music_catalog_musicbrainz_channel(
   '31000000-0000-4000-8000-000000000001','UC0123456789012345678910','Official channel',array['Artist with channel']);
 select public.save_music_catalog_musicbrainz_channel(
-  '31000000-0000-4000-8000-000000000002',null,null,'{}');
-select pg_temp.assert_channel((select youtube_checked_at is not null from public.music_catalog_artists
+  '31000000-0000-4000-8000-000000000002',null,null,'{}',1);
+select pg_temp.assert_channel((select youtube_checked_at is not null and youtube_check_version = 1 from public.music_catalog_artists
   where musicbrainz_id='31000000-0000-4000-8000-000000000002'), 'a completed lookup with no channel was not cached');
 
 select public.save_music_catalog_musicbrainz_channel(
@@ -36,6 +36,8 @@ select pg_temp.assert_channel((select edited_at is not null and artist_id is nul
   'a reverse lookup replaced an admin correction');
 select pg_temp.assert_channel(not has_function_privilege('authenticated',
   'public.save_music_catalog_musicbrainz_channel(uuid,text,text,text[])','execute'), 'a client can publish channel links directly');
+select pg_temp.assert_channel(not has_function_privilege('authenticated',
+  'public.save_music_catalog_musicbrainz_channel(uuid,text,text,text[],integer)','execute'), 'a client can publish versioned channel links directly');
 
 reset role;
 select 'PASS: reverse artist lookup leases, verified links, negative cache, and admin protection' as result;

@@ -51,6 +51,7 @@ export type Database = {
 				Row: {
 					alternative_names: string[] | null;
 					youtube_checked_at: string | null;
+					youtube_check_version: number | null;
 					id: string;
 					musicbrainz_id: string | null;
 					name: string;
@@ -59,6 +60,7 @@ export type Database = {
 				Insert: {
 					alternative_names?: string[] | null;
 					youtube_checked_at?: string | null;
+					youtube_check_version?: number | null;
 					id?: string;
 					musicbrainz_id?: string | null;
 					name: string;
@@ -67,6 +69,7 @@ export type Database = {
 				Update: {
 					alternative_names?: string[] | null;
 					youtube_checked_at?: string | null;
+					youtube_check_version?: number | null;
 					musicbrainz_id?: string | null;
 					youtube_id?: string | null;
 				};
@@ -376,6 +379,7 @@ export type Database = {
 					p_youtube_id: string | null;
 					p_name: string | null;
 					p_alternative_names: string[];
+					p_lookup_version?: number;
 				};
 				Returns: undefined;
 			};

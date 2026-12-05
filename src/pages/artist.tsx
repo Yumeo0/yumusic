@@ -26,12 +26,13 @@ import { Alert, AlertAction, AlertTitle } from "@/components/ui/alert";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { usePlayer, usePlayerControls } from "@/contexts/player-context";
 import {
-	cachedCatalogArtist,
 	catalogArtistNeedsEnrichment,
 	contributeCatalogArtist,
 	getCatalogArtist,
 } from "@/lib/music/catalog";
+import { prefetchCatalogSongs } from "@/lib/music/catalog-browse";
 import type { Song } from "@/lib/music/song";
+import { useCatalogArtist } from "@/lib/music/use-catalog-artist";
 import { shuffleFrom } from "@/lib/player/shuffle";
 import { shareLink } from "@/lib/services/share";
 import { useSettings } from "@/lib/stores/settings";
@@ -64,12 +65,24 @@ function ArtistDetails({ id }: { id: string }) {
 	const [artist, setArtist] = useState<ArtistView | null>(() =>
 		readCachedArtistView(id),
 	);
+	useEffect(() => {
+		if (!artist) return;
+		const controller = new AbortController();
+		void prefetchCatalogSongs(
+			[
+				...artist.songs,
+				...artist.shelves.flatMap(({ items }) =>
+					items.flatMap(({ song }) => (song ? [song] : [])),
+				),
+			],
+			controller.signal,
+		);
+		return () => controller.abort();
+	}, [artist]);
 	const [loading, setLoading] = useState(artist === null);
 	const [error, setError] = useState<string | null>(null);
 	const [mixPending, setMixPending] = useState(false);
-	const [catalogArtist, setCatalogArtist] = useState(() =>
-		cachedCatalogArtist(id),
-	);
+	const catalogArtist = useCatalogArtist(id);
 	const [{ titleMode }] = useSettings();
 	const artistName = displayArtistName(
 		catalogArtist?.name ?? artist?.name ?? "",
@@ -105,19 +118,14 @@ function ArtistDetails({ id }: { id: string }) {
 	}, [id]);
 
 	useEffect(() => {
+		if (!hasArtist) return;
 		let cancelled = false;
-		async function loadCatalogArtist() {
-			let link = await getCatalogArtist(id);
-			if (cancelled) return;
-			setCatalogArtist(link ?? undefined);
-			if (hasArtist && catalogArtistNeedsEnrichment(link)) {
-				await contributeCatalogArtist(id);
-				if (cancelled) return;
-				link = await getCatalogArtist(id);
-				if (!cancelled) setCatalogArtist(link ?? undefined);
-			}
-		}
-		void loadCatalogArtist().catch(() => undefined);
+		void getCatalogArtist(id)
+			.then((artist) => {
+				if (!cancelled && catalogArtistNeedsEnrichment(artist))
+					return contributeCatalogArtist(id);
+			})
+			.catch(() => undefined);
 		return () => {
 			cancelled = true;
 		};
@@ -383,6 +391,10 @@ function ArtistCategoryView({
 					id,
 					signal,
 					(batch, hasMore) => {
+						void prefetchCatalogSongs(
+							batch.flatMap(({ song }) => (song ? [song] : [])),
+							signal,
+						);
 						if (batch.length > 0) items = [...items, ...batch];
 						if (items.length === 0 && hasMore) return;
 						setState({
@@ -597,12 +609,7 @@ function ArtistSongRows({
 											isCurrent && "text-primary",
 										)}
 									>
-										<SongTitle
-											artist={song.artist}
-											keepTitle={song.upload}
-											song={song}
-											title={song.title}
-										/>
+										<SongTitle song={song} />
 									</h3>
 									<p className="truncate text-xs text-muted-foreground">
 										<ArtistLinks showType song={song} />
@@ -713,12 +720,7 @@ function ArtistShelfCards({
 							)}
 						</div>
 						<h3 className="mt-2.5 line-clamp-1 text-sm font-medium transition-colors group-hover:text-primary">
-							<SongTitle
-								artist={item.song?.artist}
-								keepTitle={item.song?.upload}
-								song={item.song}
-								title={item.title}
-							/>
+							{item.song ? <SongTitle song={item.song} /> : item.title}
 						</h3>
 						<p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">
 							{item.song ? (

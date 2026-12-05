@@ -1,7 +1,3 @@
-import {
-	applySongEnrichment,
-	type SongEnrichment,
-} from "@/lib/music/song-enrichment";
 import { normalizeHomeSectionTitle } from "@/lib/stores/home-sections";
 import { getYoutubeClient } from "./client-session";
 import {
@@ -82,16 +78,6 @@ export class HomeFeedCache {
 		return this.inFlight;
 	}
 
-	patchSong(videoId: string, enrichment: SongEnrichment) {
-		if (!this.entry) return;
-		const sections = updateItems(this.entry.sections, (item) => {
-			if (item.kind !== "song" || item.song.id !== videoId) return item;
-			const song = applySongEnrichment(item.song, enrichment);
-			return song === item.song ? item : { ...item, song };
-		});
-		if (sections !== this.entry.sections) this.publish(this.entry, sections);
-	}
-
 	removePlaylist(id: string) {
 		this.deletedPlaylistIds.add(canonicalPlaylistId(id));
 		if (!this.entry) return;
@@ -165,8 +151,4 @@ export const subscribeToHomeFeed = (
 	onUpdate: (sections: HomeSection[]) => void,
 ) => cache.subscribe(onUpdate);
 export const getHomeFeed = () => cache.get();
-export const patchCachedHomeFeedSong = (
-	videoId: string,
-	enrichment: SongEnrichment,
-) => cache.patchSong(videoId, enrichment);
 export const removeHomeFeedPlaylist = (id: string) => cache.removePlaylist(id);

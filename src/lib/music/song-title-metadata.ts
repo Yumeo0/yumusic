@@ -1,5 +1,4 @@
 import {
-	creditedVideoArtist,
 	detectTitleTags,
 	displayArtistName,
 	displayDualLanguageAlias,
@@ -358,28 +357,28 @@ export function songDisplayTitle(
 }
 
 export function songDisplayArtist(song: Song, mode: TitleMode) {
-	const videoArtist =
-		!song.titleMetadata && !song.catalogEditedAt
-			? creditedVideoArtist(song)
-			: null;
-	if (videoArtist) {
-		const credit = findArtistCredit(
-			videoArtist.name,
-			song.artists,
-			videoArtist.id,
-		);
-		return displayArtistName(
-			videoArtist.name,
-			mode,
-			credit?.alternativeNames,
-			credit?.canonicalName,
-		);
-	}
+	if (!song.catalogMetadataVersion && !song.catalogEditedAt) return song.artist;
 	return song.artists?.length
 		? song.artists
 				.map(({ name, alternativeNames, canonicalName }) =>
 					displayArtistName(name, mode, alternativeNames, canonicalName),
 				)
 				.join(", ")
-		: displayArtistName(song.artist, mode);
+		: song.artist;
+}
+
+export function catalogSongDisplayTitle(
+	song: Song,
+	mode: TitleMode,
+	clean: boolean,
+) {
+	return songDisplayTitle(
+		song.title,
+		mode,
+		clean,
+		song.artist,
+		song.upload,
+		song.titleMetadata,
+		song,
+	);
 }

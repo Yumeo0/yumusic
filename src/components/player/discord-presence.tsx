@@ -2,14 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { usePlayer, usePlayerControls } from "@/contexts/player-context";
 import {
+	catalogSongDisplayTitle,
 	songDisplayArtist,
-	songDisplayTitle,
 } from "@/lib/music/song-title-metadata";
 import { useSettings } from "@/lib/stores/settings";
 import { loadCoverCrop } from "@/lib/utils/cover-crop";
 import { discordArtworkUrl } from "@/lib/utils/discord-artwork";
 import { IS_ANDROID, proxiedImageUrl } from "@/lib/utils/tauri";
-import { creditedVideoArtist } from "@/lib/utils/title";
 import { getArtistAvatar } from "@/lib/youtube/channel-data";
 
 /**
@@ -30,22 +29,16 @@ export function DiscordPresenceSync() {
 	const [mediaDuration, setMediaDuration] = useState(0);
 
 	const songId = currentSong?.id;
-	const videoArtist =
-		currentSong && !currentSong.titleMetadata
-			? creditedVideoArtist(currentSong)
-			: undefined;
 	const artist = currentSong
 		? songDisplayArtist(currentSong, settings.titleMode)
 		: "";
-	const title = songDisplayTitle(
-		currentSong?.title ?? "",
-		settings.titleMode,
-		settings.cleanTitles,
-		videoArtist?.name ?? currentSong?.artist,
-		currentSong?.upload,
-		currentSong?.titleMetadata,
-		currentSong ?? undefined,
-	);
+	const title = currentSong
+		? catalogSongDisplayTitle(
+				currentSong,
+				settings.titleMode,
+				settings.cleanTitles,
+			)
+		: "";
 	const cover = currentSong?.thumbnail ?? "";
 	const [discordCover, setDiscordCover] = useState({ source: "", url: "" });
 	useEffect(() => {
@@ -63,9 +56,10 @@ export function DiscordPresenceSync() {
 			cancelled = true;
 		};
 	}, [cover, settings.discordRpc]);
-	const artistId = videoArtist
-		? videoArtist.id
-		: (currentSong?.artistId ?? currentSong?.artists?.find((a) => a.id)?.id);
+	const artistId =
+		currentSong?.catalogMetadataVersion || currentSong?.catalogEditedAt
+			? currentSong.artistId
+			: undefined;
 	const discordEnabled = settings.discordRpc;
 	const [pauseTimedOut, setPauseTimedOut] = useState(false);
 	const discordIdle = pauseTimedOut && !isPlaying;

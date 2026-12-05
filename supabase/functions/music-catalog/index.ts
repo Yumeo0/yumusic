@@ -2,6 +2,7 @@ import { createClient } from "npm:@supabase/supabase-js@2.119.2";
 import { catalogAliases } from "../../../src/lib/music/catalog-aliases.ts";
 import {
 	affiliatedArtistCredit,
+	CATALOG_ARTIST_CHANNEL_CHECK_VERSION,
 	CATALOG_METADATA_VERSION,
 	CATALOG_RECORDING_CREDIT_VERSION,
 	CATALOG_RECORDING_MATCH_VERSION,
@@ -20,18 +21,23 @@ import {
 	catalogArtistName,
 	channelIdPattern,
 	fetchPublicSource,
+	fetchPublicVideos,
 	findMusicBrainzArtistChannel,
 	findPublicArtist,
 	findPublicRecording,
 	findReleaseCreditChannel,
 	musicBrainzProvider,
 	readPublicRecording,
+	readRecordingLinkedToVideo,
+	readRecordingMetadataHint,
 	readSourceSong,
 	readTiming,
 	reconcileRecordingCredits,
 	reconcileSongCredits,
+	resolveRecordingContributors,
+	type SourceDetails,
+	songCatalogMetadata,
 	sourceArtistAliases,
-	sourceSongAliases,
 	type Timing,
 	videoIdPattern,
 } from "./providers.ts";
@@ -106,12 +112,152 @@ async function allowWork(userId: string, followup = false) {
 }
 
 const artistChannelCreditColumns =
-	"credited_name,channel_id,music_catalog_artists(musicbrainz_id,youtube_checked_at,music_catalog_artist_channels(verified_at))";
+	"credited_name,channel_id,music_catalog_artists(musicbrainz_id,youtube_checked_at,youtube_check_version,music_catalog_artist_channels(verified_at))";
 type ArtistChannelCredit = {
 	credited_name: string;
 	channel_id: string | null;
 	music_catalog_artists: Parameters<typeof unresolvedCatalogArtistChannel>[0];
 };
+
+function seedSourceCredits(
+	song: NonNullable<ReturnType<typeof readSourceSong>>,
+	existing: ArtistChannelCredit[],
+) {
+	const known = new Map(
+		existing.map((credit) => [
+			catalogIdentityKey(credit.credited_name),
+			credit,
+		]),
+	);
+	return {
+		...song,
+		credits: song.credits.map((credit) => {
+			const prior = known.get(catalogIdentityKey(credit.name));
+			return {
+				...credit,
+				channelId: credit.channelId ?? prior?.channel_id ?? undefined,
+				artistMbid: mbid(prior?.music_catalog_artists?.musicbrainz_id),
+			};
+		}),
+	};
+}
+
+async function publishVideoSource(
+	source: SourceDetails,
+	song: NonNullable<ReturnType<typeof readSourceSong>>,
+	checkedArtistCredits?: string[],
+) {
+	const metadata = songCatalogMetadata(source, song);
+	metadata.titleMetadata = { ...metadata.titleMetadata, checkedArtistCredits };
+	requireSuccess(
+		await admin.rpc("publish_music_catalog_video", {
+			p_youtube_id: source.id,
+			p_metadata: metadata,
+			p_highlight: null,
+			p_trusted: false,
+		}),
+	);
+}
+
+async function withdrawVideo(videoId: string) {
+	requireSuccess(
+		await admin.rpc("withdraw_music_catalog_video", { p_youtube_id: videoId }),
+	);
+}
+
+async function submitVideoSources(ids: string[], userId: string, key: string) {
+	const leases = new Map<string, string>();
+	try {
+		const jobs = await Promise.allSettled(
+			ids.map(async (id) => {
+				const lease = await admin.rpc("claim_music_catalog_job", {
+					p_kind: "video",
+					p_key: id,
+				});
+				requireSuccess(lease);
+				if (lease.data) leases.set(id, lease.data);
+			}),
+		);
+		const failed = jobs.find((job) => job.status === "rejected");
+		if (failed) throw failed.reason;
+		if (!leases.size)
+			return reply(200, {
+				items: ids.map((videoId) => ({ videoId, status: "pending" })),
+			});
+		const existing = await admin
+			.from("music_catalog_songs")
+			.select(
+				`youtube_id,verified_at,edited_at,metadata_version,title_metadata,music_catalog_song_credits(${artistChannelCreditColumns})`,
+			)
+			.in("youtube_id", [...leases.keys()]);
+		requireSuccess(existing);
+		const rows = new Map(existing.data?.map((row) => [row.youtube_id, row]));
+		const needsSource = [...leases.keys()].filter((id) => {
+			const row = rows.get(id);
+			return (
+				!row?.edited_at &&
+				(!row?.verified_at ||
+					row.metadata_version !== CATALOG_METADATA_VERSION ||
+					!readSongTitleMetadata(row.title_metadata))
+			);
+		});
+		if (needsSource.length && !(await allowWork(userId)))
+			return catalogRateLimited(false);
+		const sources = needsSource.length
+			? await fetchPublicVideos(needsSource, key)
+			: new Map<string, SourceDetails>();
+		const requested = new Set(needsSource);
+		const items = await Promise.all(
+			ids.map(async (videoId) => {
+				if (!leases.has(videoId)) return { videoId, status: "pending" };
+				if (!requested.has(videoId)) return { videoId, status: "cached" };
+				try {
+					const source = sources.get(videoId);
+					if (!source) {
+						await withdrawVideo(videoId);
+						return { videoId, status: "unavailable" };
+					}
+					const song = readSourceSong(source);
+					if (song) {
+						const prior = rows.get(videoId);
+						await publishVideoSource(
+							source,
+							reconcileSongCredits(
+								seedSourceCredits(
+									song,
+									prior?.music_catalog_song_credits ?? [],
+								),
+							),
+							readSongTitleMetadata(prior?.title_metadata)
+								?.checkedArtistCredits,
+						);
+						return { videoId, status: "recording_pending" };
+					}
+				} catch (error) {
+					console.warn(
+						"[music-catalog] Source publication pending",
+						videoId,
+						error instanceof Error
+							? error.message
+							: "Database operation failed",
+					);
+				}
+				return { videoId, status: "pending" };
+			}),
+		);
+		return reply(200, { items });
+	} finally {
+		await Promise.allSettled(
+			[...leases].map(([id, token]) =>
+				admin.rpc("release_music_catalog_job", {
+					p_kind: "video",
+					p_key: id,
+					p_token: token,
+				}),
+			),
+		);
+	}
+}
 
 function pendingArtistChannels(credits: ArtistChannelCredit[]) {
 	return [
@@ -151,6 +297,7 @@ async function resolveArtistChannels(artistIds: string[], key: string) {
 						p_youtube_id: channel?.youtubeId ?? null,
 						p_name: channel?.name ?? null,
 						p_alternative_names: channel?.alternativeNames ?? [],
+						p_lookup_version: CATALOG_ARTIST_CHANNEL_CHECK_VERSION,
 					}),
 				);
 			} finally {
@@ -180,6 +327,8 @@ async function submitVideo(
 	catalogAdmin = false,
 	recordingHint?: string,
 	playback = false,
+	sourceFirst = false,
+	recordingHintSource?: "youtube_url" | "metadata",
 ) {
 	const result = await admin
 		.from("music_catalog_songs")
@@ -191,7 +340,13 @@ async function submitVideo(
 	requireSuccess(result);
 	const existing = result.data;
 	const savedTitle = readSongTitleMetadata(existing?.title_metadata);
-	const checkedArtistCredits = new Set(savedTitle?.checkedArtistCredits);
+	const creditsOutdated =
+		savedTitle?.recordingCreditVersion !== CATALOG_RECORDING_CREDIT_VERSION;
+	const matchOutdated =
+		savedTitle?.recordingMatchVersion !== CATALOG_RECORDING_MATCH_VERSION;
+	const checkedArtistCredits = new Set(
+		creditsOutdated ? [] : savedTitle?.checkedArtistCredits,
+	);
 	const existingCredits = existing?.music_catalog_song_credits ?? [];
 	const uncheckedCredits =
 		existing?.upload === false && !existing.edited_at
@@ -200,7 +355,7 @@ async function submitVideo(
 						credit.credited_name,
 						credit.channel_id,
 						credit.music_catalog_artists?.musicbrainz_id,
-						savedTitle?.checkedArtistCredits,
+						[...checkedArtistCredits],
 					),
 				)
 			: [];
@@ -220,7 +375,8 @@ async function submitVideo(
 		(needsMetadata ||
 			needsAliases ||
 			needsAffiliationCheck ||
-			savedTitle?.recordingCreditVersion !== CATALOG_RECORDING_CREDIT_VERSION ||
+			creditsOutdated ||
+			matchOutdated ||
 			!existing?.recording_checked_at ||
 			(!existing.recording_mbid &&
 				(!!recordingHint ||
@@ -267,9 +423,7 @@ async function submitVideo(
 	}
 	const publicVideo = await fetchPublicSource("videos", id, key);
 	if (!publicVideo) {
-		requireSuccess(
-			await admin.rpc("withdraw_music_catalog_video", { p_youtube_id: id }),
-		);
+		await withdrawVideo(id);
 		return reply(200, { status: "unavailable" });
 	}
 	const song = readSourceSong(publicVideo);
@@ -282,58 +436,85 @@ async function submitVideo(
 		if (!needsMetadata && !needsAliases && !needsRecording)
 			return reply(422, { status: "timing_duration_mismatch" });
 	}
+	// Retain verified credit identities across both source publication and matching.
+	const seeded = seedSourceCredits(song, existingCredits);
+	const sourceCredits = reconcileSongCredits(seeded);
+	if (
+		sourceFirst &&
+		(needsMetadata || !existing?.verified_at) &&
+		!existing?.edited_at &&
+		!timing
+	) {
+		// Publish the verified source before queuing the slower MusicBrainz work.
+		await publishVideoSource(
+			publicVideo,
+			sourceCredits,
+			savedTitle?.checkedArtistCredits,
+		);
+		return reply(202, { status: "recording_pending" });
+	}
 	let resolution: Awaited<ReturnType<typeof findPublicRecording>> | undefined;
 	if (needsRecording) {
 		try {
 			const publishedRecording = mbid(existing?.recording_mbid);
-			resolution = publishedRecording
-				? {
-						status: "matched",
-						source:
-							existing?.recording_source === "youtube_url"
-								? "youtube_url"
-								: "metadata",
-						recording: await readPublicRecording(
-							musicBrainz,
-							publishedRecording,
-							song.credits.map(({ name }) => name),
-						),
-					}
-				: await findPublicRecording(musicBrainz, id, song, recordingHint);
+			const linked = existing?.recording_source === "youtube_url";
+			const names = song.credits.map(({ name }) => name);
+			const discoverRecording =
+				!publishedRecording || (matchOutdated && !linked);
+			const hinted =
+				discoverRecording && recordingHint && recordingHintSource
+					? recordingHintSource === "youtube_url"
+						? await readRecordingLinkedToVideo(
+								musicBrainz,
+								recordingHint,
+								id,
+								names,
+							)
+						: await readRecordingMetadataHint(musicBrainz, recordingHint, song)
+					: undefined;
+			const latest =
+				hinted && recordingHintSource
+					? {
+							status: "matched" as const,
+							source: recordingHintSource,
+							recording: hinted,
+						}
+					: discoverRecording
+						? await findPublicRecording(musicBrainz, id, song, recordingHint)
+						: undefined;
+			resolution =
+				latest?.status === "matched" || !publishedRecording
+					? latest
+					: {
+							status: "matched",
+							source: linked ? "youtube_url" : "metadata",
+							recording: await readPublicRecording(
+								musicBrainz,
+								publishedRecording,
+								names,
+							),
+						};
 		} catch {
 			// Store the YouTube metadata even when the MusicBrainz check will retry.
 		}
 	}
 	const recording =
 		resolution?.status === "matched" ? resolution.recording : undefined;
-	// Artist identities can be confirmed even when the recording is unavailable.
-	const knownCredits = new Map(
-		existingCredits.map((credit) => [
-			catalogIdentityKey(credit.credited_name),
-			credit,
-		]),
-	);
-	const seeded = {
-		...song,
-		credits: song.credits.map((credit) => {
-			const prior = knownCredits.get(catalogIdentityKey(credit.name));
-			return {
-				...credit,
-				channelId: credit.channelId ?? prior?.channel_id ?? undefined,
-				artistMbid: mbid(prior?.music_catalog_artists?.musicbrainz_id),
-			};
-		}),
-	};
+	let contributorLookupPending = false;
+	const contributors = recording
+		? await resolveRecordingContributors(musicBrainz, seeded, recording).catch(
+				() => {
+					contributorLookupPending = true;
+					return undefined;
+				},
+			)
+		: undefined;
 	let reconciled = recording
-		? reconcileRecordingCredits(seeded, recording)
-		: reconcileSongCredits(seeded);
+		? reconcileRecordingCredits(seeded, recording, contributors)
+		: sourceCredits;
 	const resolvedChannels = [];
 	let fallbackPending = false;
-	if (
-		song.upload === false &&
-		!existing?.edited_at &&
-		(!existing?.recording_mbid || recording)
-	) {
+	if (song.upload === false && !existing?.edited_at) {
 		const candidates = reconciled.credits
 			.filter(
 				({ name, channelId, artistMbid }) =>
@@ -385,20 +566,18 @@ async function submitVideo(
 			checkedArtistCredits.size !==
 				(savedTitle?.checkedArtistCredits?.length ?? 0))
 			? {
-					title: song.title,
-					upload: song.upload,
-					metadataVersion: CATALOG_METADATA_VERSION,
+					...songCatalogMetadata(publicVideo, reconciled, recording),
 					titleMetadata: {
 						...reconciled.titleMetadata,
 						checkedArtistCredits: [...checkedArtistCredits].slice(-32),
-						recordingCreditVersion: resolution
-							? CATALOG_RECORDING_CREDIT_VERSION
-							: savedTitle?.recordingCreditVersion,
+						recordingCreditVersion:
+							resolution && !contributorLookupPending
+								? CATALOG_RECORDING_CREDIT_VERSION
+								: savedTitle?.recordingCreditVersion,
 						recordingMatchVersion: resolution
 							? CATALOG_RECORDING_MATCH_VERSION
 							: savedTitle?.recordingMatchVersion,
 					},
-					alternativeTitles: sourceSongAliases(publicVideo, song, recording),
 					recordingMbid: recording?.id,
 					recordingChecked: !!resolution,
 					recordingStatus: resolution?.status,
@@ -408,7 +587,6 @@ async function submitVideo(
 						resolution?.status === "ambiguous"
 							? resolution.candidates
 							: undefined,
-					credits: reconciled.credits,
 				}
 			: undefined;
 	if (metadata || timing)
@@ -427,6 +605,7 @@ async function submitVideo(
 				p_youtube_id: channel.youtubeId,
 				p_name: channel.name,
 				p_alternative_names: channel.alternativeNames,
+				p_lookup_version: CATALOG_ARTIST_CHANNEL_CHECK_VERSION,
 			}),
 		);
 	let channelsPending = false;
@@ -451,16 +630,16 @@ async function submitVideo(
 				resolution.recording.id,
 				resolution.source,
 			);
-		channelsPending = await resolveArtistChannels(
-			pendingArtistChannels(published.data?.music_catalog_song_credits ?? []),
-			key,
-		);
+		// Let the app read the new recording and artist IDs before channel discovery.
+		channelsPending =
+			pendingArtistChannels(published.data?.music_catalog_song_credits ?? [])
+				.length > 0;
 	} else if (pendingArtists.length) {
 		channelsPending = await resolveArtistChannels(pendingArtists, key);
 	}
 	if (needsRecording && !resolution)
 		return reply(202, { status: "recording_pending" });
-	if (channelsPending || fallbackPending)
+	if (channelsPending || fallbackPending || contributorLookupPending)
 		return reply(202, { status: "artist_pending" });
 	return reply(200, { status: "accepted" });
 }
@@ -538,8 +717,37 @@ async function submitArtist(id: string, userId: string, key: string) {
 
 function parseRequest(input: unknown) {
 	if (!input || typeof input !== "object") return;
-	const { videoId, channelId, highlight, recordingHint, playback } =
-		input as Record<string, unknown>;
+	const {
+		videoId,
+		sourceVideos,
+		channelId,
+		highlight,
+		recordingHint,
+		recordingHintSource,
+		playback,
+		sourceFirst,
+	} = input as Record<string, unknown>;
+	if (sourceVideos !== undefined) {
+		if (
+			Array.isArray(sourceVideos) &&
+			sourceVideos.length > 0 &&
+			sourceVideos.length <= 50 &&
+			sourceVideos.every(
+				(id): id is string => typeof id === "string" && videoIdPattern.test(id),
+			) &&
+			[
+				videoId,
+				channelId,
+				highlight,
+				recordingHint,
+				recordingHintSource,
+				playback,
+				sourceFirst,
+			].every((field) => field === undefined)
+		)
+			return { kind: "sources" as const, ids: [...new Set(sourceVideos)] };
+		return;
+	}
 	if (
 		typeof videoId === "string" &&
 		videoIdPattern.test(videoId) &&
@@ -547,18 +755,27 @@ function parseRequest(input: unknown) {
 	) {
 		const timing = readTiming(highlight);
 		const hint = mbid(recordingHint);
+		const hintSource =
+			recordingHintSource === "youtube_url" ||
+			recordingHintSource === "metadata"
+				? recordingHintSource
+				: undefined;
 		if (
 			(highlight === undefined || timing) &&
 			(recordingHint === undefined || hint) &&
-			(playback === undefined || typeof playback === "boolean")
+			(recordingHintSource === undefined || (hintSource && hint)) &&
+			(playback === undefined || typeof playback === "boolean") &&
+			(sourceFirst === undefined || typeof sourceFirst === "boolean")
 		)
 			return {
 				kind: "video" as const,
 				id: videoId,
 				timing,
 				recordingHint: hint,
+				recordingHintSource: hintSource,
 				playback: playback === true,
-			};
+				sourceFirst: sourceFirst === true,
+			} as const;
 	}
 	if (
 		typeof channelId === "string" &&
@@ -566,7 +783,9 @@ function parseRequest(input: unknown) {
 		videoId === undefined &&
 		highlight === undefined &&
 		recordingHint === undefined &&
-		playback === undefined
+		recordingHintSource === undefined &&
+		playback === undefined &&
+		sourceFirst === undefined
 	)
 		return { kind: "artist" as const, id: channelId };
 }
@@ -598,6 +817,8 @@ Deno.serve(async (request: Request) => {
 	if (!apiKey) return reply(503, { status: "youtube_key_unconfigured" });
 	let token: string | null = null;
 	try {
+		if (input.kind === "sources")
+			return await submitVideoSources(input.ids, user.id, apiKey);
 		const lease = await admin.rpc("claim_music_catalog_job", {
 			p_kind: input.kind,
 			p_key: input.id,
@@ -614,6 +835,8 @@ Deno.serve(async (request: Request) => {
 					!!input.timing && (await isCatalogAdmin(user)),
 					input.recordingHint,
 					input.playback,
+					input.sourceFirst,
+					input.recordingHintSource,
 				)
 			: await submitArtist(input.id, user.id, apiKey);
 	} catch (error) {
@@ -623,7 +846,7 @@ Deno.serve(async (request: Request) => {
 		);
 		return reply(503, { status: "temporarily_unavailable" });
 	} finally {
-		if (token)
+		if (token && input.kind !== "sources")
 			await admin.rpc("release_music_catalog_job", {
 				p_kind: input.kind,
 				p_key: input.id,

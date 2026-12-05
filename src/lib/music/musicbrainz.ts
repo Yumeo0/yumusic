@@ -6,17 +6,34 @@ export function mbid(value: unknown): string | undefined {
 }
 
 export type MusicBrainzUrlLookup = {
+	resource?: string;
 	relations?: {
+		ended?: boolean;
 		recording?: { id?: string };
 		artist?: { id?: string };
 	}[];
 };
 
-export function youtubeRecordingLookupParams(videoId: string) {
+export function youtubeRecordingLookupParams(videoId: string, music = false) {
 	return {
-		resource: `https://www.youtube.com/watch?v=${videoId}`,
+		resource: `https://${music ? "music" : "www"}.youtube.com/watch?v=${videoId}`,
 		inc: "recording-rels",
 	};
+}
+
+export const musicBrainzResourceLimit = 100;
+
+export function musicBrainzSearchValue(value: string) {
+	return `"${value.replace(/["\\]/g, "\\$&")}"`;
+}
+
+export function recordingSearchQuery(
+	title: string,
+	durationMs: number,
+	artist: string,
+) {
+	const duration = `[${Math.max(1, durationMs - 7_000)} TO ${durationMs + 7_000}]`;
+	return `+recording:${musicBrainzSearchValue(title)} +dur:${duration} artist:${musicBrainzSearchValue(artist)}^5`;
 }
 
 export function urlRelationshipIds(
@@ -25,8 +42,8 @@ export function urlRelationshipIds(
 ) {
 	return [
 		...new Set(
-			(lookup?.relations ?? []).flatMap(
-				(relation) => mbid(relation[kind]?.id) ?? [],
+			(lookup?.relations ?? []).flatMap((relation) =>
+				relation.ended ? [] : (mbid(relation[kind]?.id) ?? []),
 			),
 		),
 	];

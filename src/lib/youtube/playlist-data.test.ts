@@ -28,7 +28,7 @@ function page(ids: string[], hasContinuation: boolean) {
 	} as unknown as playlistApi.Playlist;
 }
 
-test("refresh keeps cached catalog title and ordered credits on matching rows", () => {
+test("refresh replaces a cached catalog snapshot with a source row for the shared catalog to display", () => {
 	const original = track("catalog0001", "entry");
 	const enriched = {
 		...original,
@@ -40,8 +40,8 @@ test("refresh keeps cached catalog title and ordered credits on matching rows", 
 	};
 	const merge = createPlaylistPageMerge([enriched]);
 	merge.append([{ ...original, thumbnail: "new artwork" }]);
-	expect(merge.snapshot(true)).toMatchObject([
-		{ ...enriched, thumbnail: "new artwork" },
+	expect(merge.snapshot(true)).toEqual([
+		{ ...original, thumbnail: "new artwork" },
 	]);
 });
 

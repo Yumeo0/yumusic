@@ -1,4 +1,5 @@
 import { Badge } from "@/components/ui/badge";
+import { applyCatalogSong } from "@/lib/music/catalog-song";
 import type { Song } from "@/lib/music/song";
 import {
 	displayEditedSongTitle,
@@ -9,6 +10,7 @@ import {
 import { useCatalogTrack } from "@/lib/music/use-catalog-track";
 import { useSettings } from "@/lib/stores/settings";
 import { joinArtists, remixAuthors, type TitleTag } from "@/lib/utils/title";
+import { CatalogSongWarning } from "./artist-link";
 
 const GENERIC_TAG_PATTERNS: Record<string, RegExp> = {
 	cover: /\bcover(?:ed|s)?\b|[歌弾踊叩]ってみた/i,
@@ -24,31 +26,31 @@ const GENERIC_TAG_PATTERNS: Record<string, RegExp> = {
  * the title itself, so "… (Cover Version)" shows a Cover pill.
  */
 export function SongTitle({
-	title,
-	artist,
-	keepTitle,
 	song,
+	showWarning = false,
 }: {
-	title: string;
-	artist?: string;
-	/** Preserve ambiguous artist-title pairs on uploader videos. */
-	keepTitle?: boolean;
-	song?: Song;
+	song: Song;
+	showWarning?: boolean;
 }) {
 	const [{ titleMode, cleanTitles }] = useSettings();
-	const track = useCatalogTrack(song?.id);
-	const saved = track?.titleMetadata ?? song?.titleMetadata;
-	const aliases = track?.alternativeTitles ?? song?.alternativeTitles;
-	const classification =
-		track?.classificationOverride ?? song?.classificationOverride ?? saved;
-	const edited = !!(track?.editedAt || song?.catalogEditedAt);
+	const track = useCatalogTrack(song.id);
+	const {
+		title,
+		artist,
+		upload,
+		titleMetadata: saved,
+		alternativeTitles,
+		classificationOverride,
+		catalogEditedAt,
+	} = applyCatalogSong(song, track);
+	const warning = showWarning && (
+		<CatalogSongWarning id={song.id} track={track} />
+	);
+	const classification = classificationOverride ?? saved;
+	const edited = !!catalogEditedAt;
 	const { main, credits, tags, remixTypes } = edited
 		? {
-				main: displayEditedSongTitle(
-					track?.editedAt ? track.title : title,
-					titleMode,
-					aliases,
-				),
+				main: displayEditedSongTitle(title, titleMode, alternativeTitles),
 				credits: classification?.credits ?? [],
 				tags: classification?.tags ?? [],
 				remixTypes: classification?.remixTypes ?? [],
@@ -58,10 +60,10 @@ export function SongTitle({
 				titleMode,
 				cleanTitles,
 				artist,
-				keepTitle,
+				upload,
 				saved,
 				undefined,
-				aliases,
+				alternativeTitles,
 			);
 	const remixAuthorsLabel = joinArtists(remixAuthors(credits));
 	const typeLabel = remixTypes
@@ -84,9 +86,9 @@ export function SongTitle({
 	const pills: TitleTag[] = [
 		...new Set([...credits.map((credit) => credit.tag), ...generic]),
 	].filter((tag) => tag !== "remix");
-	if (pills.length === 0 && !remix && !edited) return <>{main}</>;
 	return (
 		<>
+			{warning}
 			{main}
 			{remix && <span className="text-muted-foreground"> {remix}</span>}
 			{pills.length > 0 && " "}

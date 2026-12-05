@@ -232,11 +232,7 @@ export function DevicePanel() {
 											{status.title && (
 												<>
 													<p className="truncate text-sm font-medium">
-														<SongTitle
-															artist={status.artist}
-															keepTitle={status.upload}
-															title={status.title}
-														/>
+														<SongTitle song={song} />
 													</p>
 													<p className="mt-0.5 truncate text-xs text-muted-foreground">
 														<ArtistLinks song={song} />

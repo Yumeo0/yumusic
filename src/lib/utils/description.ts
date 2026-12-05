@@ -5,7 +5,6 @@ import {
 	joinArtists,
 	soundtrackTrackTitle,
 	splitDualTitle,
-	splitLeadingPerformers,
 	splitNumberedTrackTitle,
 	splitTrackNumber,
 	startsWithTitleQualifier,
@@ -559,74 +558,4 @@ export function applySongDescription<T extends Song>(
 		}
 	}
 	return next;
-}
-
-/**
- * Leading credit separator: "Name - Song", "Name – Song", "Name / Song" and
- * the glued Japanese form "snooze／眠雲ツクリ". A bare ASCII slash inside a
- * name ("AC/DC") is not a separator.
- */
-const LEADING_CREDIT = /^(.{1,60}?)(?:\s+[-–—]\s+|\s*／\s*|\s+\/\s+)(.+)$/u;
-
-/** Comparison key for an artist name: normalized, lowercase, punctuation-free. */
-function creditKey(name: string): string {
-	return formatArtistName(name)
-		.toLowerCase()
-		.replace(/[\s\p{P}\p{S}]+/gu, "");
-}
-
-/** Comparison keys of the artists already attached to a song. */
-function knownArtistKeys(song: Song): string[] {
-	return [song.artist, ...(song.artists ?? []).map((artist) => artist.name)]
-		.map(creditKey)
-		.filter((key) => key.length >= 2);
-}
-
-/**
- * Whether fetching this song's description could plausibly change its parsed
- * title/artist. The prefetch only spends a request on these; whatever is
- * playing already gets its description from the player response.
- *
- * The signal is a leading "Name - Song" / "Name / Song" credit whose name is
- * not one of the song's known artists — e.g. "Nameless - Milk Crown on
- * Sonnetica (Lyrics Romaji)" uploaded by "Doga" — or a leading "A×B「Song」"
- * performer list the channel doesn't represent. The regex pipeline cannot
- * tell whether "Nameless" is the singer or part of the title, but the
- * description's "Singer:"/"Song:" lines can.
- */
-export function titleNeedsDescription(song: Song): boolean {
-	if (splitNumberedTrackTitle(song.title) || soundtrackTrackTitle(song.title))
-		return true;
-	// "藍月なくる×DECO*27×tepe「Hookah, whoo!」MV" uploaded by a label: the
-	// description's "歌:"/"Singer:" line names the actual performers.
-	const leading = splitLeadingPerformers(song.title);
-	if (leading) {
-		const knownKeys = knownArtistKeys(song);
-		return !leading.performers.some((name) =>
-			knownKeys.includes(creditKey(name)),
-		);
-	}
-	const match = song.title.match(LEADING_CREDIT);
-	if (!match) return false;
-	const left = match[1].trim();
-	const right = match[2].trim();
-	if (!left || !right) return false;
-	// "Song - Remix" / "Song - ft. X": a version/feat tail, not a credit.
-	if (startsWithTitleQualifier(right)) return false;
-	// "夜駆け - Night Run": the dual-title parser already resolves this pair.
-	if (splitDualTitle(song.title)) return false;
-	// A real credit is a short, plain name (no brackets, no decorations).
-	if (left.length < 2 || left.length > 50) return false;
-	if (/[([（【『「]/.test(left)) return false;
-	// A side matching a known artist is already handled by the title
-	// pipeline: the prefix strip takes exact matches ("Artist - Song"), the
-	// suffix strip also accepts channel-decorated names ("song - Artist Ch.").
-	const knownKeys = knownArtistKeys(song);
-	const leftKey = creditKey(left);
-	if (knownKeys.includes(leftKey)) return false;
-	const rightKey = creditKey(right);
-	return !knownKeys.some(
-		(key) =>
-			rightKey === key || rightKey.includes(key) || key.includes(rightKey),
-	);
 }

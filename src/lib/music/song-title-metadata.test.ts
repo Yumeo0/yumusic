@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { displayArtistName } from "../utils/title";
+import { CATALOG_METADATA_VERSION } from "./catalog-policy";
 import {
 	deriveSongTitleMetadata,
 	songDisplayArtist,
@@ -21,6 +22,7 @@ test("catalog title and artist aliases follow the three language modes", () => {
 		title,
 		artist: "Artist",
 		thumbnail: "",
+		catalogMetadataVersion: CATALOG_METADATA_VERSION,
 		alternativeTitles: ["本能速度", "Instinctive Speed"],
 		artists: [
 			{ name: "Artist" },
@@ -137,6 +139,7 @@ test("the shared Nakuru name is consistent across credited spellings and display
 			title: "Song",
 			artist: name,
 			thumbnail: "",
+			catalogMetadataVersion: CATALOG_METADATA_VERSION,
 			artists: [{ name, ...profile }],
 		};
 		expect(songDisplayArtist(song, "original")).toBe("藍月なくる");

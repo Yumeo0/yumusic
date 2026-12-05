@@ -5,7 +5,7 @@ import * as youtube from "./client-session";
 import { getSongPreview } from "./song-info";
 import * as metadata from "./track-meta";
 
-test("a pasted song immediately reuses its verified artist and queues the video for publication", async () => {
+test("a pasted song keeps source credits provisional and queues catalog publication", async () => {
 	const videoId = "zAmCpX9rmzE";
 	const channelId = "UCFuipONWugAXoz4eqzuaN3A";
 	const musicbrainzId = "439f95cd-0799-4090-b6e3-f2a9fa331fcb";
@@ -33,9 +33,8 @@ test("a pasted song immediately reuses its verified artist and queues the video 
 		"prioritizeCatalogVideo",
 	).mockImplementation(() => undefined);
 	try {
-		expect((await getSongPreview(videoId))?.song.artists).toEqual([
-			{ ...artist, musicbrainzId },
-		]);
+		expect((await getSongPreview(videoId))?.song.artists).toEqual([artist]);
+		expect(artists).not.toHaveBeenCalled();
 		expect(queue).toHaveBeenCalledWith(videoId);
 	} finally {
 		for (const spy of [client, trackMeta, track, artists, queue])

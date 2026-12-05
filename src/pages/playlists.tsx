@@ -44,6 +44,7 @@ import {
 } from "@/lib/downloads/downloads";
 import type { PlaylistTrack } from "@/lib/music/playlist";
 import type { Song } from "@/lib/music/song";
+import { useCatalogSongs } from "@/lib/music/use-catalog-track";
 import { shuffleFrom } from "@/lib/player/shuffle";
 import { shareLink } from "@/lib/services/share";
 import { usePinnedPlaylists } from "@/lib/stores/pinned";
@@ -101,6 +102,7 @@ function orderTracks(
 	tracks: IndexedTrack[],
 	sort: PlaylistSort,
 	displayTitle: ReturnType<typeof useDisplayTitle>,
+	displayedSongs: PlaylistTrack[],
 ): IndexedTrack[] {
 	if (sort === "newest") return tracks;
 	if (sort === "oldest") return [...tracks].reverse();
@@ -113,7 +115,7 @@ function orderTracks(
 		);
 	}
 	const byTitle = sort === "title-asc" || sort === "title-desc";
-	const names = tracks.map(({ song }) =>
+	const names = displayedSongs.map((song) =>
 		byTitle ? displayTitle(song) : (song.artist ?? ""),
 	);
 	const direction = sort === "title-asc" || sort === "artist-asc" ? 1 : -1;
@@ -168,7 +170,7 @@ function PlaylistDetailsView({
 		error,
 		refresh,
 		removeTrack,
-	} = usePlaylistView(id, onDelete, currentSong?.id);
+	} = usePlaylistView(id, onDelete);
 	const [search, setSearch] = useState("");
 	const displayTitle = useDisplayTitle();
 	const { isPinned, togglePinned } = usePinnedPlaylists();
@@ -178,20 +180,33 @@ function PlaylistDetailsView({
 	const downloaded = usePlaylistDownloaded(id);
 	const versions = useSongVersionReplacements();
 	const songs = playlist?.songs ?? EMPTY_TRACKS;
+	const query = search.trim().toLowerCase();
+	const alphaSort = sort.startsWith("title-") || sort.startsWith("artist-");
+	const displayedSongs = useCatalogSongs(songs, alphaSort || !!query);
 	const tracks = useMemo(() => indexTracks(songs), [songs]);
 	const ordered = useMemo(
-		() => orderTracks(tracks, sort, displayTitle),
-		[tracks, sort, displayTitle],
+		() => orderTracks(tracks, sort, displayTitle, displayedSongs),
+		[tracks, sort, displayTitle, displayedSongs],
 	);
-	const query = search.trim().toLowerCase();
 	const visible = useMemo(() => {
 		if (!query) return ordered;
-		return ordered.filter(({ song }) =>
-			[song.title, song.artist, ...(song.artists ?? []).map((a) => a.name)]
+		return ordered.filter(({ index }) => {
+			const song = displayedSongs[index];
+			return [
+				displayTitle(song),
+				song.title,
+				song.artist,
+				...(song.alternativeTitles ?? []),
+				...(song.artists ?? []).flatMap((a) => [
+					a.name,
+					a.canonicalName,
+					...(a.alternativeNames ?? []),
+				]),
+			]
 				.filter(Boolean)
-				.some((text) => text.toLowerCase().includes(query)),
-		);
-	}, [ordered, query]);
+				.some((text) => text?.toLowerCase().includes(query));
+		});
+	}, [displayTitle, displayedSongs, ordered, query]);
 	const getRowKey = useCallback(
 		(index: number) => visible[index].key,
 		[visible],
@@ -711,14 +726,9 @@ const PlaylistTrackRow = memo(function PlaylistTrackRow({
 										isCurrent && "text-primary",
 									)}
 								>
-									<SongTitle
-										artist={displaySong.artist}
-										keepTitle={displaySong.upload}
-										song={displaySong}
-										title={displaySong.title}
-									/>
+									<SongTitle song={displaySong} />
 								</h3>
-								<p className="truncate text-xs text-muted-foreground">
+								<p className="text-xs wrap-anywhere text-muted-foreground">
 									<ArtistLinks song={displaySong} />
 								</p>
 							</div>

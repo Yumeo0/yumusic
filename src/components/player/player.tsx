@@ -144,12 +144,7 @@ export function Player() {
 									>
 										<span className="min-w-0 truncate" data-mini-title-line>
 											<span data-motion-text>
-												<SongTitle
-													artist={currentSong.artist}
-													keepTitle={currentSong.upload}
-													song={currentSong}
-													title={currentSong.title}
-												/>
+												<SongTitle song={currentSong} />
 											</span>
 										</span>
 										<DownloadedBadge

@@ -26,6 +26,7 @@ import {
 	useDownloadStatus,
 } from "@/lib/downloads/downloads";
 import type { Song } from "@/lib/music/song";
+import { useCatalogSong } from "@/lib/music/use-catalog-track";
 import { closeNowPlaying } from "@/lib/player/player-ui";
 import { shareSong } from "@/lib/services/share";
 import { showToast } from "@/lib/stores/toast";
@@ -92,9 +93,8 @@ function downloadAction(
 
 /**
  * Pasting a song link opens a modal with its usual actions (play, play next, add
- * to queue/playlist, download, share). The uploader description is applied up
- * front, so the preview shows the same parsed title and credits playback
- * will use. Channel, playlist and album links navigate to their pages.
+ * to queue/playlist, download, share). The preview and player share catalog
+ * details. Channel, playlist and album links navigate to their pages.
  */
 export function LinkPreviewDialog() {
 	const navigate = useNavigate();
@@ -184,7 +184,7 @@ export function LinkPreviewDialog() {
 	}, [videoId]);
 
 	const song = preview?.song ?? null;
-	const primaryArtist = song?.artists?.[0];
+	const primaryArtist = useCatalogSong(song)?.artists?.[0];
 	const entry = useDownloadEntry(song?.id);
 	const status = useDownloadStatus(song?.id);
 	const download = downloadAction(entry, status);
@@ -249,12 +249,7 @@ export function LinkPreviewDialog() {
 									/>
 									<div className="min-w-0 flex-1">
 										<Dialog.Title className="text-sm leading-snug font-semibold">
-											<SongTitle
-												artist={song.artist}
-												keepTitle={song.upload}
-												song={song}
-												title={song.title}
-											/>
+											<SongTitle song={song} />
 										</Dialog.Title>
 										<p className="mt-0.5 truncate text-sm text-muted-foreground">
 											<ArtistLinks song={song} />

@@ -12,6 +12,7 @@ import { DownloadedBadge } from "@/components/song/downloaded-badge";
 import { SongContextMenu } from "@/components/song/song-menu";
 import { SongTitle } from "@/components/song/song-title";
 import { usePlayer, usePlayerControls } from "@/contexts/player-context";
+import { prefetchCatalogSongs } from "@/lib/music/catalog-browse";
 import type { Song } from "@/lib/music/song";
 import { shuffleFrom } from "@/lib/player/shuffle";
 import { usePinnedPlaylists } from "@/lib/stores/pinned";
@@ -359,6 +360,19 @@ export default function SearchResults({ query }: SearchResultsPageProps) {
 	const [tab, setTab] = useState<SearchTab>("all");
 	const [views, setViews] = useState<Partial<Record<SearchTab, TabView>>>({});
 	const view: TabView = views[tab] ?? { status: "loading" };
+	const entries = view.status === "ready" ? view.entries : undefined;
+	useEffect(() => {
+		if (!entries) return;
+		const controller = new AbortController();
+		void prefetchCatalogSongs(
+			entries.flatMap((entry) => [
+				...(entry.kind === "playable" ? [entry.song] : []),
+				...(entry.songs ?? []),
+			]),
+			controller.signal,
+		);
+		return () => controller.abort();
+	}, [entries]);
 	// Fetched tabs of the current query, so switching tabs back and forth does
 	// not re-query YouTube. The page is keyed by query, so caches never mix.
 	const cache = useRef(new Map<SearchTab, CachedResults>());
@@ -651,16 +665,7 @@ function TopResultCard({
 								isCurrent && "text-primary",
 							)}
 						>
-							{isPlayable ? (
-								<SongTitle
-									artist={entry.song.artist}
-									keepTitle={entry.song.upload}
-									song={entry.song}
-									title={entry.song.title}
-								/>
-							) : (
-								title
-							)}
+							{isPlayable ? <SongTitle song={entry.song} /> : title}
 						</h3>
 						<p className="mt-1 truncate text-sm text-muted-foreground">
 							{isPlayable ? (
@@ -790,12 +795,7 @@ function PlayableRow({
 								isCurrent && "text-primary",
 							)}
 						>
-							<SongTitle
-								artist={song.artist}
-								keepTitle={song.upload}
-								song={song}
-								title={song.title}
-							/>
+							<SongTitle song={song} />
 						</h3>
 						<p className="truncate text-xs text-muted-foreground">
 							<ArtistLinks showType song={song} />

@@ -23,10 +23,13 @@ import {
 	useRoomRole,
 	useRoomUsername,
 } from "@/lib/listen-together/room";
-import { CATALOG_METADATA_VERSION, getCatalogTrack } from "@/lib/music/catalog";
-import { prioritizeCatalogVideo } from "@/lib/music/catalog-browse";
+import { getCatalogTrack } from "@/lib/music/catalog";
+import {
+	prefetchCatalogSongs,
+	prioritizeCatalogVideo,
+} from "@/lib/music/catalog-browse";
 import type { Song } from "@/lib/music/song";
-import { applySongEnrichment } from "@/lib/music/song-enrichment";
+import { useCatalogSong } from "@/lib/music/use-catalog-track";
 import { LISTEN_GRACE_SECONDS, listeningSession } from "@/lib/player/listening";
 import { NativeAudioElement, nativeAudio } from "@/lib/player/native-audio";
 import {
@@ -55,7 +58,6 @@ import { songVersionReplacement } from "@/lib/stores/song-versions";
 import { showToast } from "@/lib/stores/toast";
 import { IS_ANDROID } from "@/lib/utils/tauri";
 import { parseDuration } from "@/lib/utils/utils";
-import { applyArtistCredits } from "@/lib/youtube/artist-credits";
 import { getTrackMeta, type TrackMeta } from "@/lib/youtube/track-meta";
 import { getAutoplaySongs } from "@/lib/youtube/track-recommendations";
 import {
@@ -242,7 +244,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 		(mode: RepeatMode) => updateSettings({ repeatMode: mode }),
 		[updateSettings],
 	);
-	const [currentSong, setCurrentSong] = useState<Song | null>(null);
+	const [selectedSong, setCurrentSong] = useState<Song | null>(null);
+	const currentSong = useCatalogSong(selectedSong);
 	const [selectedTrackMeta, setSelectedTrackMeta] = useState<{
 		songId: string;
 		meta: TrackMeta | null;
@@ -254,14 +257,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 			: null;
 	const [videoInfo, setVideoInfo] = useState<YT.VideoInfo | null>(null);
 	const [playingVideoId, setPlayingVideoId] = useState<string | null>(null);
-	const streamed = videoInfo !== null;
 	useEffect(() => {
 		if (!currentSongId) return;
 		let cancelled = false;
-		const catalogTitle = getCatalogTrack(currentSongId).then((track) =>
-			track?.metadataVersion === CATALOG_METADATA_VERSION
-				? track.title
-				: undefined,
+		const catalogTitle = getCatalogTrack(currentSongId).then(
+			(track) => track?.titleMetadata?.sourceTitle,
 		);
 		void getTrackMeta(currentSongId, catalogTitle).then((meta) => {
 			if (!cancelled) setSelectedTrackMeta({ songId: currentSongId, meta });
@@ -270,54 +270,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 			cancelled = true;
 		};
 	}, [currentSongId]);
-	useEffect(() => {
-		if (!currentSongId || !currentTrackMeta) return;
-		const upload = streamed && !currentTrackMeta.album;
-		const artists = currentTrackMeta.artists;
-		if (!upload && artists.length === 0) return;
-		const enrich = (song: Song) => {
-			if (song.id !== currentSongId) return song;
-			const credited = artists.length
-				? applyArtistCredits(song, artists)
-				: song;
-			return upload && credited.upload === undefined
-				? { ...credited, upload }
-				: credited;
-		};
-		setCurrentSong((song) => (song ? enrich(song) : song));
-		setQueueState((songs) => songs.map(enrich));
-		setAutoplayTracks((songs) => songs.map(enrich));
-	}, [currentSongId, currentTrackMeta, streamed]);
-	useEffect(() => {
-		if (
-			!playingVideoId ||
-			!currentSongId ||
-			selectedTrackMeta?.songId !== currentSongId ||
-			currentTrackMeta?.artists.some(({ id }) => id)
-		)
-			return;
-		let cancelled = false;
-		void getCatalogTrack(playingVideoId).then((track) => {
-			const artist = track?.artist;
-			if (cancelled || !artist?.youtubeId) return;
-			const enrich = (song: Song) =>
-				song.id === currentSongId && !song.artistId
-					? applyArtistCredits(song, [
-							{ name: artist.name, id: artist.youtubeId },
-						])
-					: song;
-			setCurrentSong((song) => song && enrich(song));
-			setQueueState((songs) => songs.map(enrich));
-			setAutoplayTracks((songs) => songs.map(enrich));
-		});
-		return () => {
-			cancelled = true;
-		};
-	}, [currentSongId, playingVideoId, selectedTrackMeta, currentTrackMeta]);
 	const [isPlaying, setIsPlaying] = useState(false);
 	const [queue, setQueueState] = useState<Song[]>([]);
 	const [currentIndex, setCurrentIndex] = useState(-1);
 	const [autoplayTracks, setAutoplayTracks] = useState<Song[]>([]);
+	useEffect(() => {
+		const controller = new AbortController();
+		void prefetchCatalogSongs([...queue, ...autoplayTracks], controller.signal);
+		return () => controller.abort();
+	}, [queue, autoplayTracks]);
 	const [history, setHistory] = useState<Song[]>([]);
 	const upcoming = useMemo<UpcomingTracks>(
 		() => ({
@@ -487,14 +448,13 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 			if (target.kind === "autoplay") {
 				setQueueState((prev) => [...prev, incoming.song]);
 				setAutoplayTracks((prev) => prev.slice(1));
-			} else if (incoming.song.id !== target.song.id || incoming.enrichment) {
+			} else if (incoming.song.id !== target.song.id) {
 				setQueueState((prev) =>
-					prev.map((entry) => {
-						if (entry.id !== target.song.id) return entry;
-						return incoming.song.id === target.song.id
-							? applySongEnrichment(entry, incoming.enrichment)
-							: { ...incoming.song, addedBy: entry.addedBy };
-					}),
+					prev.map((entry) =>
+						entry.id === target.song.id
+							? { ...incoming.song, addedBy: entry.addedBy }
+							: entry,
+					),
 				);
 			}
 
@@ -930,7 +890,6 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 					videoInfo: streamInfo,
 					videoId,
 					song: played,
-					enrichment,
 				} = await loadTrack(deck, song, {
 					intent: exact ? "prepare" : "play",
 					signal,
@@ -942,26 +901,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 				});
 				signal.throwIfAborted();
 
-				if (played.id !== song.id || enrichment) {
-					const enrich = (entry: Song) => {
-						if (entry.id === song.id && played.id !== song.id)
-							return { ...played, addedBy: entry.addedBy };
-						if (enrichment && entry.id === played.id)
-							return applySongEnrichment(entry, enrichment);
-						return entry;
-					};
-					setQueueState((previous) => previous.map(enrich));
-					setAutoplayTracks((previous) => previous.map(enrich));
+				if (played.id !== song.id) {
+					const replace = (entry: Song) =>
+						entry.id === song.id
+							? { ...played, addedBy: entry.addedBy }
+							: entry;
+					setQueueState((previous) => previous.map(replace));
+					setAutoplayTracks((previous) => previous.map(replace));
 				}
-				setCurrentSong((previous) => {
-					const current =
-						previous?.id === played.id
-							? enrichment
-								? applySongEnrichment(previous, enrichment)
-								: previous
-							: played;
-					return artwork ? { ...current, thumbnail: artwork } : current;
-				});
+				setCurrentSong(artwork ? { ...played, thumbnail: artwork } : played);
 				setVideoInfo(streamInfo ?? null);
 				setPlayingVideoId(videoId ?? null);
 				setIsPlaying(!exact && deck.ref.current?.paused === false);

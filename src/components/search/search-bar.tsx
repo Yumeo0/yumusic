@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArtistLink, ArtistLinks } from "@/components/song/artist-link";
+import { ArtistLinks } from "@/components/song/artist-link";
 import { CoverImage } from "@/components/song/cover-image";
 import { SongTitle } from "@/components/song/song-title";
 import { usePlayer } from "@/contexts/player-context";
@@ -21,6 +21,7 @@ import {
 	useRecentSearches,
 } from "@/lib/stores/search-history";
 import { proxiedImageUrl } from "@/lib/utils/tauri";
+import { useArtistDisplayName } from "@/lib/utils/use-song-title";
 import { cn } from "@/lib/utils/utils";
 import type { FeedItem } from "@/lib/youtube/feed-items";
 import { getSearchCompletions } from "@/lib/youtube/search";
@@ -41,18 +42,14 @@ type Suggestion =
 	| { type: "search" | "recent" | "completion"; value: string; index: number }
 	| { type: "recommendation"; item: FeedItem; index: number };
 
+function ArtistSuggestionName({ name, id }: { name: string; id: string }) {
+	return useArtistDisplayName(name, id);
+}
+
 function recommendationTitle(item: FeedItem) {
-	if (item.kind === "song")
-		return (
-			<SongTitle
-				artist={item.song.artist}
-				keepTitle={item.song.upload}
-				song={item.song}
-				title={item.song.title}
-			/>
-		);
+	if (item.kind === "song") return <SongTitle song={item.song} />;
 	if (item.kind === "artist")
-		return <ArtistLink id={item.id} interactive={false} name={item.name} />;
+		return <ArtistSuggestionName id={item.id} name={item.name} />;
 	if (item.kind === "navigation") return item.label;
 	return item.title;
 }

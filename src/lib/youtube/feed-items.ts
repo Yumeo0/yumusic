@@ -55,12 +55,6 @@ function lastThumb(urls: ThumbCandidate[] | undefined): string {
 	return hiResThumb(biggestThumb(urls)?.url);
 }
 
-export function feedSongs(sections: HomeSection[]): Song[] {
-	return sections.flatMap((section) =>
-		section.items.flatMap((item) => (item.kind === "song" ? [item.song] : [])),
-	);
-}
-
 function responsiveSong(
 	item: YTNodes.MusicResponsiveListItem,
 ): FeedItem | null {
