@@ -13,14 +13,19 @@ export function useArtistDisplayName(
 	name: string,
 	channelId?: string,
 	alternativeNames?: string[],
+	canonicalName?: string,
 ) {
 	const [settings] = useSettings();
-	const artist = useCatalogArtist(alternativeNames ? undefined : channelId);
+	const artist = useCatalogArtist(canonicalName ? undefined : channelId);
+	const identity =
+		artist?.verifiedAt && artist.musicbrainzId ? artist : undefined;
 	return displayArtistName(
 		name,
 		settings.titleMode,
-		alternativeNames ??
+		identity?.alternativeNames ??
+			alternativeNames ??
 			(artist ? [artist.name ?? "", ...(artist.alternativeNames ?? [])] : []),
+		canonicalName ?? identity?.name,
 	);
 }
 

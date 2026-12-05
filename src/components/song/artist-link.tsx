@@ -21,6 +21,7 @@ interface ArtistLinkProps {
 	interactive?: boolean;
 	id?: string;
 	name: string;
+	canonicalName?: string;
 	alternativeNames?: string[];
 	className?: string;
 }
@@ -34,12 +35,18 @@ interface ArtistLinkProps {
 export function ArtistLink({
 	id,
 	name,
+	canonicalName,
 	alternativeNames,
 	className,
 	interactive = true,
 }: ArtistLinkProps) {
 	const navigate = useNavigate();
-	const displayName = useArtistDisplayName(name, id, alternativeNames);
+	const displayName = useArtistDisplayName(
+		name,
+		id,
+		alternativeNames,
+		canonicalName,
+	);
 
 	if (!id || !interactive) {
 		return <span className={className}>{displayName}</span>;
@@ -86,8 +93,9 @@ export function ArtistLinks({
 	const track = useCatalogTrack(song.id);
 	const saved = track?.titleMetadata ?? song.titleMetadata;
 	const catalogArtists = track?.credits.map(
-		({ name, youtubeId: id, role, alternativeNames }) => ({
+		({ name, canonicalName, youtubeId: id, role, alternativeNames }) => ({
 			name,
+			canonicalName,
 			id,
 			role,
 			alternativeNames,
@@ -185,36 +193,40 @@ export function ArtistLinks({
 			)?.id ?? (manual ? undefined : knownSongArtistChannel(song, name))
 		);
 	};
-	const creditAliases = (name: string, id?: string) =>
-		(
-			findArtistCredit(name, allCredits, id) ??
-			(id ? allCredits.find((credit) => credit.id === id) : undefined)
-		)?.alternativeNames;
+	const displayCredit = (name: string, id?: string) =>
+		findArtistCredit(name, allCredits, id) ??
+		(id ? allCredits.find((credit) => credit.id === id) : undefined);
 
 	return (
 		<>
 			{showType && "Song · "}
-			{artists.map((a, i) => (
-				<span
-					// biome-ignore lint/suspicious/noArrayIndexKey: artists may repeat names
-					key={`${a.id ?? "na"}-${a.name}-${i}`}
-				>
-					<ArtistLink
-						alternativeNames={creditAliases(a.name, a.id)}
-						className={className}
-						id={a.id ?? (manual ? undefined : creditId(a.name))}
-						interactive={interactive}
-						name={a.name}
-					/>
-					{i < artists.length - 1 ? ", " : ""}
-				</span>
-			))}
+			{artists.map((a, i) => {
+				const id = a.id ?? (manual ? undefined : creditId(a.name));
+				const credit = displayCredit(a.name, id);
+				return (
+					<span
+						// biome-ignore lint/suspicious/noArrayIndexKey: artists may repeat names
+						key={`${a.id ?? "na"}-${a.name}-${i}`}
+					>
+						<ArtistLink
+							alternativeNames={credit?.alternativeNames}
+							canonicalName={credit?.canonicalName}
+							className={className}
+							id={id}
+							interactive={interactive}
+							name={a.name}
+						/>
+						{i < artists.length - 1 ? ", " : ""}
+					</span>
+				);
+			})}
 			{extras.length > 0 && (
 				<span className="text-muted-foreground/70">
 					{artists.length > 0 ? " " : ""}
 					feat.{" "}
 					{extras.map((feat, index) => {
 						const id = creditId(feat);
+						const credit = displayCredit(feat, id);
 						return (
 							<Fragment
 								// biome-ignore lint/suspicious/noArrayIndexKey: featured names may repeat
@@ -222,7 +234,8 @@ export function ArtistLinks({
 							>
 								{index === 0 ? "" : index === extras.length - 1 ? " & " : ", "}
 								<ArtistLink
-									alternativeNames={creditAliases(feat, id)}
+									alternativeNames={credit?.alternativeNames}
+									canonicalName={credit?.canonicalName}
 									id={id}
 									interactive={interactive}
 									name={feat}

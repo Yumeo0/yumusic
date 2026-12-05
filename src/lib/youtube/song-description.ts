@@ -10,10 +10,10 @@ import { createCatalogBrowseContributions } from "@/lib/music/catalog-browse";
 import type { Song } from "@/lib/music/song";
 import {
 	applySongEnrichment,
-	catalogArtistMusicBrainzIds,
 	catalogSongEnrichment,
 	type SongEnrichment,
 	songArtistChannelIds,
+	verifiedCatalogArtistsByChannel,
 } from "@/lib/music/song-enrichment";
 import { titleNeedsDescription } from "@/lib/utils/description";
 import { LruCache } from "@/lib/utils/lru-cache";
@@ -177,7 +177,7 @@ export function createSongRowEnrichment(deliver: DeliverEnrichment) {
 			).catch(() => []),
 		]);
 		const byId = new Map(tracks.map((track) => [track.videoId, track]));
-		const artistIds = catalogArtistMusicBrainzIds(knownArtists);
+		const verifiedArtists = verifiedCatalogArtistsByChannel(knownArtists);
 		const targets: Array<{ video?: CatalogBrowseTarget; channels: string[] }> =
 			[];
 		for (const original of batch) {
@@ -191,13 +191,13 @@ export function createSongRowEnrichment(deliver: DeliverEnrichment) {
 			});
 			if (controller.signal.aborted) continue;
 			const linkedArtists = channels.flatMap((id) =>
-				artistIds[id] ? [[id, artistIds[id]] as const] : [],
+				verifiedArtists[id] ? [[id, verifiedArtists[id]] as const] : [],
 			);
 			if (catalog || linkedArtists.length)
 				publish(song.id, {
 					...catalog,
 					...(linkedArtists.length && {
-						artistMusicBrainzIds: Object.fromEntries(linkedArtists),
+						linkedArtists: Object.fromEntries(linkedArtists),
 					}),
 				});
 			// Playback supplies the current track's description on a catalog miss.

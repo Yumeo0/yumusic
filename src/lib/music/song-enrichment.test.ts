@@ -109,13 +109,21 @@ test("Nakuru's cataloged and uncataloged songs reuse the verified channel identi
 		async ({ channelIds = [] }) =>
 			channelIds.map((channelId) => ({
 				channelId,
+				name: "藍月なくる",
+				alternativeNames: ["Aitsuki Nakuru", "Nakuru Aitsuki"],
 				musicbrainzId: nakuru,
 				verifiedAt: new Date().toISOString(),
 			})),
 	);
 	try {
 		expect((await resolveCatalogSongArtists(raw)).artists).toEqual([
-			{ name: raw.artist, id: official, musicbrainzId: nakuru },
+			{
+				name: raw.artist,
+				id: official,
+				musicbrainzId: nakuru,
+				canonicalName: "藍月なくる",
+				alternativeNames: ["Aitsuki Nakuru", "Nakuru Aitsuki"],
+			},
 		]);
 		expect(tracks).not.toHaveBeenCalled();
 		expect(await lookupSongArtistMusicBrainzIds(raw)).toEqual([nakuru]);

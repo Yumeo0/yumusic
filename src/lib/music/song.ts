@@ -16,6 +16,7 @@ export interface Song {
 	/** All artists with their channel IDs, MusicBrainz IDs and billing roles, when known */
 	artists?: Array<{
 		name: string;
+		canonicalName?: string;
 		id?: string;
 		musicbrainzId?: string;
 		role?: SongArtistRole;

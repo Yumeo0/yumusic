@@ -28,7 +28,7 @@ export interface SongEnrichment {
 	description?: string;
 	upload?: boolean;
 	catalog?: CatalogMetadata;
-	artistMusicBrainzIds?: Record<string, string>;
+	linkedArtists?: Record<string, CatalogArtist>;
 }
 
 export function catalogSongEnrichment(
@@ -46,9 +46,17 @@ export function catalogSongEnrichment(
 			alternativeTitles: track.alternativeTitles,
 			artist: track.artistCredit,
 			artists: track.credits.map(
-				({ name, youtubeId, role, alternativeNames, musicbrainzId }) => ({
+				({
+					name,
+					canonicalName,
+					youtubeId,
+					role,
+					alternativeNames,
+					musicbrainzId,
+				}) => ({
 					name,
 					id: youtubeId,
+					...(canonicalName && { canonicalName }),
 					...(role && { role }),
 					...(alternativeNames && { alternativeNames }),
 					...(musicbrainzId && { musicbrainzId }),
@@ -88,30 +96,45 @@ export function songArtistChannelIds(song: Song) {
 	);
 }
 
-export function catalogArtistMusicBrainzIds(artists: CatalogArtist[]) {
+export function verifiedCatalogArtistsByChannel(artists: CatalogArtist[]) {
 	return Object.fromEntries(
-		artists.flatMap(({ channelId, musicbrainzId, verifiedAt }) =>
-			verifiedAt && musicbrainzId ? [[channelId, musicbrainzId] as const] : [],
-		),
+		artists
+			.filter(({ verifiedAt, musicbrainzId }) => verifiedAt && musicbrainzId)
+			.map((artist) => [artist.channelId, artist] as const),
 	);
 }
 
-function applyArtistMusicBrainzIds<S extends Song>(
+function applyLinkedArtists<S extends Song>(
 	song: S,
-	ids?: Record<string, string>,
+	linkedArtists?: Record<string, CatalogArtist>,
 ): S {
-	if (!ids) return song;
-	const credits = song.artists?.length
+	if (!linkedArtists) return song;
+	const credits: NonNullable<Song["artists"]> = song.artists?.length
 		? song.artists
-		: [{ name: song.artist, id: song.artistId, musicbrainzId: undefined }];
+		: [{ name: song.artist, id: song.artistId }];
 	let changed = false;
 	const artists = credits.map((credit) => {
-		const musicbrainzId = isCatalogChannelId(credit.id)
-			? ids[credit.id]
+		const artist = isCatalogChannelId(credit.id)
+			? linkedArtists[credit.id]
 			: undefined;
-		if (!musicbrainzId || credit.musicbrainzId) return credit;
+		if (!artist?.musicbrainzId) return credit;
+		if (
+			credit.musicbrainzId &&
+			(credit.musicbrainzId !== artist.musicbrainzId ||
+				credit.canonicalName ||
+				!artist.name)
+		)
+			return credit;
 		changed = true;
-		return { ...credit, musicbrainzId };
+		return {
+			...credit,
+			musicbrainzId: artist.musicbrainzId,
+			...(!credit.canonicalName &&
+				artist.name && {
+					canonicalName: artist.name,
+					alternativeNames: artist.alternativeNames ?? [],
+				}),
+		};
 	});
 	return changed ? { ...song, artists } : song;
 }
@@ -120,7 +143,7 @@ export async function resolveCatalogSongArtists<S extends Song>(song: S) {
 	const channelIds = songArtistChannelIds(song);
 	if (!channelIds.length) return song;
 	const artists = await lookupCatalogArtists({ channelIds }).catch(() => []);
-	return applyArtistMusicBrainzIds(song, catalogArtistMusicBrainzIds(artists));
+	return applyLinkedArtists(song, verifiedCatalogArtistsByChannel(artists));
 }
 
 export async function lookupSongArtistMusicBrainzIds(
@@ -150,13 +173,13 @@ export async function lookupSongArtistMusicBrainzIds(
 	const matches = channels.length
 		? await lookupCatalogArtists({ channelIds: channels })
 		: [];
-	const verified = catalogArtistMusicBrainzIds(matches);
+	const verified = verifiedCatalogArtistsByChannel(matches);
 	return [
 		...new Set(
 			credits.flatMap(
 				({ id, musicbrainzId }) =>
 					musicbrainzId ??
-					(isCatalogChannelId(id) ? verified[id] : undefined) ??
+					(isCatalogChannelId(id) ? verified[id]?.musicbrainzId : undefined) ??
 					[],
 			),
 		),
@@ -168,9 +191,9 @@ export function applySongEnrichment<S extends Song>(
 	enrichment?: SongEnrichment,
 ): S {
 	if (!enrichment) return song;
-	return applyArtistMusicBrainzIds(
+	return applyLinkedArtists(
 		applySongMetadata(song, enrichment),
-		enrichment.artistMusicBrainzIds,
+		enrichment.linkedArtists,
 	);
 }
 

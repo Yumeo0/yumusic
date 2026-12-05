@@ -223,10 +223,12 @@ export function displayArtistName(
 	name: string,
 	mode: TitleMode,
 	alternativeNames: readonly string[] = [],
+	canonicalName?: string,
 ) {
-	const artist = youtubeArtistName(name);
+	const profileName = canonicalName ?? name;
+	const artist = youtubeArtistName(profileName);
 	return displayDualLanguageAlias(formatArtistName(artist), mode, [
-		...withoutYouTubeTopicAliases(alternativeNames, name).flatMap(
+		...withoutYouTubeTopicAliases(alternativeNames, profileName).flatMap(
 			artistNameVariants,
 		),
 		...artistNameVariants(artist),
@@ -246,8 +248,10 @@ export function findArtistCredit(
 		: credits;
 	const exact = candidates.filter((credit) => key(credit.name) === wanted);
 	if (exact.length) return exact.length === 1 ? exact[0] : undefined;
-	const matches = candidates.filter(({ alternativeNames }) =>
-		alternativeNames?.some((alias) => key(alias) === wanted),
+	const matches = candidates.filter(
+		({ canonicalName, alternativeNames }) =>
+			(canonicalName && key(canonicalName) === wanted) ||
+			alternativeNames?.some((alias) => key(alias) === wanted),
 	);
 	return matches.length === 1 ? matches[0] : undefined;
 }

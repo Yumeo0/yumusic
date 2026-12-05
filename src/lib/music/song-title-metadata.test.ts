@@ -117,3 +117,41 @@ test("artist aliases can pair either ordering and skip same-script nicknames", (
 		displayArtistName("初音ミク", "translation", ["123", "Hatsune Miku"]),
 	).toBe("Hatsune Miku");
 });
+
+test("the shared Nakuru name is consistent across credited spellings and display modes", () => {
+	const profile = {
+		canonicalName: "藍月なくる",
+		alternativeNames: ["Aitsuki Nakuru", "Nakuru Aitsuki"],
+		musicbrainzId: "439f95cd-0799-4090-b6e3-f2a9fa331fcb",
+	};
+	const metadata = deriveSongTitleMetadata(
+		"Song (feat. 藍月なくる)",
+		"Song (feat. 藍月なくる)",
+		"Guest performer",
+		false,
+		120_000,
+	);
+	for (const name of ["Aitsuki Nakuru", "Nakuru Aitsuki", "藍月なくる"]) {
+		const song = {
+			id: "zAmCpX9rmzE",
+			title: "Song",
+			artist: name,
+			thumbnail: "",
+			artists: [{ name, ...profile }],
+		};
+		expect(songDisplayArtist(song, "original")).toBe("藍月なくる");
+		expect(songDisplayArtist(song, "translation")).toBe("Aitsuki Nakuru");
+		expect(songDisplayArtist(song, "both")).toBe("藍月なくる / Aitsuki Nakuru");
+		expect(
+			songDisplayTitle(
+				"Song",
+				"translation",
+				true,
+				song.artist,
+				false,
+				metadata,
+				song,
+			),
+		).toBe("Song (feat. Aitsuki Nakuru)");
+	}
+});

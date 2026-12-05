@@ -347,6 +347,7 @@ export function songDisplayTitle(
 			credit?.name ?? name,
 			mode,
 			credit?.alternativeNames,
+			credit?.canonicalName,
 		);
 	});
 	const featuring = featured.length ? ` (feat. ${joinArtists(featured)})` : "";
@@ -361,11 +362,23 @@ export function songDisplayArtist(song: Song, mode: TitleMode) {
 		!song.titleMetadata && !song.catalogEditedAt
 			? creditedVideoArtist(song)
 			: null;
-	if (videoArtist) return displayArtistName(videoArtist.name, mode);
+	if (videoArtist) {
+		const credit = findArtistCredit(
+			videoArtist.name,
+			song.artists,
+			videoArtist.id,
+		);
+		return displayArtistName(
+			videoArtist.name,
+			mode,
+			credit?.alternativeNames,
+			credit?.canonicalName,
+		);
+	}
 	return song.artists?.length
 		? song.artists
-				.map(({ name, alternativeNames }) =>
-					displayArtistName(name, mode, alternativeNames),
+				.map(({ name, alternativeNames, canonicalName }) =>
+					displayArtistName(name, mode, alternativeNames, canonicalName),
 				)
 				.join(", ")
 		: displayArtistName(song.artist, mode);

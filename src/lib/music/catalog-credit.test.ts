@@ -46,11 +46,7 @@ test("song credits carry the same display names from their shared artist identit
 		alternative_names: ["初音ミク", "Miku Hatsune"],
 		music_catalog_artist_channels: [],
 	};
-	expect(catalogCreditAliases(artist)).toEqual([
-		"Hatsune Miku",
-		"初音ミク",
-		"Miku Hatsune",
-	]);
+	expect(catalogCreditAliases(artist)).toEqual(["初音ミク", "Miku Hatsune"]);
 	const linked = {
 		...artist,
 		music_catalog_artist_channels: [

@@ -36,6 +36,7 @@ export {
 
 export type CatalogCredit = {
 	name: string;
+	canonicalName?: string;
 	alternativeNames?: string[];
 	role?: SongArtistRole;
 	youtubeId?: string;
@@ -178,10 +179,7 @@ export function catalogCreditChannel(
 
 export function catalogCreditAliases(artist: ArtistRow | null) {
 	if (!artist) return;
-	return [
-		artist.name,
-		...catalogAliases(artist.alternative_names ?? [], artist.name),
-	];
+	return catalogAliases(artist.alternative_names ?? [], artist.name);
 }
 
 function batches(values: string[]) {
@@ -203,6 +201,7 @@ function readTrack(row: TrackRow): CatalogTrack {
 		: undefined;
 	const legacyArtist = primary && {
 		name: primary.name,
+		canonicalName: primary.name,
 		youtubeId: legacyChannel,
 		alternativeNames: catalogCreditAliases(primary),
 		musicbrainzId: mbid(primary.musicbrainz_id),
@@ -228,6 +227,7 @@ function readTrack(row: TrackRow): CatalogTrack {
 				);
 				return {
 					name: credited_name,
+					canonicalName: artist?.name,
 					alternativeNames: catalogCreditAliases(artist),
 					role: readSongArtistRole(role),
 					youtubeId,
