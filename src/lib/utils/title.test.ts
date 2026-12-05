@@ -386,9 +386,27 @@ describe("noise, credit and decoration tails", () => {
 	});
 
 	test("decorative tails peel off", () => {
+		const title = "失楽園 - Paradise Lost -『 失楽園 』MV【 #VocaDuo2026 】";
+		expect(cleanUpTitle(title)).toBe("失楽園 - Paradise Lost");
+		expect(formatTitleParts(title, "both", true, "Ririsya", true).main).toBe(
+			"失楽園 - Paradise Lost",
+		);
 		expect(
-			cleanUpTitle("失楽園 - Paradise Lost -『 失楽園 』MV【 #VocDuo2026 】"),
-		).toBe("失楽園 - Paradise Lost");
+			formatTitleParts(title, "original", true, "Ririsya", true).main,
+		).toBe("失楽園");
+		expect(
+			formatTitleParts(title, "translation", true, "Ririsya", true).main,
+		).toBe("Paradise Lost");
+		expect(
+			formatTitleParts(title, "original", false, "Ririsya", true).main,
+		).toBe(title);
+	});
+
+	test("an unrelated quoted tag does not confirm a bilingual upload", () => {
+		const title = "かめりあ - Towards the Horizon -『 イベント 』MV";
+		expect(
+			formatTitleParts(title, "original", true, undefined, true).main,
+		).toBe("かめりあ - Towards the Horizon");
 	});
 
 	test("remix bracket with possessive author and ascii video tail", () => {

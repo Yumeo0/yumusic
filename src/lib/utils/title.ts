@@ -67,10 +67,35 @@ export function displayDualLanguageAlias(
 		: pair[mode];
 }
 
+/** A quoted repeat identifies the first half as a title in an otherwise ambiguous upload. */
+function splitRepeatedOriginalTitle(main: string, sourceTitle: string) {
+	const echo =
+		/^(.*?)\s+[-\u2010-\u2015]\s*(?:『([^』]+)』|「([^」]+)」)/u.exec(
+			sourceTitle,
+		);
+	if (!echo || echo[1].trim() !== main) return null;
+	const pair = splitDualTitle(main);
+	const repeated = (echo[2] ?? echo[3]).trim().normalize("NFC");
+	return pair &&
+		/\p{Script=Latin}/u.test(pair.translation) &&
+		pair.original.normalize("NFC") === repeated
+		? pair
+		: null;
+}
+
 /** Applies the dual-title display mode to a cleaned title. */
-function applyMode(main: string, mode: TitleMode, upload: boolean): string {
+function applyMode(
+	main: string,
+	mode: TitleMode,
+	upload: boolean,
+	sourceTitle?: string,
+): string {
 	if (mode === "both") return main;
-	const split = splitDualTitle(main, upload);
+	const split =
+		splitDualTitle(main, upload) ??
+		(upload && sourceTitle
+			? splitRepeatedOriginalTitle(main, sourceTitle)
+			: null);
 	if (!split) return main;
 	return mode === "original" ? split.original : split.translation;
 }
@@ -676,6 +701,7 @@ export function formatTitleParts(
 } {
 	let credits: TitleCredit[] = [];
 	let coverArtists: string[] = [];
+	const sourceTitle = title;
 	if (clean) title = soundtrackTrackTitle(title) ?? title;
 	const track = clean ? splitNumberedTrackTitle(title, artist) : null;
 	if (track) {
@@ -736,7 +762,12 @@ export function formatTitleParts(
 		if (mode === "original") displayMain = video.original;
 		if (mode === "both") displayMain = `${video.original} / ${main}`;
 	} else {
-		displayMain = applyMode(main, mode, upload);
+		displayMain = applyMode(
+			main,
+			mode,
+			upload,
+			clean ? sourceTitle : undefined,
+		);
 	}
 	return {
 		main: displayMain,

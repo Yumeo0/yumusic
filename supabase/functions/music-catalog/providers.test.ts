@@ -73,6 +73,43 @@ test("public release metadata keeps title languages, ordered credits and the mat
 	});
 });
 
+test("the verified Paradise Lost upload publishes a clean title and both language variants", () => {
+	const sourceTitle =
+		"失楽園 - Paradise Lost -『 失楽園 』MV【 #VocaDuo2026 】";
+	const source = {
+		id: "Ezgcb0HgqGs",
+		snippet: {
+			title: sourceTitle,
+			channelTitle: "凛々咲 / Ririsya",
+			channelId: "UC1ucgoC_sGww_Euu5iMqpQw",
+			description:
+				"ボカデュオ2026 『 失楽園 - Paradise Lost -  』参加作品\n\nCredit\n\nVocal & Lyrics : 凛々咲\n@RirisyaMusic",
+		},
+		contentDetails: { duration: "PT2M45S" },
+	};
+	const parsed = readSourceSong(source);
+	if (!parsed) throw new Error("Missing source song");
+	expect(parsed).toMatchObject({
+		title: "失楽園 - Paradise Lost",
+		searchTitle: "失楽園",
+		titleMetadata: {
+			sourceTitle,
+			titles: {
+				both: "失楽園 - Paradise Lost",
+				original: "失楽園",
+				translation: "Paradise Lost",
+			},
+			rawTitles: { both: sourceTitle },
+			featuredArtists: [],
+			tags: [],
+		},
+	});
+	expect(sourceSongAliases(source, parsed)).toEqual([
+		"失楽園",
+		"Paradise Lost",
+	]);
+});
+
 test("1% Battery Girl credits ChiliChill as featured alongside the two billed artists", () => {
 	const parsed = readSourceSong({
 		id: "lQJQvEsVfZ0",
