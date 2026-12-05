@@ -102,25 +102,22 @@ test("multiple verified channels require a unique match to the credited name or 
 	).toBeUndefined();
 });
 
-test("a missing channel can be discovered once per artist check window", () => {
+test("an artist without a verified mapping can be checked for channels and aliases", () => {
 	const artist = {
 		musicbrainz_id: "3360de99-2f4b-45d0-9c5c-b6cfb43e5edf",
 		youtube_checked_at: null,
 		music_catalog_artist_channels: [],
 	};
-	expect(unresolvedCatalogArtistChannel(null, artist)).toBe(
-		artist.musicbrainz_id,
-	);
-	expect(unresolvedCatalogArtistChannel(directId, artist)).toBeUndefined();
+	expect(unresolvedCatalogArtistChannel(artist)).toBe(artist.musicbrainz_id);
 	const checked = new Date().toISOString();
 	expect(
-		unresolvedCatalogArtistChannel(null, {
+		unresolvedCatalogArtistChannel({
 			...artist,
 			youtube_checked_at: checked,
 		}),
 	).toBeUndefined();
 	expect(
-		unresolvedCatalogArtistChannel(null, {
+		unresolvedCatalogArtistChannel({
 			...artist,
 			music_catalog_artist_channels: [{ verified_at: checked }],
 		}),

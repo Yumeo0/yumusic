@@ -14,15 +14,15 @@ export function shouldCheckCatalogMatch(checkedAt?: string | null): boolean {
 }
 
 export function unresolvedCatalogArtistChannel(
-	channelId: string | null,
 	artist: {
 		musicbrainz_id: string | null;
 		youtube_checked_at: string | null;
 		music_catalog_artist_channels: { verified_at: string | null }[];
 	} | null,
 ) {
+	// A direct song credit can have a channel before that channel joins the
+	// artist identity and exposes its MusicBrainz aliases in the catalog.
 	if (
-		!channelId &&
 		artist?.musicbrainz_id &&
 		!artist.music_catalog_artist_channels.some(
 			({ verified_at }) => verified_at,

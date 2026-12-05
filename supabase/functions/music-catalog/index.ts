@@ -108,17 +108,14 @@ const artistChannelCreditColumns =
 type ArtistChannelCredit = {
 	credited_name: string;
 	channel_id: string | null;
-	music_catalog_artists: Parameters<typeof unresolvedCatalogArtistChannel>[1];
+	music_catalog_artists: Parameters<typeof unresolvedCatalogArtistChannel>[0];
 };
 
 function pendingArtistChannels(credits: ArtistChannelCredit[]) {
 	return [
 		...new Set(
-			credits.flatMap(({ channel_id, music_catalog_artists }) => {
-				const id = unresolvedCatalogArtistChannel(
-					channel_id,
-					music_catalog_artists,
-				);
+			credits.flatMap(({ music_catalog_artists }) => {
+				const id = unresolvedCatalogArtistChannel(music_catalog_artists);
 				return id ? [id] : [];
 			}),
 		),

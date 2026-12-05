@@ -255,7 +255,7 @@ function readTrack(row: TrackRow): CatalogTrack {
 		),
 		artistChannelsPending: row.music_catalog_song_credits.some(
 			({ credited_name, channel_id, music_catalog_artists }) =>
-				unresolvedCatalogArtistChannel(channel_id, music_catalog_artists) ||
+				unresolvedCatalogArtistChannel(music_catalog_artists) ||
 				(!row.edited_at &&
 					row.upload === false &&
 					uncheckedReleaseCredit(
