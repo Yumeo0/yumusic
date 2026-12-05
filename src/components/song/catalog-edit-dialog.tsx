@@ -113,6 +113,47 @@ function ArtistCreditAliases({
 	);
 }
 
+function ArtistMusicBrainzField({
+	credit,
+	disabled,
+	onChange,
+}: {
+	credit: EditorCredit;
+	disabled: boolean;
+	onChange: (value: string) => void;
+}) {
+	const artist = useCatalogArtist(channelIdFromInput(credit.channelId));
+	const inherited =
+		!credit.artistMbid && artist?.verifiedAt ? artist.musicbrainzId : undefined;
+	const fieldId = `${credit.key}-mbid`;
+	return (
+		<Field>
+			<FieldLabel htmlFor={fieldId}>MusicBrainz artist (optional)</FieldLabel>
+			<Input
+				disabled={disabled}
+				id={fieldId}
+				maxLength={160}
+				onChange={(event) => onChange(event.target.value)}
+				placeholder="Artist ID or link"
+				value={credit.artistMbid ?? ""}
+			/>
+			{inherited && (
+				<FieldDescription>
+					Linked through the YouTube channel.{" "}
+					<a
+						className="underline"
+						href={`https://musicbrainz.org/artist/${inherited}`}
+						rel="noreferrer"
+						target="_blank"
+					>
+						View {artist?.name || "artist"} on MusicBrainz
+					</a>
+				</FieldDescription>
+			)}
+		</Field>
+	);
+}
+
 export function CatalogEditDialog({
 	song,
 	initial,
@@ -196,7 +237,9 @@ export function CatalogEditDialog({
 								channelId: credit.channelFromArtist
 									? undefined
 									: credit.youtubeId,
-								artistMbid: credit.musicbrainzId,
+								artistMbid: credit.musicbrainzIdFromChannel
+									? undefined
+									: credit.musicbrainzId,
 								alternativeNames: credit.alternativeNames,
 							}),
 						),
@@ -463,23 +506,13 @@ export function CatalogEditDialog({
 																value={credit.channelId ?? ""}
 															/>
 														</Field>
-														<Field>
-															<FieldLabel htmlFor={`${credit.key}-mbid`}>
-																MusicBrainz artist (optional)
-															</FieldLabel>
-															<Input
-																disabled={loading || saving}
-																id={`${credit.key}-mbid`}
-																maxLength={160}
-																onChange={(e) =>
-																	updateCredit(credit.key, {
-																		artistMbid: e.target.value,
-																	})
-																}
-																placeholder="Artist ID or link"
-																value={credit.artistMbid ?? ""}
-															/>
-														</Field>
+														<ArtistMusicBrainzField
+															credit={credit}
+															disabled={loading || saving}
+															onChange={(artistMbid) =>
+																updateCredit(credit.key, { artistMbid })
+															}
+														/>
 													</div>
 												</div>
 											))}

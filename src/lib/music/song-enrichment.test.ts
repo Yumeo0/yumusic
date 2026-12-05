@@ -1,10 +1,12 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as catalog from "./catalog";
 import { CATALOG_METADATA_VERSION } from "./catalog-policy";
 import type { Song } from "./song";
 import {
 	applySongEnrichment,
 	catalogSongEnrichment,
 	knownSongArtistChannel,
+	lookupSongArtistMusicBrainzIds,
 } from "./song-enrichment";
 
 const hoyoChannel = "UCJ4yjqc1XuGgiE35NsSSkYA";
@@ -70,4 +72,55 @@ test("a description credit can fill a channel when the song gives one answer", (
 			"HOYO-MiX",
 		),
 	).toBeUndefined();
+});
+
+test("Nakuru's cataloged and uncataloged songs reuse the verified channel identity", async () => {
+	const nakuru = "439f95cd-0799-4090-b6e3-f2a9fa331fcb";
+	const official = "UCFuipONWugAXoz4eqzuaN3A";
+	const topic = "UCQHCHIoeu0FRJTJNMG2_Ezw";
+	const raw = {
+		...song,
+		id: "gKtCzwKZTPQ",
+		artist: "Nakuru Aitsuki",
+		artistId: official,
+		artists: [{ name: "Nakuru Aitsuki", id: official }],
+	};
+	const saved = {
+		...raw,
+		id: "tLfXkvQ-ZDg",
+		artist: "藍月なくる",
+		artistId: topic,
+		artists: [{ name: "藍月なくる", id: topic }],
+	};
+	const tracks = spyOn(catalog, "getCatalogTrack").mockImplementation(
+		async (id) =>
+			id === saved.id
+				? {
+						videoId: id,
+						title: "美人局",
+						artistCredit: saved.artist,
+						credits: [{ name: saved.artist, youtubeId: topic }],
+					}
+				: null,
+	);
+	const artists = spyOn(catalog, "lookupCatalogArtists").mockImplementation(
+		async ({ channelIds = [] }) =>
+			channelIds.map((channelId) => ({
+				channelId,
+				musicbrainzId: nakuru,
+				verifiedAt: new Date().toISOString(),
+			})),
+	);
+	try {
+		expect(await lookupSongArtistMusicBrainzIds(raw)).toEqual([nakuru]);
+		expect(await lookupSongArtistMusicBrainzIds(saved)).toEqual([nakuru]);
+		expect(await lookupSongArtistMusicBrainzIds(raw, "BrowseSong1")).toEqual(
+			[],
+		);
+		artists.mockResolvedValue([{ channelId: official, musicbrainzId: nakuru }]);
+		expect(await lookupSongArtistMusicBrainzIds(raw)).toEqual([]);
+	} finally {
+		tracks.mockRestore();
+		artists.mockRestore();
+	}
 });

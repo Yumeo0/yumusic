@@ -68,11 +68,29 @@ select pg_temp.assert_recording_link((select artist_id is null and edited_at is 
 select pg_temp.assert_recording_link(not has_function_privilege('authenticated',
   'music_catalog_private.link_artists_from_recordings(text[])','execute'), 'an app client can infer links directly');
 
+-- A credit can be saved before MusicBrainz identifies its YouTube channel.
+select pg_temp.publish_recording('LINK0000009','UC0000000000000000000007','Artist in another language',null,'no_match',null);
+select pg_temp.publish_recording('LINK0000010','UC0000000000000000000007','Other credited artist',
+  '10000000-0000-4000-8000-000000000009');
+select public.publish_music_catalog_artist_names('UC0000000000000000000007','Artist Seven',
+  '10000000-0000-4000-8000-000000000007','{}',true);
+select pg_temp.assert_recording_link((select artist_id is null from public.music_catalog_song_credits
+  where youtube_id = 'LINK0000009'), 'linking a channel rewrote a previously saved credit');
+
 reset role;
 set local role anon;
 select pg_temp.assert_recording_link((select a.musicbrainz_id = '10000000-0000-4000-8000-000000000001'
   from public.music_catalog_artist_channels c join public.music_catalog_artists a on a.id = c.artist_id
   where c.youtube_id = 'UC0000000000000000000001'), 'the inferred link is missing from public reads');
+select pg_temp.assert_recording_link((select channel_artist.musicbrainz_id = '10000000-0000-4000-8000-000000000007'
+  from public.music_catalog_song_credits credit
+  cross join lateral public.catalog_credit_channel_artist(credit) channel_artist
+  where credit.youtube_id = 'LINK0000009'), 'a public credit without a recording did not inherit its verified channel artist');
+select pg_temp.assert_recording_link(not exists (
+  select from public.music_catalog_song_credits credit
+  cross join lateral public.catalog_credit_channel_artist(credit) channel_artist
+  where credit.youtube_id = 'LINK0000010'
+), 'the verified channel superseded a separately identified performer');
 reset role;
 select 'PASS: recording-backed links in both publication orders, verified names, ambiguity, and manual link protection' as result;
 rollback;

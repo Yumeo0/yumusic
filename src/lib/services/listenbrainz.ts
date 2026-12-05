@@ -46,6 +46,7 @@ export interface ListenPayload {
 	videoId?: string;
 	durationSeconds?: number;
 	mbids?: RecordingMbids | null;
+	artistMbids?: string[];
 	/** Unix seconds — omitted for "playing now" listens. */
 	listenedAt?: number;
 }
@@ -526,6 +527,9 @@ async function lookupLocalRecording(
 
 /** Submits a single (finished) or "playing now" listen. */
 export async function submitListen(payload: ListenPayload): Promise<void> {
+	const artistMbids = payload.mbids?.artists?.length
+		? payload.mbids.artists
+		: payload.artistMbids;
 	const listen: Record<string, unknown> = {
 		track_metadata: {
 			artist_name: payload.artistName,
@@ -538,9 +542,7 @@ export async function submitListen(payload: ListenPayload): Promise<void> {
 					? { duration_ms: Math.round(payload.durationSeconds * 1000) }
 					: {}),
 				...(payload.mbids ? { recording_mbid: payload.mbids.recording } : {}),
-				...(payload.mbids?.artists?.length
-					? { artist_mbids: payload.mbids.artists }
-					: {}),
+				...(artistMbids?.length ? { artist_mbids: artistMbids } : {}),
 				...(payload.mbids?.release
 					? { release_mbid: payload.mbids.release }
 					: {}),

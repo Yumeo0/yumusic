@@ -572,12 +572,14 @@ describe("submitListen", () => {
 		});
 	});
 
-	test("playing now submits without listened_at", async () => {
+	test("playing now can include a known artist without a recording match", async () => {
 		const { request } = stubListenBrainz();
+		const artist = "439f95cd-0799-4090-b6e3-f2a9fa331fcb";
 		await submitListen({
 			token: "tok",
-			trackName: "Victory Over Truth",
-			artistName: "Fox Stevenson",
+			trackName: "愛の残滓 - Remnants of Love",
+			artistName: "Nakuru Aitsuki",
+			artistMbids: [artist],
 		});
 		const body = request() as {
 			listen_type: string;
@@ -587,8 +589,14 @@ describe("submitListen", () => {
 		expect(body.payload[0]).not.toHaveProperty("listened_at");
 		expect(body.payload[0]).toMatchObject({
 			track_metadata: {
-				additional_info: { submission_client_version: packageJson.version },
+				additional_info: {
+					artist_mbids: [artist],
+					submission_client_version: packageJson.version,
+				},
 			},
 		});
+		expect(body.payload[0]).not.toHaveProperty(
+			"track_metadata.additional_info.recording_mbid",
+		);
 	});
 });

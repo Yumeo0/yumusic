@@ -3,7 +3,9 @@ import { formatArtistName } from "@/lib/utils/title";
 import {
 	CATALOG_METADATA_VERSION,
 	type CatalogTrack,
+	getCatalogTrack,
 	isCatalogChannelId,
+	lookupCatalogArtists,
 } from "./catalog";
 import type { Song } from "./song";
 
@@ -42,11 +44,12 @@ export function catalogSongEnrichment(
 			alternativeTitles: track.alternativeTitles,
 			artist: track.artistCredit,
 			artists: track.credits.map(
-				({ name, youtubeId, role, alternativeNames }) => ({
+				({ name, youtubeId, role, alternativeNames, musicbrainzId }) => ({
 					name,
 					id: youtubeId,
 					...(role && { role }),
 					...(alternativeNames && { alternativeNames }),
+					...(musicbrainzId && { musicbrainzId }),
 				}),
 			),
 			catalogMetadataVersion: track.metadataVersion,
@@ -75,6 +78,48 @@ export function knownSongArtistChannel(song: Song, name: string) {
 			channels.add(credit.id);
 	}
 	return channels.size === 1 ? channels.values().next().value : undefined;
+}
+
+export async function lookupSongArtistMusicBrainzIds(
+	song: Song,
+	videoId = song.id,
+) {
+	const catalog = await getCatalogTrack(videoId);
+	const sameVideo = videoId === song.id;
+	const credits = catalog?.credits.length
+		? catalog.credits.map(({ name, youtubeId, musicbrainzId }) => ({
+				id:
+					youtubeId ??
+					(sameVideo && !catalog.editedAt
+						? knownSongArtistChannel(song, name)
+						: undefined),
+				musicbrainzId,
+			}))
+		: sameVideo && !catalog?.editedAt
+			? song.artists?.length
+				? song.artists
+				: [{ id: song.artistId, musicbrainzId: undefined }]
+			: [];
+	const channels = credits
+		.filter(({ musicbrainzId }) => !musicbrainzId)
+		.map(({ id }) => id)
+		.filter(isCatalogChannelId);
+	const matches = channels.length
+		? await lookupCatalogArtists({ channelIds: channels })
+		: [];
+	const verified = new Map(
+		matches
+			.filter(({ verifiedAt }) => verifiedAt)
+			.map(({ channelId, musicbrainzId }) => [channelId, musicbrainzId]),
+	);
+	return [
+		...new Set(
+			credits.flatMap(
+				({ id, musicbrainzId }) =>
+					musicbrainzId ?? (id && verified.get(id)) ?? [],
+			),
+		),
+	];
 }
 
 export function applySongEnrichment<S extends Song>(

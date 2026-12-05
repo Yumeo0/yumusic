@@ -42,6 +42,7 @@ import {
 	remixTypeLabels,
 	titleTagLabels,
 } from "@/lib/music/song-title-metadata";
+import { useCatalogArtist } from "@/lib/music/use-catalog-artist";
 import { useSettings } from "@/lib/stores/settings";
 import { showToast } from "@/lib/stores/toast";
 import { formatDuration } from "@/lib/utils/utils";
@@ -87,6 +88,23 @@ function ReferenceLink({
 			<ExternalLink aria-hidden className="size-3 shrink-0" />
 		</a>
 	);
+}
+
+function ArtistMusicBrainzLink({
+	artistMbid,
+	channelId,
+}: {
+	artistMbid?: string;
+	channelId?: string;
+}) {
+	const artist = useCatalogArtist(artistMbid ? undefined : channelId);
+	const id =
+		artistMbid ?? (artist?.verifiedAt ? artist.musicbrainzId : undefined);
+	return id ? (
+		<ReferenceLink href={`https://musicbrainz.org/artist/${id}`}>
+			MusicBrainz
+		</ReferenceLink>
+	) : null;
 }
 
 const youtubeVideo = (id: string) => `https://music.youtube.com/watch?v=${id}`;
@@ -442,13 +460,10 @@ function SongDetails({
 								name
 							)}
 							{role && <span>({songArtistRoleLabels[role]})</span>}
-							{artistMbid && (
-								<ReferenceLink
-									href={`https://musicbrainz.org/artist/${artistMbid}`}
-								>
-									MusicBrainz
-								</ReferenceLink>
-							)}
+							<ArtistMusicBrainzLink
+								artistMbid={artistMbid}
+								channelId={channelId}
+							/>
 						</li>
 					))}
 				</ul>
@@ -694,13 +709,10 @@ function SongEntryDetails({
 															YouTube
 														</ReferenceLink>
 													)}
-													{artistMbid && (
-														<ReferenceLink
-															href={`https://musicbrainz.org/artist/${artistMbid}`}
-														>
-															MusicBrainz
-														</ReferenceLink>
-													)}
+													<ArtistMusicBrainzLink
+														artistMbid={artistMbid}
+														channelId={channelId}
+													/>
 												</li>
 											),
 										)}

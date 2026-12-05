@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { usePlayer } from "@/contexts/player-context";
+import { lookupSongArtistMusicBrainzIds } from "@/lib/music/song-enrichment";
 import { listeningSession } from "@/lib/player/listening";
 import { findRecording, submitListen } from "@/lib/services/listenbrainz";
 import { useSettings } from "@/lib/stores/settings";
@@ -65,7 +66,7 @@ export function ListenBrainzSync() {
 			)
 				// The MBID improves matching and cover art. A lookup failure still counts as a listen.
 				.catch(() => null)
-				.then((mbids) =>
+				.then(async (mbids) =>
 					submitListen({
 						token,
 						trackName: title.trackName,
@@ -74,6 +75,12 @@ export function ListenBrainzSync() {
 						videoId,
 						durationSeconds: recordingDuration,
 						mbids,
+						artistMbids: mbids?.artists?.length
+							? undefined
+							: await lookupSongArtistMusicBrainzIds(
+									currentSong,
+									videoId,
+								).catch(() => []),
 						listenedAt: event === "scrobbled" ? startedAt : undefined,
 					}),
 				)
