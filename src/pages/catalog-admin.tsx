@@ -19,7 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { refreshCatalogTrack } from "@/lib/music/catalog";
+import { refreshCatalogArtist, refreshCatalogTrack } from "@/lib/music/catalog";
 import {
 	type CatalogAction,
 	type CatalogArtistEntry,
@@ -880,6 +880,7 @@ function ArtistRow({
 									id: entry.id,
 									musicbrainzId: entry.musicbrainzId,
 								}}
+								linked
 							/>
 						</li>
 					))}
@@ -893,6 +894,7 @@ function ArtistDetails({
 	entry,
 	action,
 	busy,
+	linked = false,
 }: {
 	entry: Pick<
 		CatalogArtistEntry,
@@ -902,6 +904,7 @@ function ArtistDetails({
 	};
 	action: RunAction;
 	busy: boolean;
+	linked?: boolean;
 }) {
 	const [editing, setEditing] = useState(false);
 	const [name, setName] = useState(entry.name);
@@ -918,26 +921,31 @@ function ArtistDetails({
 						channelId: entry.channelId,
 						name,
 						musicbrainzId: catalogMusicBrainzInput(mbid, "artist"),
-						...(JSON.stringify(alternativeNames) !==
-							JSON.stringify(savedAliases) && {
-							alternativeNames,
-						}),
+						...(!linked &&
+							JSON.stringify(alternativeNames) !==
+								JSON.stringify(savedAliases) && {
+								alternativeNames,
+							}),
 					},
 					"Channel details saved",
 				)
 			: await action(
 					"save-artist-aliases",
-					{ id: entry.id, alternativeNames },
-					"Alternative names saved",
+					{ id: entry.id, name, alternativeNames },
+					"Artist details saved",
 				);
-		if (saved) setEditing(false);
+		if (saved) {
+			setEditing(false);
+			if (!entry.channelId && entry.musicbrainzId)
+				void refreshCatalogArtist(entry.musicbrainzId);
+		}
 	}
 	return (
 		<div className="flex flex-col gap-3">
 			<div className="flex flex-col gap-3 sm:flex-row sm:justify-between">
 				<div className="min-w-0">
 					<p className="text-sm font-medium wrap-anywhere">{entry.name}</p>
-					{!!entry.alternativeNames?.length && (
+					{!linked && !!entry.alternativeNames?.length && (
 						<p className="mt-1 text-sm wrap-anywhere text-muted-foreground">
 							{entry.alternativeNames.join(" / ")}
 						</p>
@@ -972,7 +980,7 @@ function ArtistDetails({
 							size="sm"
 							variant="outline"
 						>
-							{entry.channelId ? "Edit channel" : "Edit alternative names"}
+							{entry.channelId ? "Edit channel" : "Edit artist"}
 						</Button>
 						{entry.channelId && (
 							<ClearEntryButton
@@ -1001,39 +1009,43 @@ function ArtistDetails({
 					onSubmit={save}
 				>
 					<FieldGroup className="gap-3">
-						{entry.channelId && (
-							<>
-								<Field>
-									<FieldLabel htmlFor={`catalog-name-${entry.channelId}`}>
-										Channel name
-									</FieldLabel>
-									<Input
-										id={`catalog-name-${entry.channelId}`}
-										maxLength={512}
-										onChange={(e) => setName(e.target.value)}
-										required
-										value={name}
-									/>
-								</Field>
-								<Field>
-									<FieldLabel htmlFor={`catalog-mbid-${entry.channelId}`}>
-										MusicBrainz artist ID or link
-									</FieldLabel>
-									<Input
-										id={`catalog-mbid-${entry.channelId}`}
-										maxLength={160}
-										onChange={(e) => setMbid(e.target.value)}
-										value={mbid}
-									/>
-								</Field>
-							</>
+						{!linked && (
+							<Field>
+								<FieldLabel
+									htmlFor={`catalog-name-${entry.channelId ?? entry.id}`}
+								>
+									{entry.channelId ? "Channel name" : "Artist name"}
+								</FieldLabel>
+								<Input
+									id={`catalog-name-${entry.channelId ?? entry.id}`}
+									maxLength={512}
+									onChange={(e) => setName(e.target.value)}
+									required
+									value={name}
+								/>
+							</Field>
 						)}
-						<CatalogAliasField
-							disabled={busy}
-							kind="names"
-							onChange={setAliases}
-							value={aliases}
-						/>
+						{entry.channelId && (
+							<Field>
+								<FieldLabel htmlFor={`catalog-mbid-${entry.channelId}`}>
+									MusicBrainz artist ID or link
+								</FieldLabel>
+								<Input
+									id={`catalog-mbid-${entry.channelId}`}
+									maxLength={160}
+									onChange={(e) => setMbid(e.target.value)}
+									value={mbid}
+								/>
+							</Field>
+						)}
+						{!linked && (
+							<CatalogAliasField
+								disabled={busy}
+								kind="names"
+								onChange={setAliases}
+								value={aliases}
+							/>
+						)}
 						<div className="flex gap-2">
 							<Button disabled={busy || !name.trim()} size="sm">
 								Save changes

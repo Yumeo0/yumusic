@@ -176,28 +176,12 @@ export function catalogCreditChannel(
 	return matches.length === 1 ? matches[0].youtube_id : undefined;
 }
 
-export function catalogCreditAliases(
-	name: string,
-	artist: CreditArtistRow | null,
-	channelId?: string,
-) {
+export function catalogCreditAliases(artist: ArtistRow | null) {
 	if (!artist) return;
-	const channel = artist.music_catalog_artist_channels.find(
-		(channel) => channel.youtube_id === channelId && channel.verified_at,
-	);
-	const aliases = catalogAliases(
-		channel?.alternative_names_override ?? [
-			artist.name,
-			channel?.name,
-			...(artist.alternative_names ?? []),
-			...withoutYouTubeTopicAliases(
-				channel?.alternative_names ?? [],
-				channel?.name,
-			),
-		],
-		name,
-	);
-	return aliases.length || channel ? aliases : undefined;
+	return [
+		artist.name,
+		...catalogAliases(artist.alternative_names ?? [], artist.name),
+	];
 }
 
 function batches(values: string[]) {
@@ -220,11 +204,7 @@ function readTrack(row: TrackRow): CatalogTrack {
 	const legacyArtist = primary && {
 		name: primary.name,
 		youtubeId: legacyChannel,
-		alternativeNames: catalogCreditAliases(
-			primary.name,
-			primary,
-			legacyChannel,
-		),
+		alternativeNames: catalogCreditAliases(primary),
 		musicbrainzId: mbid(primary.musicbrainz_id),
 	};
 	const credits = [...row.music_catalog_song_credits]
@@ -248,11 +228,7 @@ function readTrack(row: TrackRow): CatalogTrack {
 				);
 				return {
 					name: credited_name,
-					alternativeNames: catalogCreditAliases(
-						credited_name,
-						artist,
-						youtubeId,
-					),
+					alternativeNames: catalogCreditAliases(artist),
 					role: readSongArtistRole(role),
 					youtubeId,
 					channelFromArtist: !!youtubeId && youtubeId !== channel_id,
@@ -397,6 +373,22 @@ export async function refreshCatalogTrack(videoId: string) {
 	);
 }
 
+export async function refreshCatalogArtist(musicbrainzId: string) {
+	for (const [videoId, entry] of tracks) {
+		if (
+			!entry.value?.credits.some(
+				(credit) => credit.musicbrainzId === musicbrainzId,
+			)
+		)
+			continue;
+		entry.expires = 0;
+		if (trackListeners.has(videoId)) void refreshCatalogTrack(videoId);
+	}
+	await lookupCatalogArtists({ musicbrainzIds: [musicbrainzId] }).catch(
+		() => [],
+	);
+}
+
 function remember<T>(
 	cache: LruCache<string, Cached<T>>,
 	key: string,
@@ -519,14 +511,13 @@ async function queryArtists(
 				channelId: row.youtube_id,
 				name,
 				alternativeNames: catalogAliases(
-					row.alternative_names_override ?? [
-						...withoutYouTubeTopicAliases(
-							row.alternative_names ?? [],
-							row.name,
-						),
-						...(identity?.alternative_names ?? []),
-						row.name,
-					],
+					identity
+						? (identity.alternative_names ?? [])
+						: (row.alternative_names_override ??
+								withoutYouTubeTopicAliases(
+									row.alternative_names ?? [],
+									row.name,
+								)),
 					name,
 				),
 				aliasesPending: !(

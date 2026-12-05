@@ -251,12 +251,16 @@ async function update(action: string, input: unknown, actor: string) {
 		case "untrust":
 			data = { userId: requiredUuid(body.userId) };
 			break;
-		case "save-artist-aliases":
+		case "save-artist-aliases": {
+			const name =
+				body.name === undefined ? undefined : requiredText(body.name, 512);
 			data = {
 				id: requiredUuid(body.id),
-				alternativeNames: requiredAliases(body.alternativeNames),
+				...(name && { name }),
+				alternativeNames: requiredAliases(body.alternativeNames, name),
 			};
 			break;
+		}
 		case "save-artist":
 		case "clear-artist": {
 			const channelId = identifier(body.channelId, channelIdPattern);

@@ -38,7 +38,7 @@ test("song credits reuse a verified channel for the same catalog artist", () => 
 	).toBeUndefined();
 });
 
-test("song credits carry display aliases from their catalog identity and chosen channel", () => {
+test("song credits carry the same display names from their shared artist identity", () => {
 	const artist = {
 		name: "Hatsune Miku",
 		musicbrainz_id: "130d679a-9a92-4373-8348-0800b6b93a30",
@@ -46,39 +46,19 @@ test("song credits carry display aliases from their catalog identity and chosen 
 		alternative_names: ["初音ミク", "Miku Hatsune"],
 		music_catalog_artist_channels: [],
 	};
-	expect(catalogCreditAliases("初音ミク", artist)).toEqual([
+	expect(catalogCreditAliases(artist)).toEqual([
 		"Hatsune Miku",
+		"初音ミク",
 		"Miku Hatsune",
 	]);
-	const channel = {
-		...official,
-		name: "Hatsune Miku",
-		alternative_names_override: ["Miku"],
+	const linked = {
+		...artist,
+		music_catalog_artist_channels: [
+			{ ...official, alternative_names_override: ["Miku"] },
+			{ ...topic, alternative_names: ["Hatsune Miku – Thema", "初音未来"] },
+		],
 	};
-	expect(
-		catalogCreditAliases(
-			"初音ミク",
-			{ ...artist, music_catalog_artist_channels: [channel] },
-			channel.youtube_id,
-		),
-	).toEqual(["Miku"]);
-
-	expect(
-		catalogCreditAliases(
-			"Hatsune Miku",
-			{
-				...artist,
-				music_catalog_artist_channels: [
-					{
-						...channel,
-						alternative_names: ["Hatsune Miku – Thema", "Тема", "初音未来"],
-						alternative_names_override: null,
-					},
-				],
-			},
-			channel.youtube_id,
-		),
-	).toEqual(["初音ミク", "Miku Hatsune", "初音未来"]);
+	expect(catalogCreditAliases(linked)).toEqual(catalogCreditAliases(artist));
 });
 
 test("multiple verified channels require a unique match to the credited name or alias", () => {
