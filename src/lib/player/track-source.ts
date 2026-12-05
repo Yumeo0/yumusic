@@ -2,7 +2,7 @@ import type { YT } from "youtubei.js/web";
 import { getDownloadEntry, hydrateDownloads } from "@/lib/downloads/downloads";
 import {
 	catalogNeedsEnrichment,
-	contributeCatalogVideo,
+	contributeCatalogPlayback,
 	getCatalogTrack,
 } from "@/lib/music/catalog";
 import type { Song } from "@/lib/music/song";
@@ -74,7 +74,7 @@ export async function loadTrack(
 			}),
 	);
 	if (intent === "play" && track.catalogContributionId)
-		void contributeCatalogVideo(track.catalogContributionId).catch(
+		void contributeCatalogPlayback(track.catalogContributionId).catch(
 			() => undefined,
 		);
 	return track;
@@ -200,7 +200,7 @@ async function prepareStreamTrack<T>(
 	const catalogContributionId =
 		intent !== "prepare" &&
 		videoId === song.id &&
-		info.is_unlisted === false &&
+		info.is_unlisted !== true &&
 		!info.is_private &&
 		catalogNeedsEnrichment(cached)
 			? videoId

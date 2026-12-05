@@ -25,7 +25,7 @@ import {
 } from "@/lib/listen-together/room";
 import {
 	CATALOG_METADATA_VERSION,
-	contributeCatalogVideo,
+	contributeCatalogPlayback,
 	getCatalogTrack,
 } from "@/lib/music/catalog";
 import type { Song } from "@/lib/music/song";
@@ -484,7 +484,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
 			const { target, incoming } = state;
 			if (incoming.catalogContributionId)
-				void contributeCatalogVideo(incoming.catalogContributionId).catch(
+				void contributeCatalogPlayback(incoming.catalogContributionId).catch(
 					() => undefined,
 				);
 			setHistory((prev) => [...prev.slice(-99), state.fromSong]);

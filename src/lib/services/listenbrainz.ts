@@ -5,8 +5,8 @@
 
 import packageJson from "../../../package.json";
 import {
+	contributeCatalogPlayback,
 	contributeCatalogRecording,
-	contributeCatalogVideo,
 	getCatalogTrack,
 	shouldCheckCatalogMatch,
 } from "../music/catalog";
@@ -369,7 +369,7 @@ export async function findRecording(
 	if (catalogVideoId) {
 		if (linked?.recording) {
 			if (!linked.recordingCheckedAt)
-				void contributeCatalogVideo(catalogVideoId);
+				void contributeCatalogPlayback(catalogVideoId);
 			const local =
 				exactVideo?.recording === linked.recording
 					? exactVideo
@@ -428,7 +428,7 @@ export async function findRecording(
 	if (catalogVideoId) {
 		if (local) void contributeCatalogRecording(catalogVideoId, local.recording);
 		else if (shouldCheckCatalogMatch(linked?.recordingCheckedAt))
-			void contributeCatalogVideo(catalogVideoId);
+			void contributeCatalogPlayback(catalogVideoId);
 	}
 	return local ?? null;
 }

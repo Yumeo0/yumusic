@@ -180,6 +180,7 @@ async function submitVideo(
 	timing?: Timing,
 	catalogAdmin = false,
 	recordingHint?: string,
+	playback = false,
 ) {
 	const result = await admin
 		.from("music_catalog_songs")
@@ -251,8 +252,10 @@ async function submitVideo(
 	if (!needsVideo && !pendingArtists.length)
 		return reply(200, { status: "cached" });
 	const followup =
-		!!existing?.verified_at &&
-		(needsRecording || needsCreditArtists || pendingArtists.length > 0);
+		playback ||
+		!!recordingHint ||
+		(!!existing?.verified_at &&
+			(needsRecording || needsCreditArtists || pendingArtists.length > 0));
 	if (!(await allowWork(userId, followup))) return catalogRateLimited(followup);
 	if (!needsVideo) {
 		const pending = await resolveArtistChannels(pendingArtists, key);
@@ -513,10 +516,8 @@ async function submitArtist(id: string, userId: string, key: string) {
 
 function parseRequest(input: unknown) {
 	if (!input || typeof input !== "object") return;
-	const { videoId, channelId, highlight, recordingHint } = input as Record<
-		string,
-		unknown
-	>;
+	const { videoId, channelId, highlight, recordingHint, playback } =
+		input as Record<string, unknown>;
 	if (
 		typeof videoId === "string" &&
 		videoIdPattern.test(videoId) &&
@@ -526,13 +527,15 @@ function parseRequest(input: unknown) {
 		const hint = mbid(recordingHint);
 		if (
 			(highlight === undefined || timing) &&
-			(recordingHint === undefined || hint)
+			(recordingHint === undefined || hint) &&
+			(playback === undefined || typeof playback === "boolean")
 		)
 			return {
 				kind: "video" as const,
 				id: videoId,
 				timing,
 				recordingHint: hint,
+				playback: playback === true,
 			};
 	}
 	if (
@@ -540,7 +543,8 @@ function parseRequest(input: unknown) {
 		channelIdPattern.test(channelId) &&
 		videoId === undefined &&
 		highlight === undefined &&
-		recordingHint === undefined
+		recordingHint === undefined &&
+		playback === undefined
 	)
 		return { kind: "artist" as const, id: channelId };
 }
@@ -587,6 +591,7 @@ Deno.serve(async (request: Request) => {
 					input.timing,
 					!!input.timing && (await isCatalogAdmin(user)),
 					input.recordingHint,
+					input.playback,
 				)
 			: await submitArtist(input.id, user.id, apiKey);
 	} catch (error) {
