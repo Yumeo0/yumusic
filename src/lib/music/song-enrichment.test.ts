@@ -7,6 +7,7 @@ import {
 	catalogSongEnrichment,
 	knownSongArtistChannel,
 	lookupSongArtistMusicBrainzIds,
+	resolveCatalogSongArtists,
 } from "./song-enrichment";
 
 const hoyoChannel = "UCJ4yjqc1XuGgiE35NsSSkYA";
@@ -78,9 +79,10 @@ test("Nakuru's cataloged and uncataloged songs reuse the verified channel identi
 	const nakuru = "439f95cd-0799-4090-b6e3-f2a9fa331fcb";
 	const official = "UCFuipONWugAXoz4eqzuaN3A";
 	const topic = "UCQHCHIoeu0FRJTJNMG2_Ezw";
-	const raw = {
+	const raw: Song = {
 		...song,
-		id: "gKtCzwKZTPQ",
+		id: "zAmCpX9rmzE",
+		title: "INTERNET YAMERO",
 		artist: "Nakuru Aitsuki",
 		artistId: official,
 		artists: [{ name: "Nakuru Aitsuki", id: official }],
@@ -112,6 +114,10 @@ test("Nakuru's cataloged and uncataloged songs reuse the verified channel identi
 			})),
 	);
 	try {
+		expect((await resolveCatalogSongArtists(raw)).artists).toEqual([
+			{ name: raw.artist, id: official, musicbrainzId: nakuru },
+		]);
+		expect(tracks).not.toHaveBeenCalled();
 		expect(await lookupSongArtistMusicBrainzIds(raw)).toEqual([nakuru]);
 		expect(await lookupSongArtistMusicBrainzIds(saved)).toEqual([nakuru]);
 		expect(await lookupSongArtistMusicBrainzIds(raw, "BrowseSong1")).toEqual(

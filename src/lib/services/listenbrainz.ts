@@ -6,8 +6,8 @@
 import packageJson from "../../../package.json";
 import { getCatalogTrack, shouldCheckCatalogMatch } from "../music/catalog";
 import {
-	contributeCatalogPlayback,
 	contributeCatalogRecording,
+	prioritizeCatalogVideo,
 } from "../music/catalog-browse";
 import {
 	type MusicBrainzUrlLookup,
@@ -369,7 +369,7 @@ export async function findRecording(
 	if (catalogVideoId) {
 		if (linked?.recording) {
 			if (!linked.recordingCheckedAt)
-				void contributeCatalogPlayback(catalogVideoId);
+				void prioritizeCatalogVideo(catalogVideoId);
 			const local =
 				exactVideo?.recording === linked.recording
 					? exactVideo
@@ -428,7 +428,7 @@ export async function findRecording(
 	if (catalogVideoId) {
 		if (local) void contributeCatalogRecording(catalogVideoId, local.recording);
 		else if (shouldCheckCatalogMatch(linked?.recordingCheckedAt))
-			void contributeCatalogPlayback(catalogVideoId);
+			void prioritizeCatalogVideo(catalogVideoId);
 	}
 	return local ?? null;
 }

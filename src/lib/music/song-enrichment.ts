@@ -2,6 +2,7 @@ import { applySongDescription } from "@/lib/utils/description";
 import { formatArtistName } from "@/lib/utils/title";
 import {
 	CATALOG_METADATA_VERSION,
+	type CatalogArtist,
 	type CatalogTrack,
 	getCatalogTrack,
 	isCatalogChannelId,
@@ -27,6 +28,7 @@ export interface SongEnrichment {
 	description?: string;
 	upload?: boolean;
 	catalog?: CatalogMetadata;
+	artistMusicBrainzIds?: Record<string, string>;
 }
 
 export function catalogSongEnrichment(
@@ -80,6 +82,47 @@ export function knownSongArtistChannel(song: Song, name: string) {
 	return channels.size === 1 ? channels.values().next().value : undefined;
 }
 
+export function songArtistChannelIds(song: Song) {
+	return [song.artistId, ...(song.artists ?? []).map(({ id }) => id)].filter(
+		isCatalogChannelId,
+	);
+}
+
+export function catalogArtistMusicBrainzIds(artists: CatalogArtist[]) {
+	return Object.fromEntries(
+		artists.flatMap(({ channelId, musicbrainzId, verifiedAt }) =>
+			verifiedAt && musicbrainzId ? [[channelId, musicbrainzId] as const] : [],
+		),
+	);
+}
+
+function applyArtistMusicBrainzIds<S extends Song>(
+	song: S,
+	ids?: Record<string, string>,
+): S {
+	if (!ids) return song;
+	const credits = song.artists?.length
+		? song.artists
+		: [{ name: song.artist, id: song.artistId, musicbrainzId: undefined }];
+	let changed = false;
+	const artists = credits.map((credit) => {
+		const musicbrainzId = isCatalogChannelId(credit.id)
+			? ids[credit.id]
+			: undefined;
+		if (!musicbrainzId || credit.musicbrainzId) return credit;
+		changed = true;
+		return { ...credit, musicbrainzId };
+	});
+	return changed ? { ...song, artists } : song;
+}
+
+export async function resolveCatalogSongArtists<S extends Song>(song: S) {
+	const channelIds = songArtistChannelIds(song);
+	if (!channelIds.length) return song;
+	const artists = await lookupCatalogArtists({ channelIds }).catch(() => []);
+	return applyArtistMusicBrainzIds(song, catalogArtistMusicBrainzIds(artists));
+}
+
 export async function lookupSongArtistMusicBrainzIds(
 	song: Song,
 	videoId = song.id,
@@ -107,16 +150,14 @@ export async function lookupSongArtistMusicBrainzIds(
 	const matches = channels.length
 		? await lookupCatalogArtists({ channelIds: channels })
 		: [];
-	const verified = new Map(
-		matches
-			.filter(({ verifiedAt }) => verifiedAt)
-			.map(({ channelId, musicbrainzId }) => [channelId, musicbrainzId]),
-	);
+	const verified = catalogArtistMusicBrainzIds(matches);
 	return [
 		...new Set(
 			credits.flatMap(
 				({ id, musicbrainzId }) =>
-					musicbrainzId ?? (id && verified.get(id)) ?? [],
+					musicbrainzId ??
+					(isCatalogChannelId(id) ? verified[id] : undefined) ??
+					[],
 			),
 		),
 	];
@@ -127,6 +168,16 @@ export function applySongEnrichment<S extends Song>(
 	enrichment?: SongEnrichment,
 ): S {
 	if (!enrichment) return song;
+	return applyArtistMusicBrainzIds(
+		applySongMetadata(song, enrichment),
+		enrichment.artistMusicBrainzIds,
+	);
+}
+
+function applySongMetadata<S extends Song>(
+	song: S,
+	enrichment: SongEnrichment,
+): S {
 	const { catalog } = enrichment;
 	const description = song.description || enrichment.description;
 	const upload = song.upload ?? enrichment.upload;

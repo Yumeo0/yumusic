@@ -1,4 +1,11 @@
+import { catalogNeedsEnrichment, getCatalogTrack } from "@/lib/music/catalog";
+import { prioritizeCatalogVideo } from "@/lib/music/catalog-browse";
 import type { Song } from "@/lib/music/song";
+import {
+	applySongEnrichment,
+	catalogSongEnrichment,
+	resolveCatalogSongArtists,
+} from "@/lib/music/song-enrichment";
 import { applySongDescription } from "@/lib/utils/description";
 import { biggestThumb, formatDuration, hiResThumb } from "@/lib/utils/utils";
 import { getYoutubeClient } from "./client-session";
@@ -31,8 +38,12 @@ function cleanAuthor(name: string | null | undefined): string | undefined {
 export async function getSongPreview(
 	videoId: string,
 ): Promise<SongPreview | null> {
+	const catalog = getCatalogTrack(videoId);
 	const client = await getYoutubeClient();
-	const meta = await getTrackMeta(videoId);
+	const meta = await getTrackMeta(
+		videoId,
+		catalog.then((track) => track?.titleMetadata?.sourceTitle),
+	);
 	// A music video resolves to its album track: the preview shows what will
 	// be played — the song — not the video.
 	const version = meta?.songVersion ?? null;
@@ -83,10 +94,22 @@ export async function getSongPreview(
 		// No release behind the video: its title is the uploader's own string.
 		upload: version ? undefined : meta ? !meta.album : undefined,
 	};
-	const album = version?.album ?? meta?.album;
+	const described = description
+		? applySongDescription(song, description)
+		: song;
+	const track = await (song.id === videoId
+		? catalog
+		: getCatalogTrack(song.id));
+	if (
+		basic?.is_private !== true &&
+		basic?.is_unlisted !== true &&
+		catalogNeedsEnrichment(track)
+	)
+		prioritizeCatalogVideo(song.id);
 	return {
-		// applySongDescription stores the text itself, so leave it off above.
-		song: description ? applySongDescription(song, description) : song,
-		album,
+		song: await resolveCatalogSongArtists(
+			applySongEnrichment(described, catalogSongEnrichment(track)),
+		),
+		album: version?.album ?? meta?.album,
 	};
 }

@@ -184,6 +184,7 @@ export function LinkPreviewDialog() {
 	}, [videoId]);
 
 	const song = preview?.song ?? null;
+	const primaryArtist = song?.artists?.[0];
 	const entry = useDownloadEntry(song?.id);
 	const status = useDownloadStatus(song?.id);
 	const download = downloadAction(entry, status);
@@ -258,6 +259,16 @@ export function LinkPreviewDialog() {
 										<p className="mt-0.5 truncate text-sm text-muted-foreground">
 											<ArtistLinks song={song} />
 										</p>
+										{primaryArtist?.musicbrainzId && (
+											<a
+												className="text-xs text-muted-foreground underline-offset-3 hover:underline"
+												href={`https://musicbrainz.org/artist/${primaryArtist.musicbrainzId}`}
+												rel="noreferrer"
+												target="_blank"
+											>
+												MusicBrainz artist
+											</a>
+										)}
 										{details && (
 											<p className="mt-1 truncate text-xs text-muted-foreground/80">
 												{details}

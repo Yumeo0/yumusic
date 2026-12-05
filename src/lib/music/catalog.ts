@@ -63,7 +63,7 @@ export type CatalogTrack = {
 	highlight?: WrappedHighlight;
 };
 
-type CatalogArtist = {
+export type CatalogArtist = {
 	channelId: string;
 	name?: string;
 	alternativeNames?: string[];

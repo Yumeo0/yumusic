@@ -32,6 +32,7 @@ import type { Song } from "@/lib/music/song";
 import {
 	applySongEnrichment,
 	catalogSongEnrichment,
+	resolveCatalogSongArtists,
 } from "@/lib/music/song-enrichment";
 import {
 	songDisplayArtist,
@@ -80,6 +81,7 @@ async function copySongData(
 		);
 	const description =
 		song.description ?? (await fetchSongDescription(song.id)) ?? undefined;
+	song = await resolveCatalogSongArtists(song);
 	const described = song.titleMetadata
 		? song
 		: applySongDescription(song, description);

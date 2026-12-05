@@ -12,8 +12,8 @@ import {
 	getCatalogTrack,
 } from "./catalog";
 import {
-	contributeCatalogPlayback,
 	createCatalogBrowseContributions,
+	prioritizeCatalogVideo,
 	startCatalogBrowseQueue,
 } from "./catalog-browse";
 
@@ -118,7 +118,8 @@ test("playback can publish and refresh a song after the browse quota is exhauste
 			),
 		).toBe("paused");
 		expect(catalogContributionResumeAt()).toBeGreaterThan(Date.now());
-		contributeCatalogPlayback(videoId);
+		observer.add([{ videoId }]);
+		prioritizeCatalogVideo(videoId);
 		expect(await published.promise).toBe(recording);
 		expect(requests).toEqual([{ videoId }, { videoId, playback: true }]);
 		expect(from).toHaveBeenCalledWith("music_catalog_songs");

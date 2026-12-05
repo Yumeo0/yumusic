@@ -291,7 +291,8 @@ function currentQueue() {
 	return sharedQueue;
 }
 
-export function contributeCatalogPlayback(videoId: string) {
+export function prioritizeCatalogVideo(videoId: string) {
+	// The catalog API calls this priority flag "playback".
 	currentQueue().add([{ videoId, playback: true }]);
 }
 
