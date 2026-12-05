@@ -264,11 +264,13 @@ Revoking trust returns future submissions to review. The optional timing
 allowlist configured in the Edge Function remains independent of this setting.
 
 Forgejo's **Deploy Supabase** workflow runs on pushes to `main` that change the
-catalog backend or migrations. Configure `SUPABASE_ACCESS_TOKEN` as a repository
-secret with deployment access and set `SUPABASE_DB_PASSWORD` if the token's
-database permissions require a password. For a different backend, set the
-`SUPABASE_PROJECT_REF` repository variable. The workflow applies migrations and
-deploys the Edge Functions, including `catalog-moderation`.
+catalog backend or migrations. Set `SUPABASE_POOLER_URL` as a repository secret
+using the project's **Connect → Session pooler** URL on port `5432`. Replace the
+password placeholder with the URL-encoded database password. The session pooler
+lets the IPv4 runner apply migrations. Set `SUPABASE_ACCESS_TOKEN` as a
+repository secret with Edge Function deployment access. To target a different
+backend, update the pooler URL and the `SUPABASE_PROJECT_REF` repository variable
+together.
 
 ## Account trust
 
