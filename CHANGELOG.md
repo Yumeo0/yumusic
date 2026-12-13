@@ -4,6 +4,14 @@
 
 ### Features
 
+### Improvements
+
+### Bug fixes
+
+## [1.3.0] - 2026-12-13
+
+### Features
+
 - Added **Wrapped** listening stories powered by ListenBrainz, with automated recaps, highlights, ranking reveals, genre playback, shareable cards, and cross-device sync.
 - Added a shared music catalog that saves and reuses parsed song and artist metadata across users, with structured original, translated, romanized, and alias names and language tags.
 - Added **Fix song details** and **Edit artist** dialogs so signed-in users can submit song and artist corrections with live title previews and Catalog Admin review.
@@ -12,8 +20,6 @@
 
 - Improved title language resolution (`Original`, `Translation`, `Both`) using structured title types and language tags from YouTube localizations, MusicBrainz, and community edits.
 - Added opt-in Developer Mode toggles for the `Edited` song badge and catalog activity queue, plus a sidebar shortcut to **Music catalog** for catalog admins.
-
-### Bug fixes
 
 ## [1.2.2] - 2026-12-02
 
