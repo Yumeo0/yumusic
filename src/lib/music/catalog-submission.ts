@@ -1,8 +1,17 @@
 import {
+	type CatalogArtistNameEntry,
+	type CatalogArtistNameType,
 	type CatalogMusicBrainzAlias,
+	type CatalogTitleEntry,
+	type CatalogTitleType,
 	catalogAliases,
 	MAX_CATALOG_ALIAS_LENGTH,
 	MAX_CATALOG_ALIASES,
+	normalizeCatalogLanguage,
+	normalizeCatalogNameEntries,
+	readCatalogArtistNameType,
+	readCatalogNameEntries,
+	readCatalogTitleType,
 	readMusicBrainzAliases,
 } from "./catalog-aliases.ts";
 import {
@@ -56,6 +65,9 @@ export type CatalogArtistSnapshot = {
 	youtubeId: string;
 	name: string;
 	artistMbid?: string;
+	nameLanguage?: string;
+	nameType?: CatalogArtistNameType;
+	alternativeNameEntries?: CatalogArtistNameEntry[];
 	alternativeNames: string[];
 	musicbrainzAliases?: CatalogMusicBrainzAlias[];
 };
@@ -73,6 +85,9 @@ export type CatalogVideoSnapshot = {
 		upload: boolean | null;
 		metadataVersion: number;
 		titleMetadata: SongTitleMetadata;
+		titleLanguage?: string;
+		titleType?: CatalogTitleType;
+		alternativeTitleEntries?: CatalogTitleEntry[];
 		alternativeTitles: string[];
 		credits: Credit[];
 		recordingChecked: true;
@@ -131,6 +146,9 @@ export function readCatalogArtistSnapshot(
 		return;
 	const name = text(row.name);
 	const artistMbid = mbid(row.artistMbid);
+	const nameLanguage = normalizeCatalogLanguage(row.nameLanguage);
+	const nameType = readCatalogArtistNameType(row.nameType);
+	const entries = readCatalogNameEntries(row.alternativeNameEntries, "artist");
 	const alternativeNames = name && aliases(row.alternativeNames, name);
 	const musicbrainzAliases = readMusicBrainzAliases(
 		row.musicbrainzAliases,
@@ -139,6 +157,9 @@ export function readCatalogArtistSnapshot(
 	if (
 		!name ||
 		!alternativeNames ||
+		(row.nameLanguage !== undefined && !nameLanguage) ||
+		(row.nameType !== undefined && !nameType) ||
+		(row.alternativeNameEntries !== undefined && !entries) ||
 		(row.artistMbid !== undefined && !artistMbid) ||
 		(row.musicbrainzAliases !== undefined &&
 			(!artistMbid || !musicbrainzAliases))
@@ -146,6 +167,10 @@ export function readCatalogArtistSnapshot(
 		return;
 	return {
 		youtubeId: row.youtubeId,
+		nameLanguage,
+		nameType,
+		alternativeNameEntries:
+			entries && normalizeCatalogNameEntries(entries, name),
 		name,
 		artistMbid,
 		alternativeNames,
@@ -199,12 +224,21 @@ export function readCatalogVideoSnapshot(
 	)
 		return;
 	const title = text(metadata.title);
+	const titleLanguage = normalizeCatalogLanguage(metadata.titleLanguage);
+	const titleType = readCatalogTitleType(metadata.titleType);
+	const entries = readCatalogNameEntries(
+		metadata.alternativeTitleEntries,
+		"title",
+	);
 	const alternativeTitles = title && aliases(metadata.alternativeTitles, title);
 	const titleMetadata = readSongTitleMetadata(metadata.titleMetadata);
 	const credits = metadata.credits.map(readCredit);
 	if (
 		!title ||
 		!alternativeTitles ||
+		(metadata.titleLanguage !== undefined && !titleLanguage) ||
+		(metadata.titleType !== undefined && !titleType) ||
+		(metadata.alternativeTitleEntries !== undefined && !entries) ||
 		!titleMetadata ||
 		titleMetadata.recordingMatchVersion !== CATALOG_RECORDING_MATCH_VERSION ||
 		titleMetadata.recordingCreditVersion !== CATALOG_RECORDING_CREDIT_VERSION ||
@@ -306,6 +340,10 @@ export function readCatalogVideoSnapshot(
 		baseVerifiedAt: row.baseVerifiedAt,
 		metadata: {
 			title,
+			titleLanguage,
+			titleType,
+			alternativeTitleEntries:
+				entries && normalizeCatalogNameEntries(entries, title),
 			alternativeTitles,
 			titleMetadata,
 			credits: creditList,

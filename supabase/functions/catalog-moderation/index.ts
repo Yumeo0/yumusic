@@ -1,8 +1,14 @@
 import { createClient } from "npm:@supabase/supabase-js@2.119.2";
 import {
 	catalogAliases,
+	catalogEntryValues,
 	MAX_CATALOG_ALIAS_LENGTH,
 	MAX_CATALOG_ALIASES,
+	normalizeCatalogLanguage,
+	normalizeCatalogNameEntries,
+	readCatalogArtistNameType,
+	readCatalogNameEntries,
+	readCatalogTitleType,
 } from "../../../src/lib/music/catalog-aliases.ts";
 import { CATALOG_METADATA_VERSION } from "../../../src/lib/music/catalog-policy.ts";
 import {
@@ -53,6 +59,8 @@ const sections = new Set([
 const actions = new Set([
 	"approve",
 	"reject",
+	"approve-artist",
+	"reject-artist",
 	"trust",
 	"untrust",
 	"save-artist",
@@ -113,6 +121,75 @@ function requiredAliases(value: unknown, canonical = "") {
 	return catalogAliases(value, canonical);
 }
 
+function nullableField(
+	value: unknown,
+	read: (raw: unknown) => string | undefined,
+) {
+	if (value === undefined || value === null) return value;
+	const field = read(value);
+	if (!field) throw new RequestError(400, "invalid_fields");
+	return field;
+}
+
+function editedAt(value: unknown) {
+	if (value == null) return null;
+	if (
+		typeof value !== "string" ||
+		value.length > 40 ||
+		!Number.isFinite(Date.parse(value))
+	)
+		throw new RequestError(400, "invalid_request");
+	return value;
+}
+
+function reason(value: unknown) {
+	return value === undefined || (typeof value === "string" && !value.trim())
+		? ""
+		: requiredText(value, 1000);
+}
+
+function artistFields(input: Record<string, unknown>, name?: string) {
+	const entries = readCatalogNameEntries(
+		input.alternativeNameEntries,
+		"artist",
+	);
+	if (input.alternativeNameEntries !== undefined && !entries)
+		throw new RequestError(400, "invalid_aliases");
+	const alternativeNames =
+		input.alternativeNames === undefined
+			? undefined
+			: requiredAliases(input.alternativeNames, name);
+	return {
+		nameLanguage: nullableField(input.nameLanguage, normalizeCatalogLanguage),
+		nameType: nullableField(input.nameType, readCatalogArtistNameType),
+		alternativeNameEntries:
+			entries && normalizeCatalogNameEntries(entries, name),
+		alternativeNames: entries
+			? catalogEntryValues(
+					entries.filter((entry) => entry.type !== "legal"),
+					name,
+				)
+			: alternativeNames,
+		...(input.musicbrainzId !== undefined && {
+			musicbrainzId: optionalMbid(input.musicbrainzId),
+		}),
+	};
+}
+
+function proposedArtistCorrection(raw: unknown) {
+	const input = record(raw);
+	const name = requiredText(input.name, 512);
+	return {
+		name,
+		...artistFields(input, name),
+		channelId:
+			input.channelId == null
+				? input.channelId
+				: identifier(input.channelId, channelIdPattern),
+		reason: reason(input.reason),
+	};
+}
+
 function proposedClassification(value: unknown) {
 	const classification = readSongClassification(value);
 	if (
@@ -166,16 +243,29 @@ function proposedCorrection(raw: unknown) {
 			throw new RequestError(400, "invalid_credit_role");
 		return { name, channelId, artistMbid, role };
 	});
+	const entries = readCatalogNameEntries(
+		input.alternativeTitleEntries,
+		"title",
+	);
+	if (input.alternativeTitleEntries !== undefined && !entries)
+		throw new RequestError(400, "invalid_aliases");
+	const alternativeTitles =
+		input.alternativeTitles === undefined
+			? undefined
+			: requiredAliases(input.alternativeTitles, title);
 	return {
 		title,
-		...(input.alternativeTitles !== undefined && {
-			alternativeTitles: requiredAliases(input.alternativeTitles, title),
+		titleLanguage: nullableField(input.titleLanguage, normalizeCatalogLanguage),
+		titleType: nullableField(input.titleType, readCatalogTitleType),
+		alternativeTitleEntries:
+			entries && normalizeCatalogNameEntries(entries, title),
+		alternativeTitles: entries
+			? catalogEntryValues(entries, title)
+			: alternativeTitles,
+		reason: reason(input.reason),
+		...(input.recordingMbid !== undefined && {
+			recordingMbid: optionalMbid(input.recordingMbid),
 		}),
-		reason:
-			typeof input.reason === "string" && input.reason.trim()
-				? requiredText(input.reason, 1000)
-				: "",
-		recordingMbid: optionalMbid(input.recordingMbid),
 		metadataVersion: CATALOG_METADATA_VERSION,
 		credits,
 		...(input.classification !== undefined && {
@@ -214,6 +304,8 @@ async function update(action: string, input: unknown, actor: string) {
 	let data: Json;
 	switch (action) {
 		case "approve":
+		case "approve-artist":
+		case "reject-artist":
 		case "reject": {
 			data = { id: requiredUuid(body.id) };
 			break;
@@ -228,7 +320,7 @@ async function update(action: string, input: unknown, actor: string) {
 			data = {
 				id: requiredUuid(body.id),
 				...(name && { name }),
-				alternativeNames: requiredAliases(body.alternativeNames, name),
+				...artistFields(body, name),
 			};
 			break;
 		}
@@ -243,10 +335,7 @@ async function update(action: string, input: unknown, actor: string) {
 			data = {
 				channelId,
 				name,
-				musicbrainzId: optionalMbid(body.musicbrainzId),
-				...(body.alternativeNames !== undefined && {
-					alternativeNames: requiredAliases(body.alternativeNames, name),
-				}),
+				...artistFields(body, name),
 			};
 			break;
 		}
@@ -316,17 +405,30 @@ Deno.serve(async (request: Request) => {
 		const input = record(decoded);
 		const isAdmin = await isCatalogAdmin(user);
 		if (input.operation === "access") return reply(200, { admin: isAdmin });
+		if (input.operation === "submit-artist") {
+			const artistId =
+				input.artistId == null ? null : requiredUuid(input.artistId);
+			const channelId =
+				input.channelId == null
+					? null
+					: identifier(input.channelId, channelIdPattern);
+			if (!artistId && !channelId) throw new RequestError(400, "invalid_id");
+			const proposed = proposedArtistCorrection(input.proposed);
+			const result = await admin.rpc("catalog_submit_artist_correction", {
+				p_actor: user.id,
+				p_artist: artistId,
+				p_channel: channelId,
+				p_base: editedAt(input.editedAt),
+				p_proposed: proposed,
+				p_admin: isAdmin,
+			});
+			if (result.error) throw result.error;
+			return statusResult(record(result.data).status);
+		}
 		if (input.operation === "submit") {
 			const video = identifier(input.videoId, videoIdPattern);
 			const proposed = proposedCorrection(input.proposed);
-			const base = input.editedAt ?? null;
-			if (
-				base !== null &&
-				(typeof base !== "string" ||
-					base.length > 40 ||
-					!Number.isFinite(Date.parse(base)))
-			)
-				throw new RequestError(400, "invalid_request");
+			const base = editedAt(input.editedAt);
 			const title = await correctionSourceTitle(video, input.sourceTitle);
 			const result = await admin.rpc("catalog_submit_correction", {
 				p_actor: user.id,

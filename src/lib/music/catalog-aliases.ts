@@ -191,3 +191,252 @@ export function catalogAliases(
 	}
 	return aliases;
 }
+
+export const CATALOG_TITLE_TYPES = [
+	"original",
+	"translation",
+	"romanization",
+	"alias",
+] as const;
+export const CATALOG_ARTIST_NAME_TYPES = [
+	...CATALOG_TITLE_TYPES,
+	"legal",
+] as const;
+export type CatalogTitleType = (typeof CATALOG_TITLE_TYPES)[number];
+export type CatalogArtistNameType = (typeof CATALOG_ARTIST_NAME_TYPES)[number];
+export type CatalogNameEntry<T extends string = CatalogArtistNameType> = {
+	value: string;
+	type: T;
+	language?: string;
+	primary?: true;
+};
+export type CatalogTitleEntry = CatalogNameEntry<CatalogTitleType>;
+export type CatalogArtistNameEntry = CatalogNameEntry<CatalogArtistNameType>;
+
+export const catalogTitleTypeLabels: Record<CatalogTitleType, string> = {
+	original: "Original",
+	translation: "Translation",
+	romanization: "Romanization",
+	alias: "Alias",
+};
+export const catalogArtistNameTypeLabels: Record<
+	CatalogArtistNameType,
+	string
+> = {
+	...catalogTitleTypeLabels,
+	legal: "Legal name",
+};
+
+export const CATALOG_COMMON_LANGUAGES = [
+	{ code: "ja", label: "Japanese" },
+	{ code: "en", label: "English" },
+	{ code: "ja-Latn", label: "Japanese (Latin)" },
+	{ code: "ko", label: "Korean" },
+	{ code: "ko-Latn", label: "Korean (Latin)" },
+	{ code: "zh", label: "Chinese" },
+	{ code: "zh-Hant", label: "Traditional Chinese" },
+	{ code: "zh-Latn", label: "Chinese (Latin)" },
+	{ code: "de", label: "German" },
+	{ code: "fr", label: "French" },
+	{ code: "es", label: "Spanish" },
+	{ code: "pt", label: "Portuguese" },
+	{ code: "it", label: "Italian" },
+	{ code: "ru", label: "Russian" },
+	{ code: "id", label: "Indonesian" },
+	{ code: "th", label: "Thai" },
+	{ code: "vi", label: "Vietnamese" },
+	{ code: "ar", label: "Arabic" },
+];
+
+export function normalizeCatalogLanguage(value: unknown): string | undefined {
+	if (typeof value !== "string") return;
+	const tag = value.trim().replaceAll("_", "-").toLowerCase();
+	if (!/^[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,3}$/i.test(tag)) return;
+	return tag
+		.split("-")
+		.map((part, index) => {
+			if (!index) return part;
+			if (/^[a-z]{4}$/.test(part)) return part[0].toUpperCase() + part.slice(1);
+			return /^[a-z]{2}$/.test(part) ? part.toUpperCase() : part;
+		})
+		.join("-");
+}
+
+export function formatCatalogLanguage(code?: string): string {
+	const tag = normalizeCatalogLanguage(code);
+	if (!tag) return code ?? "";
+	const common = CATALOG_COMMON_LANGUAGES.find(({ code }) => code === tag);
+	if (common) return common.label;
+	try {
+		return new Intl.DisplayNames(["en"], { type: "language" }).of(tag) ?? tag;
+	} catch {
+		return tag;
+	}
+}
+
+export function readCatalogTitleType(value: unknown) {
+	return CATALOG_TITLE_TYPES.find((type) => type === value);
+}
+export function readCatalogArtistNameType(value: unknown) {
+	return CATALOG_ARTIST_NAME_TYPES.find((type) => type === value);
+}
+
+export function inferLanguageFromScript(text: string): string | undefined {
+	const languages = [
+		/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text) && "ja",
+		/\p{Script=Hangul}/u.test(text) && "ko",
+		/\p{Script=Thai}/u.test(text) && "th",
+	].filter(Boolean);
+	if (languages.length === 1) return languages[0] || undefined;
+}
+
+export function normalizeCatalogNameEntries<T extends CatalogArtistNameType>(
+	entries: readonly CatalogNameEntry<T>[],
+	canonical = "",
+): CatalogNameEntry<T>[] {
+	const seen = new Map<string, CatalogNameEntry<T>>();
+	const exclude = canonical.trim().normalize("NFC").toLowerCase();
+	for (const entry of entries) {
+		const value = entry.value.trim().normalize("NFC");
+		const key = value.toLowerCase();
+		if (
+			!value ||
+			key === exclude ||
+			Array.from(value).length > MAX_CATALOG_ALIAS_LENGTH
+		)
+			continue;
+		const prior = seen.get(key);
+		if (!prior && seen.size >= MAX_CATALOG_ALIASES) continue;
+		const upgrade = prior?.type === "alias" && entry.type !== "alias";
+		const language = normalizeCatalogLanguage(entry.language);
+		const mergedLanguage = upgrade
+			? (language ?? prior?.language)
+			: (prior?.language ?? language);
+		seen.set(key, {
+			value: prior?.value ?? value,
+			type: upgrade ? entry.type : (prior?.type ?? entry.type),
+			...(mergedLanguage && { language: mergedLanguage }),
+			...((entry.primary || prior?.primary) && { primary: true }),
+		});
+	}
+	return [...seen.values()];
+}
+
+export function readCatalogNameEntries(
+	value: unknown,
+	kind: "title",
+): CatalogTitleEntry[] | undefined;
+export function readCatalogNameEntries(
+	value: unknown,
+	kind: "artist",
+): CatalogArtistNameEntry[] | undefined;
+export function readCatalogNameEntries(
+	value: unknown,
+	kind: "title" | "artist",
+): CatalogNameEntry[] | undefined {
+	if (!Array.isArray(value) || value.length > MAX_CATALOG_ALIASES) return;
+	const entries: CatalogNameEntry[] = [];
+	for (const item of value) {
+		if (!item || typeof item !== "object" || Array.isArray(item)) return;
+		const type =
+			kind === "title"
+				? readCatalogTitleType(item.type)
+				: readCatalogArtistNameType(item.type);
+		const language = normalizeCatalogLanguage(item.language);
+		const text =
+			typeof item.value === "string" && item.value.trim().normalize("NFC");
+		if (
+			!type ||
+			!text ||
+			Array.from(text).length > MAX_CATALOG_ALIAS_LENGTH ||
+			(item.language !== undefined && !language) ||
+			(item.primary !== undefined && item.primary !== true)
+		)
+			return;
+		entries.push({ value: text, type, language, primary: item.primary });
+	}
+	return normalizeCatalogNameEntries(entries);
+}
+
+export function catalogEntryValues(
+	entries: readonly { value: string }[],
+	canonical = "",
+) {
+	return catalogAliases(
+		entries.map((entry) => entry.value),
+		canonical,
+	);
+}
+
+export function mergeCatalogNameEntries<
+	T extends CatalogArtistNameType = CatalogTitleType,
+>(
+	lists: readonly (readonly CatalogNameEntry<T>[] | undefined)[],
+	legacy: readonly string[] = [],
+	canonical = "",
+): CatalogNameEntry<T | "alias">[] {
+	return normalizeCatalogNameEntries<T | "alias">(
+		[
+			...lists.flatMap((list) => list ?? []),
+			...legacy.map((value) => ({ value, type: "alias" as const })),
+		],
+		canonical,
+	);
+}
+
+function writingSystem(text: string) {
+	const letters = text.replace(/[^\p{L}]/gu, "");
+	if (!letters) return;
+	return /^\p{Script=Latin}+$/u.test(letters) ? "latin" : "non-latin";
+}
+
+export function inferredCatalogNameType(
+	primary: string,
+	value: string,
+	language?: string,
+): CatalogTitleType {
+	if (language?.split("-").includes("Latn")) return "romanization";
+	const source = writingSystem(primary);
+	const alias = writingSystem(value);
+	if (source === "non-latin" && alias === "latin") return "translation";
+	if (source === "latin" && alias === "non-latin") return "original";
+	return "alias";
+}
+
+export function musicBrainzAliasesToNameEntries(
+	aliases: readonly CatalogMusicBrainzAlias[],
+	kind: "title",
+	primaryText?: string,
+): CatalogTitleEntry[];
+export function musicBrainzAliasesToNameEntries(
+	aliases: readonly CatalogMusicBrainzAlias[],
+	kind: "artist",
+	primaryText?: string,
+): CatalogArtistNameEntry[];
+export function musicBrainzAliasesToNameEntries(
+	aliases: readonly CatalogMusicBrainzAlias[],
+	kind: "title" | "artist",
+	primaryText?: string,
+): CatalogNameEntry[];
+export function musicBrainzAliasesToNameEntries(
+	aliases: readonly CatalogMusicBrainzAlias[],
+	kind: "title" | "artist",
+	primaryText = "",
+): CatalogNameEntry[] {
+	const entries: CatalogNameEntry[] = [];
+	for (const { name, type, locale, primary } of aliases) {
+		if (type === "Search hint" || (kind === "title" && type === "Legal name"))
+			continue;
+		const language = normalizeCatalogLanguage(locale);
+		entries.push({
+			value: name,
+			type:
+				type === "Legal name"
+					? "legal"
+					: inferredCatalogNameType(primaryText, name, language),
+			language,
+			primary,
+		});
+	}
+	return normalizeCatalogNameEntries(entries, primaryText);
+}

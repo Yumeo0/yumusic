@@ -13,8 +13,19 @@ import {
 	trackCatalogActivity,
 } from "./catalog-activity";
 import {
+	type CatalogArtistNameEntry,
+	type CatalogArtistNameType,
 	type CatalogMusicBrainzAlias,
+	type CatalogTitleEntry,
+	type CatalogTitleType,
 	catalogAliases,
+	catalogEntryValues,
+	mergeCatalogNameEntries,
+	musicBrainzAliasesToNameEntries,
+	normalizeCatalogLanguage,
+	readCatalogArtistNameType,
+	readCatalogNameEntries,
+	readCatalogTitleType,
 	readMusicBrainzAliases,
 	withoutYouTubeTopicAliases,
 } from "./catalog-aliases";
@@ -49,6 +60,10 @@ export {
 export type CatalogCredit = {
 	name: string;
 	canonicalName?: string;
+	artistId?: string;
+	nameLanguage?: string;
+	nameType?: CatalogArtistNameType;
+	alternativeNameEntries?: CatalogArtistNameEntry[];
 	alternativeNames?: string[];
 	musicbrainzAliases?: CatalogMusicBrainzAlias[];
 	role?: SongArtistRole;
@@ -61,6 +76,9 @@ export type CatalogCredit = {
 export type CatalogTrack = {
 	videoId: string;
 	title: string;
+	titleLanguage?: string;
+	titleType?: CatalogTitleType;
+	alternativeTitleEntries?: CatalogTitleEntry[];
 	alternativeTitles?: string[];
 	musicbrainzAliases?: CatalogMusicBrainzAlias[];
 	aliasesPending?: boolean;
@@ -82,7 +100,12 @@ export type CatalogTrack = {
 
 export type CatalogArtist = {
 	channelId: string;
+	editedAt?: string;
 	name?: string;
+	artistId?: string;
+	nameLanguage?: string;
+	nameType?: CatalogArtistNameType;
+	alternativeNameEntries?: CatalogArtistNameEntry[];
 	alternativeNames?: string[];
 	musicbrainzAliases?: CatalogMusicBrainzAlias[];
 	aliasesPending?: boolean;
@@ -91,13 +114,21 @@ export type CatalogArtist = {
 	checkedAt?: string;
 };
 
-type ArtistRow = {
+type NameRow = {
+	name_language?: string | null;
+	name_type?: string | null;
+	alternative_name_entries?: unknown;
+	edited_at?: string | null;
+};
+type ArtistRow = NameRow & {
+	id?: string;
 	name: string;
 	musicbrainz_id: string | null;
 	alternative_names: string[] | null;
 	musicbrainz_aliases?: unknown;
 };
-type CreditChannelRow = {
+type CreditChannelRow = NameRow & {
+	alternative_name_entries_override?: unknown;
 	youtube_id: string;
 	name: string;
 	verified_at: string | null;
@@ -109,16 +140,15 @@ type CreditArtistRow = ArtistRow & {
 	youtube_check_version: number | null;
 	music_catalog_artist_channels: CreditChannelRow[];
 };
-type ChannelRow = {
-	youtube_id: string;
-	name: string;
-	alternative_names: string[] | null;
-	alternative_names_override: string[] | null;
+type ChannelRow = CreditChannelRow & {
 	checked_at: string | null;
-	verified_at: string | null;
 	music_catalog_artists: ArtistRow | null;
 };
 type TrackRow = {
+	title_type?: string | null;
+	title_language?: string | null;
+	alternative_title_entries?: unknown;
+	alternative_title_entries_override?: unknown;
 	youtube_id: string;
 	title: string;
 	alternative_titles: string[] | null;
@@ -153,42 +183,62 @@ type TrackRow = {
 	}>;
 };
 
-const creditChannels =
-	"music_catalog_artist_channels(youtube_id,name,verified_at,alternative_names,alternative_names_override)";
-const creditArtistColumns = `name,musicbrainz_id,alternative_names,musicbrainz_aliases,youtube_checked_at,youtube_check_version,${creditChannels}`;
-const trackColumns = `youtube_id,title,alternative_titles,alternative_titles_override,artist_credit,metadata_version,upload,recording_mbid,recording_aliases,recording_status,recording_checked_at,verified_at,edited_at,title_metadata,classification_override,music_catalog_artists(youtube_id,${creditArtistColumns}),music_catalog_song_credits(position,credited_name,channel_id,role,music_catalog_artists(${creditArtistColumns}),catalog_credit_channel_artist(${creditArtistColumns}))`;
+const nameColumns =
+	",name_language,name_type,alternative_name_entries,edited_at";
+const channelNameColumns = `${nameColumns},alternative_name_entries_override`;
+const titleColumns =
+	",title_language,title_type,alternative_title_entries,alternative_title_entries_override";
+const artistColumns = `id,name,musicbrainz_id,alternative_names,musicbrainz_aliases${nameColumns}`;
+const creditChannels = `music_catalog_artist_channels(youtube_id,name,verified_at,alternative_names,alternative_names_override${channelNameColumns})`;
+const creditArtistColumns = `${artistColumns},youtube_checked_at,youtube_check_version,${creditChannels}`;
+const trackColumns = `youtube_id,title${titleColumns},alternative_titles,alternative_titles_override,artist_credit,metadata_version,upload,recording_mbid,recording_aliases,recording_status,recording_checked_at,verified_at,edited_at,title_metadata,classification_override,music_catalog_artists(youtube_id,${creditArtistColumns}),music_catalog_song_credits(position,credited_name,channel_id,role,music_catalog_artists(${creditArtistColumns}),catalog_credit_channel_artist(${creditArtistColumns}))`;
 const highlightColumns =
 	"music_catalog_highlights(duration_ms,start_ms,end_ms,label)";
-const channelColumns =
-	"youtube_id,name,checked_at,verified_at,alternative_names,alternative_names_override";
-const channelArtistColumns =
-	"(name,musicbrainz_id,alternative_names,musicbrainz_aliases)";
+const channelColumns = `youtube_id,name,checked_at,verified_at,alternative_names,alternative_names_override${channelNameColumns}`;
+const channelArtistColumns = `(${artistColumns})`;
 const channelIdPattern = /^UC[A-Za-z0-9_-]{22}$/;
 const batchSize = 60;
 const hitMs = 5 * 60_000;
 const missMs = 30_000;
 let aliasColumnsAvailable = true;
+let structuredColumnsAvailable = true;
 
 async function selectCatalogRows<
 	T extends { error: { code?: string; message: string } | null },
 >(columns: string, select: (columns: string) => PromiseLike<T>) {
-	const withoutAliasColumns = () =>
-		select(
-			columns
+	// Either migration may be missing. Retry each group at most once.
+	for (;;) {
+		if (!structuredColumnsAvailable)
+			columns = columns
+				.replaceAll(channelNameColumns, "")
+				.replaceAll(nameColumns, "")
+				.replaceAll(titleColumns, "");
+		if (!aliasColumnsAvailable)
+			columns = columns
 				.replaceAll(",musicbrainz_aliases", "")
-				.replace(",recording_aliases", ""),
-		);
-	if (!aliasColumnsAvailable) return withoutAliasColumns();
-	const result = await select(columns);
-	if (
-		result.error?.code === "42703" &&
-		/\b(?:musicbrainz_aliases|recording_aliases)\b/.test(result.error.message)
-	) {
-		// Keep the catalog readable while the database migration rolls out.
-		aliasColumnsAvailable = false;
-		return withoutAliasColumns();
+				.replace(",recording_aliases", "");
+		const result = await select(columns);
+		const { error } = result;
+		if (error?.code === "42703") {
+			if (
+				/\b(?:musicbrainz_aliases|recording_aliases)\b/.test(error.message) &&
+				/,musicbrainz_aliases|,recording_aliases/.test(columns)
+			) {
+				aliasColumnsAvailable = false;
+				continue;
+			}
+			if (
+				/\b(?:(?:title|name)_(?:language|type)|alternative_(?:title|name)_entries(?:_override)?|edited_at)\b/.test(
+					error.message,
+				) &&
+				(columns.includes(nameColumns) || columns.includes(titleColumns))
+			) {
+				structuredColumnsAvailable = false;
+				continue;
+			}
+		}
+		return result;
 	}
-	return result;
 }
 
 export function isCatalogChannelId(
@@ -211,14 +261,9 @@ export function catalogCreditChannel(
 	const key = (name: string) => name.trim().normalize("NFC").toLowerCase();
 	const wanted = key(creditedName);
 	const matches = verified.filter((channel) =>
-		[
-			channel.name,
-			...(channel.alternative_names_override ??
-				withoutYouTubeTopicAliases(
-					channel.alternative_names ?? [],
-					channel.name,
-				)),
-		].some((name) => key(name) === wanted),
+		[channel.name, ...artistNames(null, channel).alternativeNames].some(
+			(name) => key(name) === wanted,
+		),
 	);
 	return matches.length === 1 ? matches[0].youtube_id : undefined;
 }
@@ -226,6 +271,72 @@ export function catalogCreditChannel(
 export function catalogCreditAliases(artist: ArtistRow | null) {
 	if (!artist) return;
 	return catalogAliases(artist.alternative_names ?? [], artist.name);
+}
+
+function artistNames(identity: ArtistRow | null, channel?: CreditChannelRow) {
+	const name = identity?.name ?? channel?.name ?? "";
+	const musicbrainzAliases = readMusicBrainzAliases(
+		identity?.musicbrainz_aliases,
+		"artist",
+	);
+	const structured = readCatalogNameEntries(
+		identity?.alternative_name_entries,
+		"artist",
+	);
+	const override = readCatalogNameEntries(
+		channel?.alternative_name_entries_override,
+		"artist",
+	);
+	const legacyChannel =
+		channel?.alternative_names_override ??
+		withoutYouTubeTopicAliases(channel?.alternative_names ?? [], channel?.name);
+	// A correction can intentionally clear the list. Never refill it with automatic aliases.
+	const edited = !!identity?.edited_at;
+	const channelEntries =
+		override ??
+		(channel?.alternative_names_override
+			? undefined
+			: readCatalogNameEntries(channel?.alternative_name_entries, "artist"));
+	const alternativeNameEntries = mergeCatalogNameEntries(
+		[
+			structured,
+			edited ? undefined : channelEntries,
+			edited
+				? undefined
+				: musicBrainzAliasesToNameEntries(
+						musicbrainzAliases ?? [],
+						"artist",
+						name,
+					),
+		],
+		identity?.alternative_names ?? (edited || override ? [] : legacyChannel),
+		name,
+	);
+	const sameName = channel?.name === name;
+	return {
+		artistId: identity?.id,
+		nameType: readCatalogArtistNameType(
+			identity?.name_type ?? (sameName && channel?.name_type),
+		),
+		nameLanguage: normalizeCatalogLanguage(
+			identity?.name_language ?? (sameName && channel?.name_language),
+		),
+		alternativeNameEntries,
+		alternativeNames: catalogEntryValues(
+			alternativeNameEntries.filter((entry) => entry.type !== "legal"),
+			name,
+		),
+		musicbrainzAliases,
+	};
+}
+
+function creditNames(artist: CreditArtistRow | null, channelId?: string) {
+	return artistNames(
+		artist,
+		artist?.music_catalog_artist_channels?.find(
+			(channel) => channel.youtube_id === channelId,
+		),
+	);
 }
 
 function batches(values: string[]) {
@@ -249,11 +360,7 @@ function readTrack(row: TrackRow): CatalogTrack {
 		name: primary.name,
 		canonicalName: primary.name,
 		youtubeId: legacyChannel,
-		alternativeNames: catalogCreditAliases(primary),
-		musicbrainzAliases: readMusicBrainzAliases(
-			primary.musicbrainz_aliases,
-			"artist",
-		),
+		...creditNames(primary, legacyChannel),
 		musicbrainzId: mbid(primary.musicbrainz_id),
 	};
 	const credits = [...row.music_catalog_song_credits]
@@ -269,7 +376,9 @@ function readTrack(row: TrackRow): CatalogTrack {
 				const directMbid = mbid(credited?.musicbrainz_id);
 				const channelMbid = mbid(channelArtist?.musicbrainz_id);
 				const artist =
-					!directMbid && channelMbid ? (channelArtist ?? null) : credited;
+					!credited || (!directMbid && channelMbid)
+						? (channelArtist ?? null)
+						: credited;
 				const youtubeId = catalogCreditChannel(
 					credited_name,
 					channel_id,
@@ -278,11 +387,7 @@ function readTrack(row: TrackRow): CatalogTrack {
 				return {
 					name: credited_name,
 					canonicalName: artist?.name,
-					alternativeNames: catalogCreditAliases(artist),
-					musicbrainzAliases: readMusicBrainzAliases(
-						artist?.musicbrainz_aliases,
-						"artist",
-					),
+					...creditNames(artist, youtubeId),
 					role: readSongArtistRole(role),
 					youtubeId,
 					channelFromArtist: !!youtubeId && youtubeId !== channel_id,
@@ -293,15 +398,42 @@ function readTrack(row: TrackRow): CatalogTrack {
 		);
 	const highlight = row.music_catalog_highlights?.[0];
 	const titleMetadata = readSongTitleMetadata(row.title_metadata);
+	const musicbrainzAliases =
+		row.recording_mbid &&
+		row.recording_aliases?.recordingMbid === row.recording_mbid
+			? readMusicBrainzAliases(row.recording_aliases.aliases, "recording")
+			: undefined;
+	const override = readCatalogNameEntries(
+		row.alternative_title_entries_override,
+		"title",
+	);
+	const alternativeTitleEntries = mergeCatalogNameEntries(
+		override || row.alternative_titles_override
+			? [override]
+			: [
+					readCatalogNameEntries(row.alternative_title_entries, "title"),
+					musicBrainzAliasesToNameEntries(
+						musicbrainzAliases ?? [],
+						"title",
+						row.title,
+					),
+				],
+		row.alternative_titles_override ??
+			(override ? [] : (row.alternative_titles ?? [])),
+		row.title,
+	);
 	return {
 		videoId: row.youtube_id,
 		title: row.title,
-		alternativeTitles: catalogAliases(
-			row.alternative_titles_override ?? row.alternative_titles ?? [],
-			row.title,
-		),
+		titleLanguage: normalizeCatalogLanguage(row.title_language),
+		titleType: readCatalogTitleType(row.title_type),
+		alternativeTitleEntries,
+		alternativeTitles: catalogEntryValues(alternativeTitleEntries, row.title),
 		aliasesPending: !(
-			row.alternative_titles_override ?? row.alternative_titles
+			override ??
+			row.alternative_titles_override ??
+			row.alternative_title_entries ??
+			row.alternative_titles
 		),
 		artistChannelsPending: row.music_catalog_song_credits.some(
 			({ credited_name, channel_id, music_catalog_artists }) =>
@@ -319,11 +451,7 @@ function readTrack(row: TrackRow): CatalogTrack {
 		metadataVersion: row.metadata_version ?? undefined,
 		upload: row.upload ?? undefined,
 		recording: mbid(row.recording_mbid),
-		musicbrainzAliases:
-			row.recording_mbid &&
-			row.recording_aliases?.recordingMbid === row.recording_mbid
-				? readMusicBrainzAliases(row.recording_aliases.aliases, "recording")
-				: undefined,
+		musicbrainzAliases,
 		recordingStatus:
 			row.recording_status === "matched" ||
 			row.recording_status === "ambiguous" ||
@@ -686,24 +814,15 @@ async function queryArtists(
 			return {
 				channelId: row.youtube_id,
 				name,
-				alternativeNames: catalogAliases(
-					identity
-						? (identity.alternative_names ?? [])
-						: (row.alternative_names_override ??
-								withoutYouTubeTopicAliases(
-									row.alternative_names ?? [],
-									row.name,
-								)),
-					name,
-				),
+				...artistNames(identity, row),
+				editedAt: identity?.edited_at ?? row.edited_at ?? undefined,
 				aliasesPending: !(
-					row.alternative_names_override ?? row.alternative_names
+					row.alternative_name_entries_override ??
+					row.alternative_names_override ??
+					row.alternative_name_entries ??
+					row.alternative_names
 				),
 				musicbrainzId: mbid(identity?.musicbrainz_id),
-				musicbrainzAliases: readMusicBrainzAliases(
-					identity?.musicbrainz_aliases,
-					"artist",
-				),
 				checkedAt: row.checked_at ?? undefined,
 				verifiedAt: row.verified_at ?? undefined,
 			};
@@ -747,6 +866,41 @@ export async function lookupCatalogArtists(
 		}
 	}
 	return [...found.values()];
+}
+
+/** Catalog identities may exist before a YouTube channel has been linked. */
+export async function getCatalogArtistById(
+	artistId: string,
+	signal?: AbortSignal,
+) {
+	const { data, error } = await selectCatalogRows(
+		`youtube_id,${creditArtistColumns}`,
+		(columns) =>
+			supabase
+				.from("music_catalog_artists")
+				.select(columns)
+				.eq("id", artistId)
+				.abortSignal(signal ?? AbortSignal.timeout(2000))
+				.maybeSingle()
+				.overrideTypes<
+					CreditArtistRow & { youtube_id: string | null },
+					{ merge: false }
+				>(),
+	);
+	signal?.throwIfAborted();
+	if (error || !data) return null;
+	const channelId = catalogCreditChannel(
+		data.name,
+		data.youtube_id,
+		data.music_catalog_artist_channels,
+	);
+	return {
+		...creditNames(data, channelId),
+		name: data.name,
+		channelId,
+		musicbrainzId: mbid(data.musicbrainz_id),
+		editedAt: data.edited_at ?? undefined,
+	};
 }
 
 export async function getCatalogArtist(

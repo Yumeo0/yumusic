@@ -16,6 +16,10 @@ export type Database = {
 		Tables: {
 			music_catalog_artist_channels: {
 				Row: {
+					name_language: string | null;
+					name_type: string | null;
+					alternative_name_entries: Json | null;
+					alternative_name_entries_override: Json | null;
 					alternative_names: string[] | null;
 					alternative_names_override: string[] | null;
 					edited_at: string | null;
@@ -26,6 +30,11 @@ export type Database = {
 					youtube_id: string;
 				};
 				Insert: {
+					name_language?: string | null;
+					name_type?: string | null;
+					alternative_name_entries?: Json | null;
+					alternative_name_entries_override?: Json | null;
+					edited_at?: string | null;
 					alternative_names?: string[] | null;
 					alternative_names_override?: string[] | null;
 					artist_id?: string | null;
@@ -49,6 +58,10 @@ export type Database = {
 			};
 			music_catalog_artists: {
 				Row: {
+					name_language: string | null;
+					name_type: string | null;
+					alternative_name_entries: Json | null;
+					edited_at: string | null;
 					alternative_names: string[] | null;
 					musicbrainz_aliases: Json | null;
 					youtube_checked_at: string | null;
@@ -59,6 +72,10 @@ export type Database = {
 					youtube_id: string | null;
 				};
 				Insert: {
+					name_language?: string | null;
+					name_type?: string | null;
+					alternative_name_entries?: Json | null;
+					edited_at?: string | null;
 					alternative_names?: string[] | null;
 					musicbrainz_aliases?: Json | null;
 					youtube_checked_at?: string | null;
@@ -69,6 +86,10 @@ export type Database = {
 					youtube_id?: string | null;
 				};
 				Update: {
+					name_language?: string | null;
+					name_type?: string | null;
+					alternative_name_entries?: Json | null;
+					edited_at?: string | null;
 					alternative_names?: string[] | null;
 					musicbrainz_aliases?: Json | null;
 					youtube_checked_at?: string | null;
@@ -138,6 +159,10 @@ export type Database = {
 			};
 			music_catalog_songs: {
 				Row: {
+					title_language: string | null;
+					title_type: string | null;
+					alternative_title_entries: Json | null;
+					alternative_title_entries_override: Json | null;
 					alternative_titles: string[] | null;
 					alternative_titles_override: string[] | null;
 					edited_at: string | null;
@@ -157,6 +182,10 @@ export type Database = {
 					youtube_id: string;
 				};
 				Insert: {
+					title_language?: string | null;
+					title_type?: string | null;
+					alternative_title_entries?: Json | null;
+					alternative_title_entries_override?: Json | null;
 					alternative_titles?: string[] | null;
 					alternative_titles_override?: string[] | null;
 					edited_at?: string | null;
@@ -326,6 +355,17 @@ export type Database = {
 				Args: { p_user_id: string };
 				Returns: boolean;
 			};
+			catalog_submit_artist_correction: {
+				Args: {
+					p_actor: string;
+					p_artist: string | null;
+					p_channel: string | null;
+					p_base: string | null;
+					p_proposed: Json;
+					p_admin: boolean;
+				};
+				Returns: Json;
+			};
 			catalog_submit_correction: {
 				Args: {
 					p_actor: string;
@@ -350,6 +390,9 @@ export type Database = {
 					p_musicbrainz_id: string | null;
 					p_alternative_names: string[];
 					p_musicbrainz_aliases?: Json;
+					p_name_language?: string | null;
+					p_name_type?: string | null;
+					p_alternative_name_entries?: Json;
 				};
 				Returns: undefined;
 			};

@@ -21,6 +21,7 @@ export function useArtistDisplayName(
 			alternativeNames ??
 			(artist ? [artist.name ?? "", ...(artist.alternativeNames ?? [])] : []),
 		canonicalName ?? identity?.name,
+		artist,
 	);
 }
 

@@ -89,7 +89,7 @@ export function AddToPlaylistDialog({
 							</Dialog.Title>
 							{song && (
 								<p className="mt-0.5 truncate text-xs text-muted-foreground">
-									<SongTitle showWarning song={song} />
+									<SongTitle song={song} />
 								</p>
 							)}
 						</div>

@@ -1,12 +1,18 @@
 import { Dialog } from "@base-ui/react/dialog";
-import { Plus, X } from "lucide-react";
+import {
+	ArrowDown,
+	ArrowUp,
+	Link2,
+	Music2,
+	PencilLine,
+	Plus,
+	X,
+} from "lucide-react";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
 	Field,
 	FieldDescription,
-	FieldGroup,
 	FieldLabel,
 	FieldLegend,
 	FieldSet,
@@ -15,15 +21,18 @@ import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
 	type CatalogCredit,
-	catalogNeedsEnrichment,
-	catalogSongPending,
+	type CatalogTrack,
+	isCatalogChannelId,
 	isPublishedCatalogTrack,
 	refreshCatalogTrack,
 } from "@/lib/music/catalog";
 import {
-	type CatalogMusicBrainzAlias,
-	catalogAliases,
-	withoutYouTubeTopicAliases,
+	type CatalogTitleEntry,
+	catalogEntryValues,
+	inferLanguageFromScript,
+	mergeCatalogNameEntries,
+	normalizeCatalogLanguage,
+	normalizeCatalogNameEntries,
 } from "@/lib/music/catalog-aliases";
 import {
 	type CorrectionCredit,
@@ -32,96 +41,179 @@ import {
 	type SongCatalogSnapshot,
 	submitSongCorrection,
 } from "@/lib/music/catalog-moderation";
-import { applyCatalogSong } from "@/lib/music/catalog-song";
+import { provisionalArtistCredits } from "@/lib/music/catalog-song";
+import { mbid } from "@/lib/music/musicbrainz";
 import type { Song } from "@/lib/music/song";
 import {
 	readSongArtistRole,
 	songArtistRoleLabels,
 } from "@/lib/music/song-artist-role";
-import { readSongClassification } from "@/lib/music/song-title-metadata";
+import {
+	displayEditedSongTitle,
+	readSongClassification,
+	songTitleParts,
+	songVersions,
+} from "@/lib/music/song-title-metadata";
 import { useCatalogTrack } from "@/lib/music/use-catalog-track";
+import { useSettings } from "@/lib/stores/settings";
 import { showToast } from "@/lib/stores/toast";
-import { pendingSongDetails, pendingSongLinks } from "./artist-link";
-import { CatalogAliasDetails, CatalogAliasField } from "./catalog-alias-field";
+import { proxiedImageUrl } from "@/lib/utils/tauri";
+import {
+	displayArtistName,
+	splitDualTitle,
+	type TitleMode,
+} from "@/lib/utils/title";
+import {
+	ArtistEditDialog,
+	CatalogExternalLink,
+	channelIdFromInput,
+} from "./artist-edit-dialog";
+import { creditSeparator } from "./artist-link";
+import {
+	catalogSelectClass,
+	LocalizedNameListField,
+	nameRows,
+	PrimaryNameFields,
+} from "./catalog-alias-field";
 import {
 	CatalogClassificationFields,
 	classificationDraft,
 	classificationFromDraft,
 } from "./catalog-classification-fields";
-import { catalogListDraft, catalogListValues } from "./catalog-list-field";
 import { CatalogYouTubeSource } from "./catalog-youtube-source";
+import { SongTitlePreview } from "./song-title";
 
-type EditorCredit = CorrectionCredit & {
-	key: string;
-	alternativeNames?: string[];
-	musicbrainzAliases?: CatalogMusicBrainzAlias[];
-};
-const newCredit = (credit: Omit<EditorCredit, "key">): EditorCredit => ({
-	...credit,
-	key: crypto.randomUUID(),
-});
+function newCredit(credit: CorrectionCredit, index: number, artistId?: string) {
+	return {
+		...credit,
+		key: crypto.randomUUID(),
+		role:
+			readSongArtistRole(credit.role) ??
+			(index === 0 ? ("primary" as const) : ("additional" as const)),
+		artistId,
+	};
+}
+type EditorCredit = ReturnType<typeof newCredit>;
 
-function channelIdFromInput(value?: string) {
-	return (
-		value
-			?.trim()
-			.replace(/^https?:\/\/(?:www\.|music\.)?youtube\.com\/channel\//i, "")
-			.replace(/\/$/, "") || undefined
+function localDetails(song: Song): SongCatalogSnapshot {
+	const parts = songTitleParts(
+		song.title,
+		"both",
+		true,
+		song.artist,
+		song.upload,
 	);
+	const pair = splitDualTitle(parts.main);
+	const title = pair?.original || parts.main || song.title;
+	const translation: CatalogTitleEntry[] = pair
+		? [{ value: pair.translation, type: "translation" }]
+		: [];
+	return {
+		title,
+		titleType: song.titleType,
+		titleLanguage: song.titleLanguage ?? inferLanguageFromScript(title),
+		alternativeTitleEntries: mergeCatalogNameEntries(
+			[song.alternativeTitleEntries, translation],
+			song.alternativeTitles,
+			title,
+		),
+		credits: provisionalArtistCredits(song).map(
+			({ name, role, youtubeId }) => ({ name, role, channelId: youtubeId }),
+		),
+		classification: {
+			...songVersions(song.title, song.description),
+			credits: parts.credits,
+		},
+	};
 }
 
-function ArtistCreditAliases({
-	credit,
-	knownCredits,
-}: {
-	credit: EditorCredit;
-	knownCredits: CatalogCredit[];
-}) {
-	const artistMbid = catalogMusicBrainzInput(credit.artistMbid ?? "", "artist");
+export function songDraft(
+	song: Song,
+	initial?: SongCatalogSnapshot,
+	track?: CatalogTrack,
+	candidate?: string,
+) {
+	const published =
+		!initial && isPublishedCatalogTrack(track) ? track : undefined;
+	const source: SongCatalogSnapshot =
+		initial ??
+		(published
+			? {
+					...published,
+					recordingMbid: published.recording,
+					classification: published.classificationOverride,
+					credits: published.credits.map((credit) => ({
+						name: credit.name,
+						role: credit.role,
+						channelId: credit.channelFromArtist ? undefined : credit.youtubeId,
+						artistMbid: credit.musicbrainzIdFromChannel
+							? undefined
+							: credit.musicbrainzId,
+					})),
+				}
+			: localDetails(song));
+	// Automatic bilingual titles may already have both halves in the entry list.
+	const titles = source.titleMetadata?.titles;
+	const dual =
+		!source.editedAt &&
+		!source.titleType &&
+		titles &&
+		titles.original !== titles.translation
+			? titles
+			: undefined;
+	const title = dual?.original ?? source.title;
+	const translated: CatalogTitleEntry[] = dual
+		? [{ type: "translation", value: dual.translation }]
+		: [];
+	const credits = source.credits.length ? source.credits : [{ name: "" }];
+	const classification = classificationDraft(
+		readSongClassification(source.classification) ??
+			readSongClassification(source.titleMetadata),
+	);
+	return {
+		title,
+		titleType: source.titleType ?? "original",
+		titleLanguage: source.titleLanguage ?? "",
+		entries: nameRows(
+			mergeCatalogNameEntries(
+				[source.alternativeTitleEntries, translated],
+				source.alternativeTitles ?? [],
+				title,
+			),
+		),
+		credits: credits.map((credit, index) =>
+			newCredit(credit, index, published?.credits[index]?.artistId),
+		),
+		recording: candidate ?? source.recordingMbid ?? "",
+		editedAt: source.editedAt ?? null,
+		originalClassification: classificationFromDraft(classification),
+		classification,
+		reason: "",
+	};
+}
+
+function creditIdentity(credit: EditorCredit, known: CatalogCredit[]) {
 	const channelId = channelIdFromInput(credit.channelId);
-	const known = knownCredits.find(
-		(candidate) =>
-			(artistMbid && candidate.musicbrainzId === artistMbid) ||
-			(channelId && candidate.youtubeId === channelId),
+	const artistMbid = mbid(
+		catalogMusicBrainzInput(credit.artistMbid ?? "", "artist"),
 	);
-	const aliases = catalogAliases(
-		[
-			...withoutYouTubeTopicAliases(credit.alternativeNames ?? [], credit.name),
-			known?.name,
-			...(known?.alternativeNames ?? []),
-		],
-		credit.name,
-	);
-	const musicbrainzAliases =
-		known?.musicbrainzAliases ?? credit.musicbrainzAliases;
-	if (!aliases.length && !musicbrainzAliases?.length) return null;
-	return (
-		<div className="flex flex-col gap-1">
-			{aliases.length > 0 && (
-				<p className="text-xs text-muted-foreground">Alternative names</p>
-			)}
-			{aliases.length > 0 && (
-				<ul aria-label="Alternative names" className="flex flex-wrap gap-1">
-					{aliases.map((name) => (
-						<li className="min-w-0" key={name}>
-							<Badge
-								className="h-auto max-w-full whitespace-normal wrap-anywhere"
-								variant="outline"
-							>
-								{name}
-							</Badge>
-						</li>
-					))}
-				</ul>
-			)}
-			<CatalogAliasDetails
-				musicbrainzAliases={musicbrainzAliases}
-				values={aliases}
-			/>
-		</div>
-	);
+	const artist =
+		known.find(
+			(item) => credit.artistId && item.artistId === credit.artistId,
+		) ??
+		known.find(
+			(item) =>
+				(channelId &&
+					item.youtubeId === channelId &&
+					(!artistMbid || artistMbid === item.musicbrainzId)) ||
+				(!channelId && artistMbid && item.musicbrainzId === artistMbid),
+		);
+	return {
+		artist,
+		channelId: channelId ?? inheritedCorrectionCreditChannel(credit, known),
+		artistMbid: artistMbid ?? artist?.musicbrainzId,
+	};
 }
-
 function ArtistYouTubeChannelField({
 	credit,
 	knownCredits,
@@ -216,6 +308,176 @@ function ArtistMusicBrainzField({
 	);
 }
 
+function CreditRow({
+	credit,
+	index,
+	total,
+	knownCredits,
+	disabled,
+	onChange,
+	onMove,
+	onRemove,
+	onEdit,
+	focus,
+}: {
+	credit: EditorCredit;
+	index: number;
+	total: number;
+	knownCredits: CatalogCredit[];
+	disabled: boolean;
+	onChange: (patch: Partial<EditorCredit>) => void;
+	onMove: (offset: number) => void;
+	onRemove: () => void;
+	onEdit: () => void;
+	focus: (input: HTMLInputElement | null) => void;
+}) {
+	const [links, setLinks] = useState(false);
+	const { artist, channelId, artistMbid } = creditIdentity(
+		credit,
+		knownCredits,
+	);
+	const aliases = artist?.alternativeNames?.join(" / ");
+	const linked = !!(artistMbid || isCatalogChannelId(channelId));
+	const label = credit.name.trim() || `artist ${index + 1}`;
+	return (
+		<li className="grid gap-1 py-2 first:pt-0 last:pb-0">
+			<div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1.5 sm:grid-cols-[minmax(0,1fr)_8rem_auto]">
+				<Input
+					aria-label={`Artist ${index + 1} name`}
+					className="col-span-2 h-8 sm:col-span-1"
+					maxLength={512}
+					onChange={(event) => onChange({ name: event.target.value })}
+					placeholder="Artist name"
+					ref={focus}
+					required
+					value={credit.name}
+				/>
+				<select
+					aria-label={`Role for ${label}`}
+					className={catalogSelectClass}
+					onChange={(event) =>
+						onChange({
+							role: readSongArtistRole(event.target.value) ?? "additional",
+						})
+					}
+					value={credit.role}
+				>
+					{Object.entries(songArtistRoleLabels).map(([role, label]) => (
+						<option key={role} value={role}>
+							{role === "additional" ? "Artist" : label}
+						</option>
+					))}
+				</select>
+				<div className="flex items-center">
+					<Button
+						aria-label={`Move ${label} up`}
+						disabled={index === 0 || disabled}
+						onClick={() => onMove(-1)}
+						size="icon-sm"
+						title="Move up"
+						type="button"
+						variant="ghost"
+					>
+						<ArrowUp />
+					</Button>
+					<Button
+						aria-label={`Move ${label} down`}
+						disabled={index === total - 1 || disabled}
+						onClick={() => onMove(1)}
+						size="icon-sm"
+						title="Move down"
+						type="button"
+						variant="ghost"
+					>
+						<ArrowDown />
+					</Button>
+					<Button
+						aria-label={`Remove ${label}`}
+						disabled={total === 1 || disabled}
+						onClick={onRemove}
+						size="icon-sm"
+						title="Remove artist"
+						type="button"
+						variant="ghost"
+					>
+						<X />
+					</Button>
+				</div>
+			</div>
+			<div className="flex min-w-0 items-center gap-1 text-muted-foreground">
+				<span className="min-w-0 flex-1 truncate pl-2 text-xs" title={aliases}>
+					{aliases}
+				</span>
+				{(linked || artist?.artistId || credit.artistId) && (
+					<Button onClick={onEdit} size="xs" type="button" variant="ghost">
+						<PencilLine />
+						Edit artist
+					</Button>
+				)}
+				<Button
+					aria-expanded={links}
+					onClick={() => setLinks(!links)}
+					size="xs"
+					type="button"
+					variant="ghost"
+				>
+					<Link2 />
+					Links
+					{linked && (
+						<span
+							aria-label="Linked"
+							className="size-1.5 rounded-full bg-primary"
+							role="img"
+						/>
+					)}
+				</Button>
+			</div>
+			{links && (
+				<div className="mt-1 grid gap-2 sm:grid-cols-2">
+					<ArtistYouTubeChannelField
+						credit={credit}
+						disabled={disabled}
+						knownCredits={knownCredits}
+						onChange={(channelId) =>
+							onChange({ channelId, artistId: undefined })
+						}
+					/>
+					<ArtistMusicBrainzField
+						credit={credit}
+						disabled={disabled}
+						knownCredits={knownCredits}
+						onChange={(artistMbid) =>
+							onChange({ artistMbid, artistId: undefined })
+						}
+					/>
+				</div>
+			)}
+		</li>
+	);
+}
+
+function previewCredits(
+	credits: EditorCredit[],
+	knownCredits: CatalogCredit[],
+	mode: TitleMode,
+) {
+	return credits
+		.map((credit, index) => {
+			const { artist } = creditIdentity(credit, knownCredits);
+			const name = credit.name.trim() || "Artist name";
+			const label = displayArtistName(
+				name,
+				mode,
+				artist?.alternativeNames,
+				name === artist?.name ? artist.canonicalName : undefined,
+				artist,
+			);
+			const separator = creditSeparator(credit.role, credits[index - 1]);
+			return separator + label;
+		})
+		.join("");
+}
+
 export function CatalogEditDialog({
 	song,
 	initial,
@@ -230,179 +492,123 @@ export function CatalogEditDialog({
 	onSaved?: () => void;
 }) {
 	const id = useId();
-	const [title, setTitle] = useState(initial?.title ?? song.title);
-	const [originalAliases, setOriginalAliases] = useState(
-		initial?.alternativeTitles ?? song.alternativeTitles ?? [],
-	);
-	const [aliases, setAliases] = useState(() =>
-		catalogListDraft(originalAliases),
-	);
+	const [{ titleMode }] = useSettings();
 	const track = useCatalogTrack(song.id);
 	const knownCredits = isPublishedCatalogTrack(track) ? track.credits : [];
-	const recordingStatus = track?.recordingStatus;
-	const dirty = useRef(false);
-	const [credits, setCredits] = useState(() => {
-		if (initial?.credits.length) return initial.credits.map(newCredit);
-		const source = applyCatalogSong(song);
-		return (
-			source.artists?.length ? source.artists : [{ name: source.artist }]
-		).map(({ name }) => newCredit({ name }));
-	});
-	const [recording, setRecording] = useState(
-		candidate ?? initial?.recordingMbid ?? "",
+	const [draft, setDraft] = useState(() =>
+		songDraft(song, initial, track, candidate),
 	);
-	const [editedAt, setEditedAt] = useState(
-		initial?.editedAt ?? song.catalogEditedAt ?? null,
-	);
-	const [reason, setReason] = useState("");
-	const [originalClassification, setOriginalClassification] = useState(() =>
-		classificationDraft(
-			readSongClassification(initial?.classification) ??
-				readSongClassification(initial?.titleMetadata) ??
-				undefined,
-		),
-	);
-	const [classification, setClassification] = useState(originalClassification);
 	const [sourceOpened, setSourceOpened] = useState(false);
-	const [loading, setLoading] = useState(!initial);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState("");
+	const [editing, setEditing] = useState<EditorCredit>();
+	const dirty = useRef(false);
+	const focus = useRef<string>(undefined);
+	const advanced = useRef<HTMLDetailsElement>(null);
 
 	useEffect(() => {
-		let active = true;
-		void refreshCatalogTrack(song.id).then(() => {
-			if (active) setLoading(false);
-		});
-		return () => {
-			active = false;
-		};
+		void refreshCatalogTrack(song.id);
 	}, [song.id]);
-
 	useEffect(() => {
-		if (initial || dirty.current || loading) return;
-		if (isPublishedCatalogTrack(track)) {
-			setTitle(track.title);
-			if (track.credits.length)
-				setCredits(
-					track.credits.map((credit) =>
-						newCredit({
-							name: credit.name,
-							role: credit.role,
-							channelId: credit.channelFromArtist
-								? undefined
-								: credit.youtubeId,
-							artistMbid: credit.musicbrainzIdFromChannel
-								? undefined
-								: credit.musicbrainzId,
-							alternativeNames: credit.alternativeNames,
-							musicbrainzAliases: credit.musicbrainzAliases,
-						}),
-					),
-				);
-		}
-		setRecording(track?.recording ?? "");
-		setEditedAt(track?.editedAt ?? null);
-		if (track?.alternativeTitles) {
-			setOriginalAliases(track.alternativeTitles);
-			setAliases(catalogListDraft(track.alternativeTitles));
-		}
-		const published = track?.classificationOverride ?? track?.titleMetadata;
-		if (published) {
-			const draft = classificationDraft(published);
-			setOriginalClassification(draft);
-			setClassification(draft);
-		}
-	}, [initial, loading, track]);
+		if (!initial && !dirty.current && isPublishedCatalogTrack(track))
+			setDraft(songDraft(song, undefined, track, candidate));
+	}, [song, initial, track, candidate]);
 
-	function updateCredit(key: string, patch: Partial<CorrectionCredit>) {
-		setCredits((items) =>
-			items.map((credit) =>
-				credit.key === key
-					? {
-							...credit,
-							...patch,
-							...(("channelId" in patch || "artistMbid" in patch) && {
-								alternativeNames: undefined,
-								musicbrainzAliases: undefined,
-							}),
-						}
-					: credit,
-			),
-		);
+	function update(change: Partial<typeof draft>) {
+		dirty.current = true;
+		setDraft((previous) => ({ ...previous, ...change }));
 	}
+	const { credits, classification } = draft;
+	const title = draft.title.trim();
+	const titleLanguage = normalizeCatalogLanguage(draft.titleLanguage);
+	const alternativeTitleEntries = normalizeCatalogNameEntries(
+		draft.entries,
+		title,
+	);
+	const alternativeTitles = catalogEntryValues(alternativeTitleEntries, title);
+	const display = (mode: TitleMode) =>
+		displayEditedSongTitle(title, mode, alternativeTitles, {
+			titleType: draft.titleType,
+			titleLanguage,
+			alternativeTitleEntries,
+		});
+	const main = display(titleMode);
+	const secondary =
+		titleMode === "both"
+			? undefined
+			: display(titleMode === "original" ? "translation" : "original");
+	const version = classificationFromDraft(classification);
+	const recording = catalogMusicBrainzInput(draft.recording, "recording");
+	const recordingId = mbid(recording);
+	const identity = editing && creditIdentity(editing, knownCredits);
 
 	async function save(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
-		if (saving || loading) return;
+		if (saving || editing) return;
+		if (recording && !recordingId) {
+			if (advanced.current) advanced.current.open = true;
+			setError("Enter a MusicBrainz recording ID or link.");
+			return;
+		}
+		dirty.current = true;
 		setSaving(true);
 		setError("");
 		try {
-			const version = classificationFromDraft(classification);
-			const changedClassification =
+			const changed =
 				JSON.stringify(version) !==
-				JSON.stringify(classificationFromDraft(originalClassification));
-			const alternativeTitles = catalogListValues(aliases);
-			const proposed = {
-				title: title.trim(),
-				reason: reason.trim(),
-				recordingMbid: catalogMusicBrainzInput(recording, "recording"),
-				credits: credits.map(({ name, channelId, artistMbid, role }) => ({
+				JSON.stringify(draft.originalClassification);
+			const { status } = await submitSongCorrection(song.id, draft.editedAt, {
+				title,
+				titleLanguage: titleLanguage ?? null,
+				titleType: draft.titleType,
+				alternativeTitleEntries,
+				alternativeTitles,
+				recordingMbid: recordingId ?? null,
+				credits: credits.map(({ name, role, channelId, artistMbid }) => ({
 					name: name.trim(),
 					role,
 					channelId: channelIdFromInput(channelId),
 					artistMbid:
 						catalogMusicBrainzInput(artistMbid ?? "", "artist") ?? undefined,
 				})),
-				...(changedClassification && { classification: version }),
-				...(JSON.stringify(alternativeTitles) !==
-					JSON.stringify(originalAliases) && {
-					alternativeTitles,
-				}),
-			};
-			const { status } = await submitSongCorrection(
-				song.id,
-				editedAt,
-				proposed,
-			);
+				...(changed && { classification: version }),
+				reason: draft.reason.trim(),
+			});
 			if (status === "published") await refreshCatalogTrack(song.id);
 			showToast(
 				status === "published"
-					? "Song correction published"
+					? "Song details saved"
 					: status === "unchanged"
 						? "Song details are already up to date"
-						: "Song correction sent for review",
+						: "Song details sent for review",
 			);
 			onSaved?.();
 			onClose();
 		} catch (error) {
 			setError(
-				error instanceof Error
-					? error.message
-					: "Could not save the correction.",
+				error instanceof Error ? error.message : "Could not save song details.",
 			);
 		} finally {
 			setSaving(false);
 		}
 	}
-
 	return (
 		<Dialog.Root
 			onOpenChange={(open) => {
-				if (!open && !saving) onClose();
+				if (!open && !saving && !editing) onClose();
 			}}
 			open
 		>
 			<Dialog.Portal>
 				<Dialog.Backdrop className="ui-backdrop fixed inset-0 z-100 bg-black/50 backdrop-blur-xs" />
-				<Dialog.Popup className="ui-popup fixed top-1/2 left-1/2 z-100 flex max-h-[85dvh] w-[min(34rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-border bg-popover shadow-2xl outline-none">
-					<header className="flex items-start justify-between gap-4 border-b border-border p-4 sm:px-5">
-						<div className="min-w-0">
+				<Dialog.Popup className="ui-popup fixed top-1/2 left-1/2 z-100 flex max-h-[90dvh] w-[min(40rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-border bg-popover shadow-2xl outline-none">
+					<header className="flex items-start justify-between gap-4 px-4 pt-4 sm:px-5">
+						<div>
 							<Dialog.Title className="text-base font-semibold">
 								Fix song details
 							</Dialog.Title>
 							<Dialog.Description className="mt-1 text-sm text-muted-foreground">
-								Published corrections appear with an Edited tag. Your changes
-								are saved in the catalog’s review history.
+								Fix how this song is named and credited for everyone.
 							</Dialog.Description>
 						</div>
 						<Dialog.Close
@@ -420,232 +626,227 @@ export function CatalogEditDialog({
 					</header>
 					<Tabs
 						className="min-h-0 gap-0"
-						defaultValue="correction"
+						defaultValue="details"
 						onValueChange={(value) => {
 							if (value === "source") setSourceOpened(true);
 						}}
 					>
-						<div className="shrink-0 border-b border-border px-4 py-2 sm:px-5">
+						<div className="shrink-0 border-b border-border px-4 py-3 sm:px-5">
 							<TabsList aria-label="Song details">
-								<TabsTrigger disabled={saving} value="correction">
-									Correction
+								<TabsTrigger disabled={saving} value="details">
+									Details
 								</TabsTrigger>
 								<TabsTrigger disabled={saving} value="source">
-									Original YouTube data
+									YouTube source
 								</TabsTrigger>
 							</TabsList>
 						</div>
 						<TabsContent
 							className="flex min-h-0 flex-col data-[hidden]:hidden"
-							value="correction"
+							keepMounted
+							value="details"
 						>
-							<form
-								className="flex min-h-0 flex-col"
-								onChangeCapture={() => {
-									dirty.current = true;
-								}}
-								onSubmit={save}
-							>
+							<form className="flex min-h-0 flex-col" onSubmit={save}>
 								<div className="min-h-0 overflow-y-auto p-4 sm:px-5">
-									<FieldGroup className="gap-5">
-										{!loading && catalogSongPending(track) && (
-											<FieldDescription>{pendingSongDetails}</FieldDescription>
-										)}
-										{!loading &&
-											!catalogSongPending(track) &&
-											catalogNeedsEnrichment(track) && (
-												<FieldDescription>{pendingSongLinks}</FieldDescription>
+									<FieldSet className="min-w-0 gap-4" disabled={saving}>
+										<section
+											aria-label="Song preview"
+											className="flex items-center gap-3 rounded-xl bg-muted/60 p-3"
+										>
+											{song.thumbnail ? (
+												<img
+													alt=""
+													className="size-12 shrink-0 rounded-lg object-cover"
+													src={proxiedImageUrl(song.thumbnail, 96)}
+												/>
+											) : (
+												<Music2
+													aria-hidden
+													className="mx-3 size-6 shrink-0 text-muted-foreground"
+												/>
 											)}
-										<Field>
-											<FieldLabel htmlFor={`${id}-title`}>
-												Song title
-											</FieldLabel>
-											<Input
-												disabled={loading || saving}
-												id={`${id}-title`}
-												maxLength={512}
-												onChange={(e) => setTitle(e.target.value)}
-												required
-												value={title}
-											/>
-										</Field>
-										<CatalogAliasField
-											disabled={loading || saving}
-											kind="titles"
-											onChange={(next) => {
-												dirty.current = true;
-												setAliases(next);
-											}}
-											value={aliases}
-										/>
-										<CatalogAliasDetails
-											musicbrainzAliases={track?.musicbrainzAliases}
-											values={originalAliases}
-										/>
-										<FieldSet>
-											<FieldLegend>Artist credits</FieldLegend>
-											{credits.map((credit, index) => (
-												<div
-													className="flex flex-col gap-2 rounded-lg border border-border p-3"
-													key={credit.key}
-												>
-													<Field>
-														<FieldLabel htmlFor={`${credit.key}-name`}>
-															Credited name
-														</FieldLabel>
-														<div className="flex gap-2">
-															<Input
-																aria-label={`Artist ${index + 1} credited name`}
-																disabled={loading || saving}
-																id={`${credit.key}-name`}
-																maxLength={512}
-																onChange={(e) =>
-																	updateCredit(credit.key, {
-																		name: e.target.value,
-																	})
-																}
-																required
-																value={credit.name}
-															/>
-															{credits.length > 1 && (
-																<Button
-																	aria-label={`Remove ${credit.name || "artist"}`}
-																	disabled={loading || saving}
-																	onClick={() => {
-																		dirty.current = true;
-																		setCredits((items) =>
-																			items.filter(
-																				(item) => item.key !== credit.key,
-																			),
-																		);
-																	}}
-																	size="icon"
-																	type="button"
-																	variant="ghost"
-																>
-																	<X />
-																</Button>
-															)}
-														</div>
-													</Field>
-													<ArtistCreditAliases
-														credit={credit}
-														knownCredits={knownCredits}
+											<div className="min-w-0 wrap-anywhere">
+												<p className="text-base font-semibold">
+													<SongTitlePreview
+														main={main || "Song title"}
+														{...version}
 													/>
-													<div className="grid gap-2 sm:grid-cols-2">
-														<Field className="sm:col-span-2">
-															<FieldLabel htmlFor={`${credit.key}-role`}>
-																Credit role
-															</FieldLabel>
-															<select
-																className="h-9 w-full rounded-4xl border border-input bg-background px-3 text-base focus-visible:outline-ring disabled:opacity-50 md:text-sm"
-																disabled={loading || saving}
-																id={`${credit.key}-role`}
-																onChange={(event) =>
-																	updateCredit(credit.key, {
-																		role: readSongArtistRole(
-																			event.target.value,
-																		),
-																	})
+												</p>
+												{secondary && main !== secondary && (
+													<p className="text-xs text-muted-foreground">
+														{titleMode === "original"
+															? "Translation"
+															: "Original"}{" "}
+														· {secondary}
+													</p>
+												)}
+												<p className="text-sm text-muted-foreground">
+													{previewCredits(credits, knownCredits, titleMode)}
+												</p>
+											</div>
+										</section>
+										<div className="grid gap-2">
+											<Field>
+												<FieldLabel htmlFor={id}>Song title</FieldLabel>
+												<Input
+													id={id}
+													maxLength={512}
+													onChange={(event) =>
+														update({ title: event.target.value })
+													}
+													required
+													value={draft.title}
+												/>
+											</Field>
+											<PrimaryNameFields
+												kind="title"
+												language={draft.titleLanguage}
+												onLanguage={(titleLanguage) =>
+													update({ titleLanguage })
+												}
+												onType={(titleType) => update({ titleType })}
+												type={draft.titleType}
+											/>
+										</div>
+										<LocalizedNameListField
+											kind="title"
+											onChange={(entries) => update({ entries })}
+											primary={title}
+											value={draft.entries}
+										/>
+										<div className="border-y border-border py-4">
+											<FieldSet className="min-w-0 gap-2">
+												<FieldLegend>Artists</FieldLegend>
+												<ol className="divide-y divide-border">
+													{credits.map((credit, index) => (
+														<CreditRow
+															credit={credit}
+															disabled={saving}
+															focus={(input) => {
+																if (input && focus.current === credit.key) {
+																	focus.current = undefined;
+																	input.focus();
 																}
-																value={credit.role ?? ""}
-															>
-																<option disabled value="">
-																	Unspecified
-																</option>
-																{Object.entries(songArtistRoleLabels).map(
-																	([role, label]) => (
-																		<option key={role} value={role}>
-																			{label}
-																		</option>
+															}}
+															index={index}
+															key={credit.key}
+															knownCredits={knownCredits}
+															onChange={(patch) =>
+																update({
+																	credits: credits.map((item) =>
+																		item === credit
+																			? { ...item, ...patch }
+																			: item,
 																	),
-																)}
-															</select>
-														</Field>
-														<ArtistYouTubeChannelField
-															credit={credit}
-															disabled={loading || saving}
-															knownCredits={knownCredits}
-															onChange={(channelId) =>
-																updateCredit(credit.key, { channelId })
+																})
 															}
+															onEdit={() => setEditing(credit)}
+															onMove={(offset) => {
+																const next = [...credits];
+																next.splice(index, 1);
+																next.splice(index + offset, 0, credit);
+																update({ credits: next });
+															}}
+															onRemove={() => {
+																focus.current = (
+																	credits[index + 1] ?? credits[index - 1]
+																)?.key;
+																update({
+																	credits: credits.filter(
+																		(item) => item !== credit,
+																	),
+																});
+															}}
+															total={credits.length}
 														/>
-														<ArtistMusicBrainzField
-															credit={credit}
-															disabled={loading || saving}
-															knownCredits={knownCredits}
-															onChange={(artistMbid) =>
-																updateCredit(credit.key, { artistMbid })
-															}
-														/>
-													</div>
-												</div>
-											))}
-											<Button
-												className="self-start"
-												disabled={loading || saving || credits.length >= 32}
-												onClick={() => {
-													dirty.current = true;
-													setCredits((items) => [
-														...items,
-														newCredit({ name: "" }),
-													]);
-												}}
-												size="sm"
-												type="button"
-												variant="outline"
-											>
-												<Plus data-icon="inline-start" />
-												Add artist
-											</Button>
-										</FieldSet>
+													))}
+												</ol>
+												<Button
+													className="self-start"
+													disabled={saving || credits.length >= 32}
+													onClick={() => {
+														const credit = newCredit(
+															{ name: "" },
+															credits.length,
+														);
+														focus.current = credit.key;
+														update({ credits: [...credits, credit] });
+													}}
+													size="sm"
+													type="button"
+													variant="outline"
+												>
+													<Plus data-icon="inline-start" />
+													Add artist
+												</Button>
+											</FieldSet>
+										</div>
 										<CatalogClassificationFields
-											disabled={loading || saving}
-											onChange={(next) => {
-												dirty.current = true;
-												setClassification(next);
-											}}
+											disabled={saving}
+											onChange={(classification) => update({ classification })}
 											value={classification}
 										/>
-										<Field>
-											<FieldLabel htmlFor={`${id}-recording`}>
-												MusicBrainz recording (optional)
-											</FieldLabel>
-											<Input
-												disabled={loading || saving}
-												id={`${id}-recording`}
-												maxLength={160}
-												onChange={(e) => setRecording(e.target.value)}
-												placeholder="Recording ID or link"
-												value={recording}
-											/>
-											<FieldDescription>
-												{recordingStatus === "ambiguous"
-													? "Multiple recordings matched. Enter the ID for this version."
-													: recordingStatus === "no_match"
-														? "The catalog found no verified recording match."
-														: "Use the recording for this version of the song."}
-											</FieldDescription>
-										</Field>
-										<Field>
-											<FieldLabel htmlFor={`${id}-reason`}>
-												Note for reviewers (optional)
-											</FieldLabel>
-											<Input
-												disabled={loading || saving}
-												id={`${id}-reason`}
-												maxLength={1000}
-												onChange={(e) => setReason(e.target.value)}
-												placeholder="What did the app get wrong?"
-												value={reason}
-											/>
-										</Field>
-									</FieldGroup>
+										<details
+											className="border-t border-border pt-3"
+											open={!!candidate}
+											ref={advanced}
+										>
+											<summary className="w-fit cursor-pointer text-sm font-medium">
+												Advanced &amp; links
+											</summary>
+											<div className="mt-3 grid gap-3">
+												<Field>
+													<FieldLabel htmlFor={`${id}-recording`}>
+														MusicBrainz recording
+													</FieldLabel>
+													<Input
+														id={`${id}-recording`}
+														maxLength={160}
+														onChange={(event) =>
+															update({ recording: event.target.value })
+														}
+														placeholder="Recording ID or link"
+														value={draft.recording}
+													/>
+													<FieldDescription>
+														{track?.recordingStatus === "ambiguous"
+															? "Multiple recordings matched. Choose the recording for this version."
+															: track?.recordingStatus === "no_match"
+																? "No verified recording matched."
+																: "Use the recording for this version of the song."}
+													</FieldDescription>
+													{recordingId && (
+														<CatalogExternalLink
+															href={
+																"https://musicbrainz.org/recording/" +
+																recordingId
+															}
+															label="View recording on MusicBrainz"
+														/>
+													)}
+												</Field>
+												<Field>
+													<FieldLabel htmlFor={`${id}-reason`}>
+														Note for reviewers (optional)
+													</FieldLabel>
+													<Input
+														id={`${id}-reason`}
+														maxLength={1000}
+														onChange={(event) =>
+															update({ reason: event.target.value })
+														}
+														placeholder="What changed and why?"
+														value={draft.reason}
+													/>
+												</Field>
+											</div>
+										</details>
+									</FieldSet>
 								</div>
 								<footer className="flex flex-wrap items-center justify-end gap-2 border-t border-border p-4 sm:px-5">
 									{error && (
 										<p
-											className="mr-auto text-sm text-destructive wrap-break-word"
+											className="mr-auto text-sm text-destructive wrap-anywhere"
 											role="alert"
 										>
 											{error}
@@ -661,14 +862,13 @@ export function CatalogEditDialog({
 									</Button>
 									<Button
 										disabled={
-											loading ||
 											saving ||
-											!title.trim() ||
+											!title ||
 											credits.some((credit) => !credit.name.trim())
 										}
 										type="submit"
 									>
-										{saving ? "Saving…" : "Save correction"}
+										{saving ? "Saving…" : "Save changes"}
 									</Button>
 								</footer>
 							</form>
@@ -683,6 +883,28 @@ export function CatalogEditDialog({
 							)}
 						</TabsContent>
 					</Tabs>
+					{editing && identity && (
+						<ArtistEditDialog
+							artistId={identity.artist?.artistId ?? editing.artistId}
+							channelId={
+								isCatalogChannelId(identity.channelId)
+									? identity.channelId
+									: undefined
+							}
+							initial={{
+								...identity.artist,
+								// Published credit entries already include the effective MusicBrainz aliases.
+								musicbrainzAliases: identity.artist?.alternativeNameEntries
+									? undefined
+									: identity.artist?.musicbrainzAliases,
+								name: identity.artist?.canonicalName ?? editing.name,
+								musicbrainzId: identity.artistMbid,
+							}}
+							initialName={editing.name}
+							onClose={() => setEditing(undefined)}
+							onSaved={() => void refreshCatalogTrack(song.id)}
+						/>
+					)}
 				</Dialog.Popup>
 			</Dialog.Portal>
 		</Dialog.Root>

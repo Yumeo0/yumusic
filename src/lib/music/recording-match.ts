@@ -5,7 +5,12 @@ type MusicBrainzRecordingArtist = {
 	id?: string;
 	name?: string;
 	"sort-name"?: string;
-	aliases?: Array<{ name?: string; type?: string | null }>;
+	aliases?: Array<{
+		name?: string;
+		type?: string | null;
+		locale?: string | null;
+		primary?: boolean | null;
+	}>;
 };
 
 export type MusicBrainzRecording = {
@@ -13,7 +18,12 @@ export type MusicBrainzRecording = {
 	title?: string;
 	length?: number;
 	disambiguation?: string;
-	aliases?: Array<{ name?: string; type?: string | null }>;
+	aliases?: Array<{
+		name?: string;
+		type?: string | null;
+		locale?: string | null;
+		primary?: boolean | null;
+	}>;
 	"artist-credit"?: Array<{
 		name?: string;
 		artist?: MusicBrainzRecordingArtist;

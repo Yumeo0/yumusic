@@ -4,13 +4,13 @@ import type { Song } from "@/lib/music/song";
 import {
 	displayEditedSongTitle,
 	remixTypeLabels,
+	type SongClassification,
 	songTitleParts,
 	titleTagLabels,
 } from "@/lib/music/song-title-metadata";
 import { useCatalogTrack } from "@/lib/music/use-catalog-track";
 import { useSettings } from "@/lib/stores/settings";
 import { joinArtists, remixAuthors, type TitleTag } from "@/lib/utils/title";
-import { CatalogSongWarning } from "./artist-link";
 
 const GENERIC_TAG_PATTERNS: Record<string, RegExp> = {
 	cover: /\bcover(?:ed|s)?\b|[歌弾踊叩]ってみた/i,
@@ -25,15 +25,10 @@ const GENERIC_TAG_PATTERNS: Record<string, RegExp> = {
  * generic keyword pills only appear when the cleanup removed the marker from
  * the title itself, so "… (Cover Version)" shows a Cover pill.
  */
-export function SongTitle({
-	song,
-	showWarning = false,
-}: {
-	song: Song;
-	showWarning?: boolean;
-}) {
+export function SongTitle({ song }: { song: Song }) {
 	const [{ titleMode, cleanTitles }] = useSettings();
 	const track = useCatalogTrack(song.id, song.title);
+	const published = applyCatalogSong(song, track);
 	const {
 		title,
 		artist,
@@ -42,15 +37,17 @@ export function SongTitle({
 		alternativeTitles,
 		classificationOverride,
 		catalogEditedAt,
-	} = applyCatalogSong(song, track);
-	const warning = showWarning && (
-		<CatalogSongWarning id={song.id} track={track} />
-	);
+	} = published;
 	const classification = classificationOverride ?? saved;
 	const edited = !!catalogEditedAt;
 	const { main, credits, tags, remixTypes } = edited
 		? {
-				main: displayEditedSongTitle(title, titleMode, alternativeTitles),
+				main: displayEditedSongTitle(
+					title,
+					titleMode,
+					alternativeTitles,
+					published,
+				),
 				credits: classification?.credits ?? [],
 				tags: classification?.tags ?? [],
 				remixTypes: classification?.remixTypes ?? [],
@@ -64,7 +61,29 @@ export function SongTitle({
 				saved,
 				undefined,
 				alternativeTitles,
+				published,
 			);
+	return (
+		<SongTitlePreview
+			credits={credits}
+			edited={edited}
+			main={main}
+			remixTypes={remixTypes}
+			tags={tags}
+		/>
+	);
+}
+
+export function SongTitlePreview({
+	main,
+	credits,
+	tags,
+	remixTypes,
+	edited,
+}: Pick<SongClassification, "credits" | "tags" | "remixTypes"> & {
+	main: string;
+	edited?: boolean;
+}) {
 	const remixAuthorsLabel = joinArtists(remixAuthors(credits));
 	const typeLabel = remixTypes
 		.map((type) => remixTypeLabels[type])
@@ -88,7 +107,6 @@ export function SongTitle({
 	].filter((tag) => tag !== "remix");
 	return (
 		<>
-			{warning}
 			{main}
 			{remix && <span className="text-muted-foreground"> {remix}</span>}
 			{pills.length > 0 && " "}

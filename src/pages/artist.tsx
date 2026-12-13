@@ -7,6 +7,7 @@ import {
 	ChevronRight,
 	Loader2,
 	Music2,
+	PencilLine,
 	Play,
 	RefreshCw,
 	Share2,
@@ -17,6 +18,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { EqualizerBars } from "@/components/player/waveform";
 import { VirtualTrackList } from "@/components/playlist/virtual-track-list";
 import { SwipeToQueue } from "@/components/queue/swipe-to-queue";
+import { ArtistEditDialog } from "@/components/song/artist-edit-dialog";
 import { ArtistLinks } from "@/components/song/artist-link";
 import { DownloadedBadge } from "@/components/song/downloaded-badge";
 import { SongContextMenu } from "@/components/song/song-menu";
@@ -82,12 +84,15 @@ function ArtistDetails({ id }: { id: string }) {
 	const [loading, setLoading] = useState(artist === null);
 	const [error, setError] = useState<string | null>(null);
 	const [mixPending, setMixPending] = useState(false);
+	const [editing, setEditing] = useState(false);
 	const catalogArtist = useCatalogArtist(id);
 	const [{ titleMode }] = useSettings();
 	const artistName = displayArtistName(
 		catalogArtist?.name ?? artist?.name ?? "",
 		titleMode,
 		catalogArtist?.alternativeNames,
+		undefined,
+		catalogArtist,
 	);
 	const hasArtist = artist !== null;
 
@@ -187,6 +192,14 @@ function ArtistDetails({ id }: { id: string }) {
 			<div className="flex items-center justify-between">
 				<BackButton onClick={onBack} />
 				<div className="flex items-center gap-1">
+					<Button
+						onClick={() => setEditing(true)}
+						size="sm"
+						title="Fix artist details"
+						variant="outline"
+					>
+						<PencilLine data-icon="inline-start" /> Edit artist
+					</Button>
 					<button
 						aria-label="Share artist or channel"
 						className="grid size-9 place-items-center rounded-full text-muted-foreground transition-colors duration-200 hover:bg-foreground/8 hover:text-foreground"
@@ -213,6 +226,15 @@ function ArtistDetails({ id }: { id: string }) {
 				</div>
 			</div>
 
+			{editing && (
+				<ArtistEditDialog
+					artistId={catalogArtist?.artistId}
+					channelId={id}
+					initial={catalogArtist}
+					initialName={artist.name}
+					onClose={() => setEditing(false)}
+				/>
+			)}
 			{/* Header */}
 			<header className="animate-track-in mt-6 flex items-end gap-6">
 				{artist.thumbnail ? (

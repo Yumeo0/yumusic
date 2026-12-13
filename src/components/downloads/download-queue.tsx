@@ -108,10 +108,7 @@ export function DownloadQueueButton({
 											>
 												<div className="min-w-0 flex-1">
 													<p className="truncate text-xs font-medium">
-														<SongTitle
-															showWarning={task.phase === "downloading"}
-															song={task.song}
-														/>
+														<SongTitle song={task.song} />
 													</p>
 													{task.phase === "downloading" ? (
 														<div className="mt-1 h-1 overflow-hidden rounded-full bg-foreground/10">
@@ -160,7 +157,7 @@ export function DownloadQueueButton({
 										>
 											<div className="min-w-0 flex-1">
 												<p className="truncate text-xs font-medium">
-													<SongTitle showWarning song={song} />
+													<SongTitle song={song} />
 												</p>
 												<p className="truncate text-[11px] text-destructive">
 													Download failed

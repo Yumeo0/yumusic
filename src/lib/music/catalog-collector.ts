@@ -7,7 +7,7 @@ import type { CatalogTrack } from "./catalog";
 import { trackCatalogActivity } from "./catalog-activity";
 import {
 	type CatalogMusicBrainzAlias,
-	catalogAliases,
+	catalogEntryValues,
 	collectMusicBrainzAliases,
 } from "./catalog-aliases";
 import {
@@ -35,7 +35,7 @@ import {
 	resolveRecordingContributors,
 	type SourceDetails,
 	songCatalogMetadata,
-	sourceArtistAliases,
+	sourceArtistNameEntries,
 } from "./catalog-resolver";
 import type {
 	CatalogArtistSnapshot,
@@ -125,19 +125,22 @@ export async function collectCatalogArtist(
 	const musicbrainzAliases = artistMbid
 		? collectMusicBrainzAliases(details?.aliases ?? [], "artist")
 		: undefined;
+	const { nameLanguage, nameType, entries } = sourceArtistNameEntries(
+		source,
+		name,
+		details,
+		musicbrainzAliases,
+	);
 	const profile = {
+		nameLanguage,
+		nameType,
+		alternativeNameEntries: entries,
 		youtubeId: channelId,
 		name,
 		artistMbid,
 		musicbrainzAliases,
-		alternativeNames: catalogAliases(
-			[
-				...sourceArtistAliases(source, name),
-				details?.name,
-				...(musicbrainzAliases ?? [])
-					.filter(({ type }) => type !== "Legal name" && type !== "Search hint")
-					.map(({ name }) => name),
-			],
+		alternativeNames: catalogEntryValues(
+			entries.filter((entry) => entry.type !== "legal"),
 			name,
 		),
 	};

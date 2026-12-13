@@ -1,23 +1,17 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { TriangleAlert } from "lucide-react";
 import { Fragment } from "react";
 import { useNavigate } from "react-router-dom";
-import {
-	type CatalogTrack,
-	catalogNeedsEnrichment,
-	catalogSongPending,
-	isPublishedCatalogTrack,
-} from "@/lib/music/catalog";
+import { isPublishedCatalogTrack } from "@/lib/music/catalog";
 import { provisionalArtistCredits } from "@/lib/music/catalog-song";
 import type { Song } from "@/lib/music/song";
+import type { SongArtistRole } from "@/lib/music/song-artist-role";
 import { useCatalogTrack } from "@/lib/music/use-catalog-track";
 import { closeNowPlaying } from "@/lib/player/player-ui";
 import { useSettings } from "@/lib/stores/settings";
 import { showToast } from "@/lib/stores/toast";
 import { displayArtistName } from "@/lib/utils/title";
 import { cn } from "@/lib/utils/utils";
-import { isVideoId } from "@/lib/youtube/youtube.utils";
 
 function ArtistLink({
 	id,
@@ -77,32 +71,13 @@ function ArtistLink({
 	);
 }
 
-export const pendingSongDetails =
-	"Catalog details pending. Showing provisional YouTube details.";
-export const pendingSongLinks = "Catalog links may still be incomplete.";
-
-export function CatalogSongWarning({
-	id,
-	track,
-}: {
-	id: string;
-	track?: CatalogTrack;
-}) {
-	if (!isVideoId(id)) return null;
-	const warning = catalogSongPending(track)
-		? pendingSongDetails
-		: catalogNeedsEnrichment(track)
-			? pendingSongLinks
-			: undefined;
-	if (!warning) return null;
-	return (
-		<span aria-label={warning} data-motion-fixed role="img" title={warning}>
-			<TriangleAlert
-				aria-hidden="true"
-				className="mr-1 inline size-3 align-[-0.1em]"
-			/>
-		</span>
-	);
+export function creditSeparator(
+	role: SongArtistRole | undefined,
+	previous?: { role?: SongArtistRole },
+) {
+	if (role !== "featured") return previous ? ", " : "";
+	if (previous?.role === "featured") return " & ";
+	return previous ? " feat. " : "feat. ";
 }
 
 export function ArtistLinks({
@@ -128,13 +103,13 @@ export function ArtistLinks({
 			titleMode,
 			credit.alternativeNames,
 			credit.canonicalName,
+			credit,
 		),
 	}));
 	const artist = (published && track.artistCredit) || "Unknown Artist";
 	return (
 		<>
 			{showType && "Song · "}
-			<CatalogSongWarning id={song.id} track={track} />
 			<span
 				title={
 					credits.length ? credits.map(({ label }) => label).join(", ") : artist
@@ -142,15 +117,7 @@ export function ArtistLinks({
 			>
 				{credits.length ? (
 					credits.map((credit, index) => {
-						const previous = credits[index - 1];
-						const separator =
-							credit.role === "featured"
-								? previous?.role === "featured"
-									? " & "
-									: `${previous ? " " : ""}feat. `
-								: previous
-									? ", "
-									: "";
+						const separator = creditSeparator(credit.role, credits[index - 1]);
 						return (
 							// biome-ignore lint/suspicious/noArrayIndexKey: a catalog can repeat a credit
 							<Fragment key={`${credit.name}-${credit.youtubeId}-${index}`}>

@@ -1,6 +1,7 @@
-import { Switch } from "@base-ui/react/switch";
-import { useId } from "react";
-import { FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
+import { Check } from "lucide-react";
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { FieldLegend, FieldSet } from "@/components/ui/field";
 import {
 	type RemixType,
 	remixTypeLabels,
@@ -45,6 +46,7 @@ export function classificationDraft(
 		tags: tags.filter(
 			(tag) =>
 				value.tags.includes(tag) ||
+				(tag === "remix" && value.remixTypes.length > 0) ||
 				value.credits.some((credit) => credit.tag === tag),
 		),
 		remixTypes: remixTypes.filter((type) => value.remixTypes.includes(type)),
@@ -75,36 +77,23 @@ export function classificationFromDraft(
 	};
 }
 
-function ClassificationSwitch({
-	label,
-	checked,
-	disabled,
-	onChange,
-}: {
-	label: string;
-	checked: boolean;
-	disabled: boolean;
-	onChange: (checked: boolean) => void;
-}) {
-	const id = useId();
-	return (
-		<div className="flex min-h-9 items-center justify-between gap-4">
-			<FieldLabel className="cursor-pointer" htmlFor={id} id={`${id}-label`}>
-				{label}
-			</FieldLabel>
-			<Switch.Root
-				aria-labelledby={`${id}-label`}
-				checked={checked}
-				className="group relative h-6 w-11 shrink-0 cursor-pointer rounded-full bg-foreground/15 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-popover disabled:cursor-default disabled:opacity-50 data-[checked]:bg-primary motion-reduce:transition-none"
-				disabled={disabled}
-				id={id}
-				onCheckedChange={onChange}
-			>
-				<Switch.Thumb className="absolute top-0.5 left-0.5 size-5 rounded-full bg-white shadow transition-transform group-data-[checked]:translate-x-5 motion-reduce:transition-none" />
-			</Switch.Root>
-		</div>
-	);
-}
+const popular: RemixType[] = [
+	"nightcore",
+	"sped-up",
+	"slowed",
+	"bootleg",
+	"mashup",
+	"vip",
+	"acoustic",
+	"lo-fi",
+	"orchestral",
+];
+const moreStyles = remixTypes.filter((type) => !popular.includes(type));
+const creditLabels = {
+	cover: "Cover credit",
+	remix: "Remixed by",
+	edit: "Edit credit",
+};
 
 export function CatalogClassificationFields({
 	value,
@@ -115,7 +104,13 @@ export function CatalogClassificationFields({
 	disabled: boolean;
 	onChange: (value: ClassificationDraft) => void;
 }) {
-	const hasMix = value.tags.includes("remix") || value.tags.includes("edit");
+	const [expanded, setExpanded] = useState(false);
+	const styles = expanded
+		? [...popular, ...moreStyles]
+		: [
+				...popular,
+				...moreStyles.filter((type) => value.remixTypes.includes(type)),
+			];
 
 	function toggleTag(tag: TitleTag, checked: boolean) {
 		const nextTags = tags.filter((item) =>
@@ -125,12 +120,6 @@ export function CatalogClassificationFields({
 			...value,
 			tags: nextTags,
 			remixTypes: tag === "remix" && !checked ? [] : value.remixTypes,
-			mixNames:
-				!checked &&
-				tag !== "cover" &&
-				!nextTags.some((item) => item !== "cover")
-					? []
-					: value.mixNames,
 			versions: checked
 				? value.versions
 				: value.versions.filter(
@@ -140,88 +129,112 @@ export function CatalogClassificationFields({
 	}
 
 	return (
-		<FieldSet disabled={disabled}>
-			<FieldLegend>Song classification</FieldLegend>
-			<div className="flex flex-col divide-y divide-border rounded-lg border border-border">
+		<FieldSet className="min-w-0" disabled={disabled}>
+			<FieldLegend>Song type &amp; version</FieldLegend>
+			<div className="flex flex-wrap gap-1.5">
 				{tags.map((tag) => {
-					const checked = value.tags.includes(tag);
+					const active = value.tags.includes(tag);
 					return (
-						<div className="flex flex-col gap-2 px-3 py-1.5" key={tag}>
-							<ClassificationSwitch
-								checked={checked}
-								disabled={disabled}
-								label={titleTagLabels[tag]}
-								onChange={(enabled) => toggleTag(tag, enabled)}
-							/>
-							{checked && (
-								<div className="mb-2 flex flex-col gap-3 border-l border-border pl-3">
-									<CatalogListField
-										disabled={disabled}
-										itemLabel="credit"
-										label={`${titleTagLabels[tag]} credits`}
-										maxItems={32}
-										maxLength={512}
-										onChange={(authors) =>
-											onChange({
-												...value,
-												authors: { ...value.authors, [tag]: authors },
-											})
-										}
-										value={value.authors[tag]}
-									/>
-									{tag === "remix" && (
-										<details>
-											<summary className="w-fit cursor-pointer rounded-sm text-sm font-medium focus-visible:outline-ring">
-												Remix styles
-											</summary>
-											<div className="mt-1 flex flex-col divide-y divide-border">
-												{remixTypes.map((type) => (
-													<ClassificationSwitch
-														checked={value.remixTypes.includes(type)}
-														disabled={disabled}
-														key={type}
-														label={remixTypeLabels[type]}
-														onChange={(checked) =>
-															onChange({
-																...value,
-																remixTypes: remixTypes.filter((item) =>
-																	item === type
-																		? checked
-																		: value.remixTypes.includes(item),
-																),
-															})
-														}
-													/>
-												))}
-											</div>
-										</details>
-									)}
-								</div>
-							)}
-						</div>
+						<Button
+							aria-pressed={active}
+							key={tag}
+							onClick={() => toggleTag(tag, !active)}
+							size="sm"
+							type="button"
+							variant={active ? "default" : "outline"}
+						>
+							{active && <Check aria-hidden className="size-3.5" />}
+							{titleTagLabels[tag]}
+						</Button>
 					);
 				})}
 			</div>
-			{(hasMix || value.mixNames.length > 0) && (
-				<CatalogListField
-					disabled={disabled}
-					itemLabel="mix name"
-					label="Mix names"
-					maxItems={12}
-					maxLength={512}
-					onChange={(mixNames) => onChange({ ...value, mixNames })}
-					value={value.mixNames}
-				/>
-			)}
-			<CatalogListField
-				disabled={disabled}
-				itemLabel="version label"
-				label="Version labels"
-				maxItems={32}
-				maxLength={160}
-				onChange={(versions) => onChange({ ...value, versions })}
-				value={value.versions}
-			/>
+			{value.tags.map((tag) => (
+				<div className="grid gap-3 border-l-2 border-primary/40 pl-3" key={tag}>
+					<CatalogListField
+						disabled={disabled}
+						itemLabel={tag === "remix" ? "remixer" : "credit"}
+						label={creditLabels[tag]}
+						maxItems={32}
+						maxLength={512}
+						onChange={(authors) =>
+							onChange({
+								...value,
+								authors: { ...value.authors, [tag]: authors },
+							})
+						}
+						value={value.authors[tag]}
+					/>
+					{tag === "remix" && (
+						<FieldSet className="min-w-0 gap-1.5">
+							<FieldLegend className="mb-1.5 text-xs text-muted-foreground">
+								Remix styles
+							</FieldLegend>
+							<div className="flex flex-wrap gap-1.5">
+								{styles.map((type) => {
+									const active = value.remixTypes.includes(type);
+									return (
+										<Button
+											aria-pressed={active}
+											key={type}
+											onClick={() =>
+												onChange({
+													...value,
+													remixTypes: remixTypes.filter((other) =>
+														other === type
+															? !active
+															: value.remixTypes.includes(other),
+													),
+												})
+											}
+											size="xs"
+											type="button"
+											variant={active ? "default" : "outline"}
+										>
+											{active && <Check aria-hidden />}
+											{remixTypeLabels[type]}
+										</Button>
+									);
+								})}
+								<Button
+									aria-expanded={expanded}
+									onClick={() => setExpanded(!expanded)}
+									size="xs"
+									type="button"
+									variant="ghost"
+								>
+									{expanded ? "Fewer styles" : "More styles"}
+								</Button>
+							</div>
+						</FieldSet>
+					)}
+				</div>
+			))}
+			<details open={!!(value.mixNames.length || value.versions.length)}>
+				<summary className="w-fit cursor-pointer text-sm text-muted-foreground hover:text-foreground">
+					Extra version labels
+				</summary>
+				<div className="mt-3 grid gap-3 sm:grid-cols-2">
+					<CatalogListField
+						disabled={disabled}
+						itemLabel="mix name"
+						label="Mix names"
+						maxItems={12}
+						maxLength={512}
+						onChange={(mixNames) => onChange({ ...value, mixNames })}
+						value={value.mixNames}
+					/>
+					<CatalogListField
+						disabled={disabled}
+						itemLabel="version label"
+						label="Version labels"
+						maxItems={32}
+						maxLength={160}
+						onChange={(versions) => onChange({ ...value, versions })}
+						value={value.versions}
+					/>
+				</div>
+			</details>
 		</FieldSet>
 	);
 }

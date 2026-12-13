@@ -1,3 +1,9 @@
+import type {
+	CatalogArtistNameEntry,
+	CatalogArtistNameType,
+	CatalogTitleEntry,
+	CatalogTitleType,
+} from "./catalog-aliases.ts";
 import type { SongArtistRole } from "./song-artist-role.ts";
 import type {
 	SongClassification,
@@ -7,6 +13,9 @@ import type {
 export interface Song {
 	id: string;
 	title: string;
+	titleLanguage?: string;
+	titleType?: CatalogTitleType;
+	alternativeTitleEntries?: CatalogTitleEntry[];
 	alternativeTitles?: string[];
 	artist: string;
 	/** Room username that added this particular queue entry. */
@@ -16,6 +25,10 @@ export interface Song {
 	/** All artists with their channel IDs, MusicBrainz IDs and billing roles, when known */
 	artists?: Array<{
 		name: string;
+		artistId?: string;
+		nameLanguage?: string;
+		nameType?: CatalogArtistNameType;
+		alternativeNameEntries?: CatalogArtistNameEntry[];
 		canonicalName?: string;
 		id?: string;
 		musicbrainzId?: string;

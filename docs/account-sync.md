@@ -189,19 +189,29 @@ Google success, cancellation and denial on Windows, Linux, and Android.
 
 ## Shared music catalog
 
-YuMusic reads the shared catalog with the publishable key. Playback, song lists,
-link previews, the correction editor, and ListenBrainz use the published title
-and ordered credits for the exact YouTube video. Artist names, aliases, channel
-links, and MusicBrainz IDs come from Supabase. The client resolves missing
-metadata directly with YouTube and MusicBrainz and submits a complete snapshot.
-The `music-catalog` Edge Function checks the submission format and permissions,
-then publishes it through Supabase. Client submissions preserve manual edits.
+YuMusic parses titles and ordered artist credits locally as soon as a song is
+available. Known YouTube channel IDs make artist names clickable immediately
+and enable **Go to artist** in the song menu. Catalog lookups run in the
+background without warning icons or a wait before editing.
+
+YuMusic reads the shared catalog with the publishable key. Once available,
+published details for the exact YouTube video appear in playback, song lists,
+link previews, the correction editor, and ListenBrainz. The client resolves
+missing metadata directly with YouTube and MusicBrainz and submits a complete
+snapshot. The `music-catalog` Edge Function checks the submission format and
+permissions, then publishes it through Supabase. Client submissions preserve
+manual edits.
+
+Song titles and artist names can include a language tag and a type for each
+entry. The types are original, translation, romanization, and alias. Artists can
+also have legal names. The **Original**, **Translation**, and **Both** display
+modes use this information to choose names. Older entries can still use plain
+aliases and bilingual YouTube titles.
 
 Each parsed video also stores its source title, prepared title modes, duration,
 featured and cover credits, cover/remix/edit tags, and any explicitly identified
-remix types or version labels. Songs awaiting published details show a warning
-with provisional titles and artist names parsed locally. Finished recording and
-artist checks publish together with the song. A successful search can finish with
+remix types or version labels. Finished recording and artist checks publish
+together with the song. A successful search can finish with
 no match. Temporary provider failures leave the song queued for retry. Visible
 songs refresh when the app returns to the foreground and periodically while it stays open.
 
@@ -246,21 +256,32 @@ service-only writes, legacy data, candidate isolation, and timing validation.
 
 ### Song corrections and catalog admin
 
-Use **Fix song details** from a song's context menu. Account sync is required to
-submit a correction. Untrusted submissions stay in the review queue. Published
-corrections display an **Edited** tag and take precedence over automatic title,
-credit, and recording updates. Review history keeps the previous values, the
-proposed values, and any contributor note.
+Choose **Fix song details** in a song’s context menu to preview the title,
+edit translations, reorder artists, or mark covers, remixes, and edits. The
+**YouTube source** tab shows the original video details. Background updates
+leave your changes intact once you start editing. Open **Advanced & links**
+to change the MusicBrainz recording or leave a note for reviewers.
 
-Each credit can have a song-specific channel or use the catalog channel linked
-to its MusicBrainz artist. The correction editor shows the inherited link below
-the channel field and saves a song-specific override when that field is filled.
+Use **Links** on a credit to inspect inherited links or add a song-specific
+YouTube channel or MusicBrainz artist. The credited name belongs to that song.
+To change shared names, translations, or external links across songs, choose
+**Edit artist** on the artist page, beside a linked credit in the song editor,
+or in the **Artists** tab of Catalog Admin. You can save the artist separately
+without losing your song draft. Choose **Custom…** in either editor to enter a
+BCP-47 language tag such as `pt-BR`.
+
+Account sync is required to submit corrections. Untrusted submissions stay in
+the review queue. Published song corrections display an **Edited** tag and
+take precedence over automatic title, credit, and recording updates. Review
+history keeps the previous values, proposed values, and contributor note.
 
 The bootstrap administrator signs in with the designated verified Google
 account. In **Settings**, turn on **Developer mode** and select **Open catalog
-admin**. The admin page shows corrections, songs and ambiguous recording
-matches, artist links, Wrapped timings, and contributors. Trusting a user
-allows their future song corrections and timings to publish automatically.
+admin**. In **Corrections**, compare the previous and proposed details for
+songs and artists, then publish or reject each change. The other tabs cover
+songs and ambiguous recording matches, artists and their linked channels,
+Wrapped timings, and contributors. Trusting a user allows their future song
+and artist corrections and timings to publish automatically.
 Revoking trust returns future submissions to review. The optional timing
 allowlist configured in the Edge Function remains independent of this setting.
 

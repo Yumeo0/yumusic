@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { displayArtistName } from "../utils/title";
+import { displayArtistName, resolveLocalizedName } from "../utils/title";
 import { CATALOG_METADATA_VERSION } from "./catalog-policy";
 import {
 	deriveSongTitleMetadata,
+	displayEditedSongTitle,
 	songDisplayArtist,
 	songDisplayTitle,
 } from "./song-title-metadata";
@@ -157,4 +158,81 @@ test("the shared Nakuru name is consistent across credited spellings and display
 			),
 		).toBe("Song (feat. Aitsuki Nakuru)");
 	}
+});
+test("structured names support same-script translations and prefer primary then English", () => {
+	const entries = [
+		{ value: "Lune", type: "translation", language: "fr" },
+		{ value: "Moon", type: "translation", language: "en-GB" },
+		{ value: "Luna", type: "alias" },
+	] as const;
+	expect(resolveLocalizedName("Mond", "original", { entries })).toBe("Mond");
+	expect(resolveLocalizedName("Mond", "translation", { entries })).toBe("Moon");
+	expect(resolveLocalizedName("Mond", "both", { entries })).toBe("Mond / Moon");
+	expect(
+		resolveLocalizedName("Mond", "both", {
+			entries: [
+				...entries,
+				{ value: "Lua", language: "pt", type: "translation", primary: true },
+			],
+		}),
+	).toBe("Mond / Lua");
+	expect(
+		displayEditedSongTitle("Moon", "both", [], {
+			titleType: "translation",
+			titleLanguage: "en",
+			alternativeTitleEntries: [
+				{ value: "Mond", type: "original", language: "de" },
+			],
+		}),
+	).toBe("Mond / Moon");
+	expect(
+		displayArtistName("Topic: Moon", "both", [], undefined, {
+			nameType: "translation",
+			alternativeNameEntries: [
+				{ value: "Luna", type: "original" },
+				{ value: "Mond - Topic", type: "original", primary: true },
+			],
+		}),
+	).toBe("Mond / Moon");
+});
+
+test("romanization follows translations and alias-only names keep the legacy behavior", () => {
+	expect(
+		displayArtistName("月", "translation", [], undefined, {
+			alternativeNameEntries: [{ value: "Legal name", type: "legal" }],
+		}),
+	).toBe("月");
+	const reading = { value: "Tsuki", type: "romanization" } as const;
+	expect(
+		resolveLocalizedName("月", "translation", { entries: [reading] }),
+	).toBe("Tsuki");
+	expect(
+		resolveLocalizedName("月", "both", {
+			entries: [reading, { value: "Moon", type: "translation" }],
+		}),
+	).toBe("月 / Moon");
+	expect(
+		resolveLocalizedName("Tsuki", "both", {
+			primaryType: "romanization",
+			entries: [{ value: "月", type: "original" }],
+		}),
+	).toBe("月 / Tsuki");
+	expect(
+		resolveLocalizedName("Moon", "both", {
+			entries: [{ value: "Lune", type: "alias" }],
+		}),
+	).toBe("Moon");
+	expect(
+		resolveLocalizedName("月", "both", { fallbackAliases: ["Moon"] }),
+	).toBe("月 / Moon");
+	expect(
+		resolveLocalizedName("月 - Moon", "translation", {
+			entries: [{ value: "Other", type: "alias" }],
+		}),
+	).toBe("Moon");
+	expect(
+		displayArtistName("月", "both", [], undefined, {
+			alternativeNameEntries: [reading],
+		}),
+	).toBe("月 / Tsuki");
 });

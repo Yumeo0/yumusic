@@ -8,22 +8,21 @@ import {
 } from "lucide-react";
 import { type FormEvent, Fragment, useEffect, useState } from "react";
 import { Link, Navigate } from "react-router-dom";
-import {
-	CatalogAliasDetails,
-	CatalogAliasField,
-} from "@/components/song/catalog-alias-field";
+import { ArtistEditDialog } from "@/components/song/artist-edit-dialog";
+import { CatalogAliasDetails } from "@/components/song/catalog-alias-field";
 import { CatalogEditDialog } from "@/components/song/catalog-edit-dialog";
-import {
-	catalogListDraft,
-	catalogListValues,
-} from "@/components/song/catalog-list-field";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { refreshCatalogArtist, refreshCatalogTrack } from "@/lib/music/catalog";
 import {
+	mergeCatalogNameEntries,
+	musicBrainzAliasesToNameEntries,
+} from "@/lib/music/catalog-aliases";
+import {
+	type ArtistCatalogSnapshot,
 	type CatalogAction,
 	type CatalogArtistEntry,
 	type CatalogCorrectionEntry,
@@ -32,7 +31,6 @@ import {
 	type CatalogSongEntry,
 	type CatalogTimingEntry,
 	type CatalogUserEntry,
-	catalogMusicBrainzInput,
 	listCatalogAdmin,
 	type SongCatalogSnapshot,
 	updateCatalogAdmin,
@@ -58,7 +56,7 @@ const sections: Record<CatalogSection, string> = {
 	users: "Users",
 };
 const labels: Record<CatalogSection, string> = {
-	corrections: "Search by song, contributor, or status",
+	corrections: "Search by song, artist, contributor, or status",
 	songs: "Search by title, artist, or ID",
 	artists: "Search by name or ID",
 	timings: "Search by song, section, or status",
@@ -325,6 +323,7 @@ function CatalogBrowser({ owner }: { owner: string }) {
 									busy={busy}
 									entry={entry}
 									key={entry.id}
+									onSaved={reload}
 								/>
 							))}
 						{section === "corrections" &&
@@ -412,6 +411,18 @@ function CatalogBrowser({ owner }: { owner: string }) {
 	);
 }
 
+function TitleDetails({ song }: { song: Partial<SongCatalogSnapshot> }) {
+	return (
+		<CatalogAliasDetails
+			canonical={song.title}
+			entries={song.alternativeTitleEntries}
+			language={song.titleLanguage}
+			type={song.titleType}
+			values={song.alternativeTitles}
+		/>
+	);
+}
+
 function SongDetails({
 	song,
 	showEmptyAliases = false,
@@ -438,13 +449,12 @@ function SongDetails({
 			<p className="font-medium wrap-anywhere">
 				{song.title || "No title saved"}
 			</p>
-			{(!!song.alternativeTitles?.length || showEmptyAliases) && (
-				<p className="text-xs wrap-anywhere text-muted-foreground">
-					{song.alternativeTitles?.length
-						? `Alternative titles: ${song.alternativeTitles.join(" / ")}`
-						: "No alternative titles"}
-				</p>
-			)}
+			<TitleDetails song={song} />
+			{showEmptyAliases &&
+				!song.alternativeTitleEntries?.length &&
+				!song.alternativeTitles?.length && (
+					<p className="text-xs text-muted-foreground">No alternative titles</p>
+				)}
 			{!!song.credits?.length && (
 				<ul className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
 					{song.credits.map(({ name, channelId, artistMbid, role }, index) => (
@@ -638,7 +648,6 @@ function SongEntryDetails({
 		},
 	];
 	const songFields = [
-		{ label: "Alternative titles", value: song.alternativeTitles?.join(" / ") },
 		{
 			label: "Featured in source title",
 			value: metadata?.featuredArtists.join(", "),
@@ -669,6 +678,15 @@ function SongEntryDetails({
 	];
 	return (
 		<div className="mt-1 grid gap-x-6 gap-y-4 rounded-lg border border-border bg-muted/25 p-3 @2xl/catalog:grid-cols-2 sm:p-4">
+			{(song.titleType ||
+				song.titleLanguage ||
+				!!song.alternativeTitles?.length ||
+				!!song.alternativeTitleEntries?.length) && (
+				<section className="col-span-full min-w-0">
+					<h3 className="mb-2 text-sm font-medium">Title and alternatives</h3>
+					<TitleDetails song={song} />
+				</section>
+			)}
 			<section className="min-w-0">
 				<h3 className="mb-2 text-sm font-medium">YouTube source</h3>
 				<dl className="grid grid-cols-[7rem_minmax(0,1fr)] gap-x-2 gap-y-1.5 text-muted-foreground">
@@ -773,6 +791,32 @@ function CorrectionRow({
 	action: RunAction;
 	busy: boolean;
 }) {
+	async function publish() {
+		if (entry.kind !== "artist") {
+			await action(
+				"approve",
+				{ id: entry.id, videoId: entry.videoId },
+				"Correction published",
+				entry.videoId,
+			);
+			return;
+		}
+		if (
+			await action(
+				"approve-artist",
+				{ id: entry.id },
+				"Artist correction published",
+			)
+		) {
+			await refreshCatalogArtist({
+				channelId: entry.proposed.channelId ?? entry.channelId ?? undefined,
+				musicbrainzId:
+					entry.proposed.musicbrainzId ??
+					entry.before.musicbrainzId ??
+					undefined,
+			});
+		}
+	}
 	const state =
 		entry.state === "published"
 			? "Published"
@@ -785,9 +829,13 @@ function CorrectionRow({
 				<Badge variant={entry.state === "pending" ? "secondary" : "outline"}>
 					{state}
 				</Badge>
-				<ReferenceLink href={youtubeVideo(entry.videoId)}>
-					{entry.videoId}
-				</ReferenceLink>
+				{entry.kind === "artist" ? (
+					<span>Artist</span>
+				) : (
+					<ReferenceLink href={youtubeVideo(entry.videoId)}>
+						Song · {entry.videoId}
+					</ReferenceLink>
+				)}
 				<span>{entry.submittedBy ?? "Former contributor"}</span>
 				<time dateTime={entry.createdAt}>
 					{new Date(entry.createdAt).toLocaleString()}
@@ -796,22 +844,40 @@ function CorrectionRow({
 			<div className="grid gap-3 sm:grid-cols-2">
 				<div className="rounded-lg border border-border p-3">
 					<h2 className="mb-1 text-xs text-muted-foreground">Before</h2>
-					<SongDetails song={entry.before} />
+					{entry.kind === "artist" ? (
+						<ArtistDetails artist={entry.before} />
+					) : (
+						<SongDetails song={entry.before} />
+					)}
 				</div>
-				<div className="rounded-lg border border-border bg-muted/25 p-3">
-					<h2 className="mb-1 text-xs text-muted-foreground">Correction</h2>
-					<SongDetails
-						showEmptyAliases={entry.proposed.alternativeTitles?.length === 0}
-						song={{
-							...entry.proposed,
-							alternativeTitles:
-								entry.proposed.alternativeTitles ??
-								entry.before.alternativeTitles,
-							classification:
-								entry.proposed.classification ?? entry.before.classification,
-							titleMetadata: entry.before.titleMetadata,
-						}}
-					/>
+				<div className="min-w-0 rounded-lg border border-border bg-muted/25 p-3">
+					<h2 className="mb-1 text-xs text-muted-foreground">Proposed</h2>
+					{entry.kind === "artist" ? (
+						<ArtistDetails artist={{ ...entry.before, ...entry.proposed }} />
+					) : (
+						<SongDetails
+							showEmptyAliases={
+								entry.proposed.alternativeTitles?.length === 0 ||
+								entry.proposed.alternativeTitleEntries?.length === 0
+							}
+							song={{
+								...entry.before,
+								...entry.proposed,
+								alternativeTitleEntries:
+									entry.proposed.alternativeTitleEntries ??
+									(entry.proposed.alternativeTitles === undefined
+										? entry.before.alternativeTitleEntries
+										: undefined),
+								alternativeTitles:
+									entry.proposed.alternativeTitles ??
+									(entry.proposed.alternativeTitleEntries === undefined
+										? entry.before.alternativeTitles
+										: undefined),
+								classification:
+									entry.proposed.classification ?? entry.before.classification,
+							}}
+						/>
+					)}
 				</div>
 			</div>
 			{entry.proposed.reason && (
@@ -821,24 +887,17 @@ function CorrectionRow({
 			)}
 			{entry.state === "pending" && (
 				<div className="flex flex-wrap gap-2">
-					<Button
-						disabled={busy}
-						onClick={() =>
-							void action(
-								"approve",
-								{ id: entry.id, videoId: entry.videoId },
-								"Correction published",
-								entry.videoId,
-							)
-						}
-						size="sm"
-					>
+					<Button disabled={busy} onClick={publish} size="sm">
 						Publish correction
 					</Button>
 					<Button
 						disabled={busy}
 						onClick={() =>
-							void action("reject", { id: entry.id }, "Correction rejected")
+							void action(
+								entry.kind === "artist" ? "reject-artist" : "reject",
+								{ id: entry.id },
+								"Correction rejected",
+							)
 						}
 						size="sm"
 						variant="outline"
@@ -851,235 +910,139 @@ function CorrectionRow({
 	);
 }
 
+function ArtistDetails({ artist }: { artist: Partial<ArtistCatalogSnapshot> }) {
+	return (
+		<div className="flex min-w-0 flex-col gap-1 text-sm">
+			<p className="font-medium wrap-anywhere">
+				{artist.name || "No artist saved"}
+			</p>
+			<CatalogAliasDetails
+				canonical={artist.name}
+				entries={artist.alternativeNameEntries}
+				language={artist.nameLanguage}
+				type={artist.nameType}
+				values={artist.alternativeNames}
+			/>
+			{(artist.channelId || artist.musicbrainzId) && (
+				<div className="flex min-w-0 flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+					{artist.channelId && (
+						<ReferenceLink
+							href={`https://www.youtube.com/channel/${artist.channelId}`}
+						>
+							YouTube · {artist.channelId}
+						</ReferenceLink>
+					)}
+					{artist.musicbrainzId && (
+						<ReferenceLink
+							href={`https://musicbrainz.org/artist/${artist.musicbrainzId}`}
+						>
+							MusicBrainz · {artist.musicbrainzId}
+						</ReferenceLink>
+					)}
+				</div>
+			)}
+		</div>
+	);
+}
+
 function ArtistRow({
 	entry,
 	action,
 	busy,
+	onSaved,
 }: {
 	entry: CatalogArtistEntry;
 	action: RunAction;
 	busy: boolean;
+	onSaved: () => void;
 }) {
-	const [unlinked] = entry.artistId ? [] : entry.channels;
+	const [editing, setEditing] = useState(false);
+	const channel = entry.channels.length === 1 ? entry.channels[0] : undefined;
+	const artist = entry.artistId ? entry : { ...entry, ...channel };
+	const initial = {
+		...artist,
+		channelId: channel?.channelId,
+		musicbrainzAliases: entry.musicbrainzAliases ?? undefined,
+		alternativeNameEntries: mergeCatalogNameEntries(
+			[
+				artist.alternativeNameEntries,
+				artist.editedAt
+					? undefined
+					: musicBrainzAliasesToNameEntries(
+							entry.musicbrainzAliases ?? [],
+							"artist",
+							artist.name,
+						),
+			],
+			artist.alternativeNames,
+			artist.name,
+		),
+	};
+	function clear(channelId: string, name: string) {
+		if (window.confirm(`Clear the YouTube channel entry for “${name}”?`)) {
+			void action("clear-artist", { channelId }, "Channel entry cleared").then(
+				(cleared) => {
+					if (cleared) void refreshCatalogArtist({ channelId });
+				},
+			);
+		}
+	}
 	return (
 		<article className="flex flex-col gap-3 py-4">
-			<ArtistDetails
-				action={action}
-				busy={busy}
-				entry={unlinked ? { ...entry, ...unlinked } : entry}
-			/>
+			<div className="flex flex-col gap-3 sm:flex-row sm:justify-between">
+				<ArtistDetails
+					artist={{
+						...initial,
+						channelId: entry.artistId ? undefined : channel?.channelId,
+					}}
+				/>
+				<div className="flex shrink-0 gap-1">
+					<Button
+						disabled={busy}
+						onClick={() => setEditing(true)}
+						size="sm"
+						variant="outline"
+					>
+						Edit artist
+					</Button>
+					{!entry.artistId && channel && (
+						<ClearEntryButton
+							disabled={busy}
+							label="Clear channel entry"
+							onClick={() => clear(channel.channelId, channel.name)}
+						/>
+					)}
+				</div>
+			</div>
 			{entry.artistId && entry.channels.length > 0 && (
 				<ul
 					aria-label="YouTube channels"
 					className="ml-1 divide-y divide-border border-l border-border pl-3 sm:pl-4"
 				>
-					{entry.channels.map((channel) => (
-						<li className="py-2" key={channel.channelId}>
-							<ArtistDetails
-								action={action}
-								busy={busy}
-								entry={{
-									...channel,
-									id: entry.id,
-									musicbrainzId: entry.musicbrainzId,
-								}}
-								linked
+					{entry.channels.map((item) => (
+						<li
+							className="flex items-start justify-between gap-2 py-2"
+							key={item.channelId}
+						>
+							<ArtistDetails artist={item} />
+							<ClearEntryButton
+								disabled={busy}
+								label="Clear channel entry"
+								onClick={() => clear(item.channelId, item.name)}
 							/>
 						</li>
 					))}
 				</ul>
 			)}
-		</article>
-	);
-}
-
-function ArtistDetails({
-	entry,
-	action,
-	busy,
-	linked = false,
-}: {
-	entry: Pick<
-		CatalogArtistEntry,
-		"id" | "name" | "alternativeNames" | "musicbrainzId" | "musicbrainzAliases"
-	> & {
-		channelId?: string;
-	};
-	action: RunAction;
-	busy: boolean;
-	linked?: boolean;
-}) {
-	const [editing, setEditing] = useState(false);
-	const [name, setName] = useState(entry.name);
-	const [mbid, setMbid] = useState(entry.musicbrainzId ?? "");
-	const savedAliases = entry.alternativeNames ?? [];
-	const [aliases, setAliases] = useState(() => catalogListDraft(savedAliases));
-	async function save(event: FormEvent<HTMLFormElement>) {
-		event.preventDefault();
-		const alternativeNames = catalogListValues(aliases);
-		const saved = entry.channelId
-			? await action(
-					"save-artist",
-					{
-						channelId: entry.channelId,
-						name,
-						musicbrainzId: catalogMusicBrainzInput(mbid, "artist"),
-						...(!linked &&
-							JSON.stringify(alternativeNames) !==
-								JSON.stringify(savedAliases) && {
-								alternativeNames,
-							}),
-					},
-					"Channel details saved",
-				)
-			: await action(
-					"save-artist-aliases",
-					{ id: entry.id, name, alternativeNames },
-					"Artist details saved",
-				);
-		if (saved) {
-			setEditing(false);
-			void refreshCatalogArtist({
-				channelId: entry.channelId,
-				musicbrainzId: entry.musicbrainzId ?? undefined,
-			});
-		}
-	}
-	return (
-		<div className="flex flex-col gap-3">
-			<div className="flex flex-col gap-3 sm:flex-row sm:justify-between">
-				<div className="min-w-0">
-					<p className="text-sm font-medium wrap-anywhere">{entry.name}</p>
-					{!linked && !!entry.alternativeNames?.length && (
-						<p className="mt-1 text-sm wrap-anywhere text-muted-foreground">
-							{entry.alternativeNames.join(" / ")}
-						</p>
-					)}
-					<div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-						{entry.channelId && (
-							<ReferenceLink
-								href={`https://www.youtube.com/channel/${entry.channelId}`}
-							>
-								{entry.channelId}
-							</ReferenceLink>
-						)}
-						{entry.musicbrainzId && !entry.channelId && (
-							<ReferenceLink
-								href={`https://musicbrainz.org/artist/${entry.musicbrainzId}`}
-							>
-								MusicBrainz artist
-							</ReferenceLink>
-						)}
-					</div>
-				</div>
-				{!editing && (
-					<div className="flex shrink-0 flex-wrap gap-2">
-						<Button
-							disabled={busy}
-							onClick={() => {
-								setName(entry.name);
-								setMbid(entry.musicbrainzId ?? "");
-								setAliases(catalogListDraft(savedAliases));
-								setEditing(true);
-							}}
-							size="sm"
-							variant="outline"
-						>
-							{entry.channelId ? "Edit channel" : "Edit artist"}
-						</Button>
-						{entry.channelId && (
-							<ClearEntryButton
-								disabled={busy}
-								label="Clear channel entry"
-								onClick={() => {
-									if (
-										window.confirm(
-											`Clear the YouTube channel entry for “${entry.name}”?`,
-										)
-									)
-										void action(
-											"clear-artist",
-											{ channelId: entry.channelId },
-											"Channel entry cleared",
-										).then((cleared) => {
-											if (cleared)
-												void refreshCatalogArtist({
-													channelId: entry.channelId,
-												});
-										});
-								}}
-							/>
-						)}
-					</div>
-				)}
-			</div>
-			{!linked && (
-				<CatalogAliasDetails
-					musicbrainzAliases={entry.musicbrainzAliases ?? undefined}
-					values={savedAliases}
+			{editing && (
+				<ArtistEditDialog
+					artistId={entry.artistId}
+					initial={initial}
+					onClose={() => setEditing(false)}
+					onSaved={onSaved}
 				/>
 			)}
-			{editing && (
-				<form
-					className="max-w-lg rounded-lg border border-border p-3"
-					onSubmit={save}
-				>
-					<FieldGroup className="gap-3">
-						{!linked && (
-							<Field>
-								<FieldLabel
-									htmlFor={`catalog-name-${entry.channelId ?? entry.id}`}
-								>
-									{entry.channelId ? "Channel name" : "Artist name"}
-								</FieldLabel>
-								<Input
-									id={`catalog-name-${entry.channelId ?? entry.id}`}
-									maxLength={512}
-									onChange={(e) => setName(e.target.value)}
-									required
-									value={name}
-								/>
-							</Field>
-						)}
-						{entry.channelId && (
-							<Field>
-								<FieldLabel htmlFor={`catalog-mbid-${entry.channelId}`}>
-									MusicBrainz artist ID or link
-								</FieldLabel>
-								<Input
-									id={`catalog-mbid-${entry.channelId}`}
-									maxLength={160}
-									onChange={(e) => setMbid(e.target.value)}
-									value={mbid}
-								/>
-							</Field>
-						)}
-						{!linked && (
-							<CatalogAliasField
-								disabled={busy}
-								kind="names"
-								onChange={setAliases}
-								value={aliases}
-							/>
-						)}
-						<div className="flex gap-2">
-							<Button disabled={busy || !name.trim()} size="sm">
-								Save changes
-							</Button>
-							<Button
-								disabled={busy}
-								onClick={() => setEditing(false)}
-								size="sm"
-								type="button"
-								variant="outline"
-							>
-								Cancel
-							</Button>
-						</div>
-					</FieldGroup>
-				</form>
-			)}
-		</div>
+		</article>
 	);
 }
 

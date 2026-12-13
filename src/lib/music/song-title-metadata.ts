@@ -6,11 +6,12 @@ import {
 	formatTitleParts,
 	joinArtists,
 	remixAuthors,
-	splitDualTitle,
+	resolveLocalizedName,
 	type TitleCredit,
 	type TitleMode,
 	type TitleTag,
 } from "../utils/title.ts";
+import type { CatalogTitleEntry } from "./catalog-aliases.ts";
 import { CATALOG_METADATA_VERSION } from "./catalog-policy.ts";
 import { recordingVersion } from "./recording-match.ts";
 import type { Song } from "./song.ts";
@@ -254,6 +255,10 @@ export function readSongTitleMetadata(
 	return data;
 }
 
+type TitleOptions = Pick<Song, "titleLanguage" | "titleType"> & {
+	alternativeTitleEntries?: readonly CatalogTitleEntry[];
+};
+
 export function songTitleParts(
 	title: string,
 	mode: TitleMode,
@@ -263,13 +268,24 @@ export function songTitleParts(
 	saved?: SongTitleMetadata,
 	classification?: SongClassification,
 	alternativeTitles?: readonly string[],
+	options?: TitleOptions,
 ) {
+	const structured = options?.alternativeTitleEntries?.some(
+		({ type }) => type !== "alias",
+	);
+	const aliases = options?.alternativeTitleEntries?.length
+		? [
+				...options.alternativeTitleEntries.map((entry) => entry.value),
+				...(alternativeTitles ?? []),
+			]
+		: alternativeTitles;
 	if (saved) {
 		const titles = clean ? saved.titles : saved.rawTitles;
 		return {
-			main:
-				titles.original === titles.translation
-					? displayDualLanguageAlias(titles[mode], mode, alternativeTitles)
+			main: structured
+				? displayEditedSongTitle(titles.both, mode, alternativeTitles, options)
+				: titles.original === titles.translation
+					? displayDualLanguageAlias(titles[mode], mode, aliases)
 					: titles[mode],
 			feats: clean ? saved.featuredArtists : saved.rawFeaturedArtists,
 			credits: clean ? (classification ?? saved).credits : [],
@@ -278,9 +294,17 @@ export function songTitleParts(
 			remixTypes: (classification ?? saved).remixTypes,
 		};
 	}
-	const parsed = formatTitleParts(title, mode, clean, artist, upload);
+	const parsed = formatTitleParts(
+		title,
+		structured ? "both" : mode,
+		clean,
+		artist,
+		upload,
+	);
 	let main = parsed.main;
-	if (alternativeTitles?.length) {
+	if (structured)
+		main = displayEditedSongTitle(main, mode, alternativeTitles, options);
+	else if (aliases?.length) {
 		const original = formatTitleParts(
 			title,
 			"original",
@@ -296,7 +320,7 @@ export function songTitleParts(
 			upload,
 		).main;
 		if (original === translation)
-			main = displayDualLanguageAlias(main, mode, alternativeTitles);
+			main = displayDualLanguageAlias(main, mode, aliases);
 	}
 	return {
 		...parsed,
@@ -313,10 +337,14 @@ export function displayEditedSongTitle(
 	title: string,
 	mode: TitleMode,
 	alternativeTitles?: readonly string[],
+	options?: TitleOptions,
 ) {
-	const pair = splitDualTitle(title);
-	if (pair) return mode === "both" ? title : pair[mode];
-	return displayDualLanguageAlias(title, mode, alternativeTitles);
+	return resolveLocalizedName(title, mode, {
+		primaryType: options?.titleType,
+		primaryLanguage: options?.titleLanguage,
+		entries: options?.alternativeTitleEntries,
+		fallbackAliases: alternativeTitles,
+	});
 }
 
 export function songDisplayTitle(
@@ -326,10 +354,11 @@ export function songDisplayTitle(
 	artist?: string,
 	upload = false,
 	saved?: SongTitleMetadata,
-	song?: Pick<Song, "alternativeTitles" | "artists" | "catalogEditedAt">,
+	song?: TitleOptions &
+		Pick<Song, "alternativeTitles" | "artists" | "catalogEditedAt">,
 ) {
 	if (song?.catalogEditedAt)
-		return displayEditedSongTitle(title, mode, song.alternativeTitles);
+		return displayEditedSongTitle(title, mode, song.alternativeTitles, song);
 	const { main, feats, credits } = songTitleParts(
 		title,
 		mode,
@@ -339,6 +368,7 @@ export function songDisplayTitle(
 		saved,
 		undefined,
 		song?.alternativeTitles,
+		song,
 	);
 	const featured = feats.map((name) => {
 		const credit = findArtistCredit(name, song?.artists);
@@ -347,6 +377,7 @@ export function songDisplayTitle(
 			mode,
 			credit?.alternativeNames,
 			credit?.canonicalName,
+			credit,
 		);
 	});
 	const featuring = featured.length ? ` (feat. ${joinArtists(featured)})` : "";
@@ -357,11 +388,24 @@ export function songDisplayTitle(
 }
 
 export function songDisplayArtist(song: Song, mode: TitleMode) {
-	if (!song.catalogMetadataVersion && !song.catalogEditedAt) return song.artist;
+	if (
+		!song.catalogMetadataVersion &&
+		!song.catalogEditedAt &&
+		!song.artists?.some(
+			(credit) => credit.nameType || credit.alternativeNameEntries?.length,
+		)
+	)
+		return song.artist;
 	return song.artists?.length
 		? song.artists
-				.map(({ name, alternativeNames, canonicalName }) =>
-					displayArtistName(name, mode, alternativeNames, canonicalName),
+				.map((credit) =>
+					displayArtistName(
+						credit.name,
+						mode,
+						credit.alternativeNames,
+						credit.canonicalName,
+						credit,
+					),
 				)
 				.join(", ")
 		: song.artist;

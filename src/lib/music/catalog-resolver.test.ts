@@ -12,7 +12,9 @@ import {
 	resolveRecordingContributors,
 	songCatalogMetadata,
 	sourceArtistAliases,
+	sourceArtistNameEntries,
 	sourceSongAliases,
+	sourceSongTitleEntries,
 } from "./catalog-resolver.ts";
 import { readTiming } from "./catalog-submission.ts";
 import {
@@ -1114,6 +1116,9 @@ test("a MusicBrainz artist's YouTube handle resolves to its verified channel", a
 	).toEqual({
 		youtubeId: channelId,
 		name: "ChiliChill Music",
+		nameType: "original",
+		nameLanguage: undefined,
+		alternativeNameEntries: [{ value: "ChiliChill", type: "alias" }],
 		alternativeNames: ["ChiliChill"],
 	});
 	expect(requests).toEqual([
@@ -1180,6 +1185,11 @@ test("the verified YouTube Music artist page takes precedence over a video chann
 	expect(result).toEqual({
 		youtubeId: musicChannel,
 		name: "Hatsune Miku",
+		nameType: "translation",
+		nameLanguage: undefined,
+		alternativeNameEntries: [
+			{ value: "初音ミク", type: "original", language: "ja" },
+		],
 		alternativeNames: ["初音ミク"],
 	});
 	expect(loaded).toEqual([musicChannel]);
@@ -1352,4 +1362,93 @@ test("a qualified release credit falls back to the performer only with the named
 	expect(
 		await findReleaseCreditChannel(get("Another band"), name, channel),
 	).toBeUndefined();
+});
+test("YouTube and MusicBrainz localizations retain language tags when merged with parsed title pairs", () => {
+	const source = {
+		id: videoId,
+		snippet: { title: "花びら // Petals", channelTitle: "Artist" },
+		localizations: {
+			en_US: { title: "Petals" },
+			pt_br: { title: "Pétalas" },
+			ja_latn: { title: "Hanabira" },
+		},
+	};
+	const parsed = readSourceSong(source);
+	if (!parsed) throw new Error("Missing song");
+	const recording = {
+		id: recordingId,
+		title: "Petals",
+		aliases: [
+			{ name: "Pétales", locale: "fr", type: "Recording name", primary: true },
+			{ name: "Hint", type: "Search hint" },
+		],
+	};
+	const { titleLanguage, entries } = sourceSongTitleEntries(
+		source,
+		parsed,
+		recording,
+	);
+	expect(titleLanguage).toBe("ja");
+	expect(entries).toEqual([
+		{ value: "花びら", type: "original", language: "ja" },
+		{ value: "Petals", type: "translation", language: "en-US" },
+		{ value: "Pétalas", type: "translation", language: "pt-BR" },
+		{ value: "Hanabira", type: "romanization", language: "ja-Latn" },
+		{ value: "Pétales", type: "translation", language: "fr", primary: true },
+	]);
+	expect(songCatalogMetadata(source, parsed, recording)).toMatchObject({
+		alternativeTitleEntries: entries,
+		alternativeTitles: entries.map((entry) => entry.value),
+	});
+});
+
+test("channel names preserve YouTube languages and MusicBrainz name types", () => {
+	expect(
+		sourceArtistNameEntries({ id: channelId }, "Hana", {
+			name: "花",
+			aliases: [
+				{ name: "Hana", type: "Artist name", locale: "ja_Latn", primary: true },
+			],
+		}),
+	).toEqual({
+		nameLanguage: "ja-Latn",
+		nameType: "romanization",
+		entries: [{ value: "花", type: "original" }],
+	});
+	const source = {
+		id: channelId,
+		snippet: { title: "Hana - Topic", defaultLanguage: "en" },
+		localizations: {
+			ja: { title: "はな" },
+			fr: { title: "Fleur" },
+			de: { title: "Hana - Thema" },
+		},
+	};
+	expect(
+		sourceArtistNameEntries(source, "Hana", {
+			aliases: [
+				{
+					name: "Hanna",
+					locale: "ja_Latn",
+					type: "Artist name",
+					primary: true,
+				},
+				{ name: "Real Name", type: "Legal name" },
+			],
+		}),
+	).toEqual({
+		nameType: "translation",
+		nameLanguage: "en",
+		entries: [
+			{ value: "はな", type: "original", language: "ja" },
+			{ value: "Fleur", type: "translation", language: "fr" },
+			{
+				value: "Hanna",
+				type: "romanization",
+				language: "ja-Latn",
+				primary: true,
+			},
+			{ value: "Real Name", type: "legal" },
+		],
+	});
 });

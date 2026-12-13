@@ -308,13 +308,18 @@ test("the client submits a complete song and linked artist snapshot", async () =
 		expect(await published.promise).toBe(recording);
 		expect(requests).toHaveLength(1);
 		const payload = requests[0] as { videos: unknown[] };
-		expect(readCatalogVideoSnapshot(payload.videos[0])).toMatchObject({
+		const snapshot = readCatalogVideoSnapshot(payload.videos[0]);
+		expect(snapshot).toMatchObject({
 			videoId,
 			metadata: {
 				title: "Catalog song",
 				recordingMbid: recording,
 				credits: [{ name: "Fixture artist", artistMbid, channelId }],
 				alternativeTitles: ["試験曲"],
+				titleType: "translation",
+				alternativeTitleEntries: [
+					{ value: "試験曲", type: "original", language: "ja", primary: true },
+				],
 				recordingAliases: {
 					recordingMbid: recording,
 					aliases: [
@@ -343,10 +348,28 @@ test("the client submits a complete song and linked artist snapshot", async () =
 					youtubeId: channelId,
 					artistMbid,
 					alternativeNames: ["An alias", "An old spelling"],
+					nameType: "original",
+					alternativeNameEntries: [
+						{ value: "An alias", type: "alias", language: "en" },
+						{ value: "A legal name", type: "legal" },
+						{ value: "An old spelling", type: "alias" },
+					],
 				},
 			],
 			channelChecks: [{ artistMbid, channel: { youtubeId: channelId } }],
 		});
+		for (const invalid of [
+			{ titleLanguage: "!" },
+			{ titleType: "legal" },
+			{ alternativeTitleEntries: [{ value: "Invalid", type: "legal" }] },
+		]) {
+			expect(
+				readCatalogVideoSnapshot({
+					...snapshot,
+					metadata: { ...snapshot?.metadata, ...invalid },
+				}),
+			).toBeUndefined();
+		}
 		expect(from).toHaveBeenCalledWith("music_catalog_songs");
 		expect((await getCatalogTrack(videoId))?.recording).toBe(recording);
 	} finally {
@@ -523,5 +546,99 @@ test("catalog jobs resume after a publication pause and prioritize a newly opene
 			Object.defineProperty(globalThis, "localStorage", originalStorage);
 		else Reflect.deleteProperty(globalThis, "localStorage");
 		if (!windowDescriptor) Reflect.deleteProperty(globalThis, "window");
+	}
+});
+test("catalog reads merge typed names, legacy spellings and matching recording aliases", async () => {
+	const videoId = "CatalogID01";
+	const recording = "d885830c-1c4c-47e5-ae8d-457e66764383";
+	const channelId = "UC0123456789012345678901";
+	const artist = {
+		id: "artist-id",
+		name: "Blume",
+		name_type: "original",
+		name_language: "de",
+		alternative_name_entries: [
+			{ value: "Flower", language: "en", type: "translation" },
+		],
+		alternative_names: ["FLOWER", "Blümchen"],
+		musicbrainz_aliases: [{ name: "Fleur", locale: "fr", type: "Artist name" }],
+		music_catalog_artist_channels: [],
+	};
+	const channel = {
+		youtube_id: channelId,
+		name: "Blume",
+		music_catalog_artists: artist,
+	};
+	const track = {
+		youtube_id: videoId,
+		title: "月",
+		title_language: "ja",
+		title_type: "original",
+		alternative_titles: ["Moon", "Old title"],
+		alternative_title_entries: [
+			{ value: "Moon", language: "en", type: "translation" },
+		],
+		recording_mbid: recording,
+		recording_aliases: {
+			recordingMbid: recording,
+			aliases: [{ name: "Tsuki", locale: "ja_Latn", type: "Recording name" }],
+		},
+		music_catalog_song_credits: [
+			{
+				position: 0,
+				credited_name: "Flower",
+				channel_id: channelId,
+				music_catalog_artists: artist,
+			},
+		],
+	};
+	const rows: unknown[] = [
+		[track],
+		[channel],
+		artist,
+		[{ ...track, alternative_title_entries_override: [] }],
+	];
+	const query = {
+		select: () => query,
+		in: () => query,
+		eq: () => query,
+		abortSignal: () => query,
+		maybeSingle: () => query,
+		overrideTypes: async () => ({ data: rows.shift(), error: null }),
+	};
+	const from = spyOn(supabase, "from").mockReturnValue(query as never);
+	try {
+		const song = await refreshCatalogTrack(videoId);
+		expect(song).toMatchObject({
+			titleLanguage: "ja",
+			titleType: "original",
+			alternativeTitleEntries: [
+				{ value: "Moon", language: "en", type: "translation" },
+				{ value: "Tsuki", language: "ja-Latn", type: "romanization" },
+				{ value: "Old title", type: "alias" },
+			],
+		});
+		const names = {
+			artistId: artist.id,
+			nameType: "original",
+			nameLanguage: "de",
+			alternativeNameEntries: [
+				{ value: "Flower", type: "translation", language: "en" },
+				{ value: "Fleur", type: "alias", language: "fr" },
+				{ value: "Blümchen", type: "alias" },
+			],
+		};
+		expect(song?.credits[0]).toMatchObject(names);
+		const [profile] = await catalog.lookupCatalogArtists({
+			channelIds: [channelId],
+			refresh: true,
+		});
+		expect(profile).toMatchObject(names);
+		expect(await catalog.getCatalogArtistById(artist.id)).toMatchObject(names);
+		expect(
+			(await refreshCatalogTrack(videoId))?.alternativeTitleEntries,
+		).toEqual([]);
+	} finally {
+		from.mockRestore();
 	}
 });

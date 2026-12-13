@@ -27,11 +27,7 @@ import {
 	useDownloadStatus,
 } from "@/lib/downloads/downloads";
 import { preventSwipeContextMenu } from "@/lib/motion/swipe-context-menu";
-import {
-	catalogSongPending,
-	getCatalogTrack,
-	isPublishedCatalogTrack,
-} from "@/lib/music/catalog";
+import { catalogSongPending, getCatalogTrack } from "@/lib/music/catalog";
 import { applyCatalogSong } from "@/lib/music/catalog-song";
 import type { Song } from "@/lib/music/song";
 import {
@@ -95,6 +91,8 @@ async function copySongData(
 			song.upload,
 			metadata,
 			song.classificationOverride,
+			song.alternativeTitles,
+			song,
 		);
 	const data = {
 		...song,
@@ -186,9 +184,7 @@ export function SongContextMenu({
 
 	if (!song) return <>{children}</>;
 	const published = applyCatalogSong(song, track);
-	const artistId = isPublishedCatalogTrack(track)
-		? published.artistId
-		: undefined;
+	const artistId = published.artistId;
 
 	return (
 		<>

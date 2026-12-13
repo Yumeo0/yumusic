@@ -1,4 +1,7 @@
 import {
+	type CatalogArtistNameEntry,
+	type CatalogArtistNameType,
+	type CatalogNameEntry,
 	withoutYouTubeTopicAliases,
 	youtubeArtistName,
 } from "../music/catalog-aliases.ts";
@@ -69,6 +72,70 @@ export function displayDualLanguageAlias(
 	return mode === "both"
 		? `${pair.original} / ${pair.translation}`
 		: pair[mode];
+}
+
+export function resolveLocalizedName(
+	primary: string,
+	mode: TitleMode,
+	{
+		primaryType,
+		entries = [],
+		fallbackAliases = [],
+	}: {
+		primaryType?: CatalogArtistNameType;
+		primaryLanguage?: string;
+		entries?: readonly CatalogNameEntry[];
+		fallbackAliases?: readonly string[];
+	} = {},
+): string {
+	const pair = splitDualTitle(primary);
+	if (
+		pair &&
+		!entries.some(({ type }) => type === "original" || type === "translation")
+	)
+		return mode === "both" ? primary : pair[mode];
+	if (entries.length) {
+		const preferred = (type: CatalogArtistNameType) => {
+			const matches = entries.filter((entry) => entry.type === type);
+			return (
+				matches.find((entry) => entry.primary) ??
+				(type === "translation"
+					? matches.find((entry) => /^en(?:-|$)/i.test(entry.language ?? ""))
+					: undefined) ??
+				matches[0]
+			)?.value;
+		};
+		const original =
+			primaryType === "original"
+				? primary
+				: (preferred("original") ?? (!primaryType ? primary : undefined));
+		const translation =
+			primaryType === "translation"
+				? primary
+				: (preferred("translation") ??
+					(primaryType === "romanization"
+						? primary
+						: preferred("romanization")));
+		const key = (value: string) => value.trim().normalize("NFC").toLowerCase();
+		if (original && translation && key(original) !== key(translation)) {
+			if (mode === "both") return `${original} / ${translation}`;
+			return mode === "original" ? original : translation;
+		}
+		if (mode === "original" && original && key(original) !== key(primary))
+			return original;
+		if (
+			mode === "translation" &&
+			translation &&
+			key(translation) !== key(primary)
+		)
+			return translation;
+	}
+	return displayDualLanguageAlias(primary, mode, [
+		...entries
+			.filter((entry) => entry.type !== "legal")
+			.map((entry) => entry.value),
+		...fallbackAliases,
+	]);
 }
 
 /** A quoted repeat identifies the first half as a title in an otherwise ambiguous upload. */
@@ -224,15 +291,34 @@ export function displayArtistName(
 	mode: TitleMode,
 	alternativeNames: readonly string[] = [],
 	canonicalName?: string,
+	options?: {
+		nameType?: CatalogArtistNameType;
+		nameLanguage?: string;
+		alternativeNameEntries?: readonly CatalogArtistNameEntry[];
+	},
 ) {
 	const profileName = canonicalName ?? name;
 	const artist = youtubeArtistName(profileName);
-	return displayDualLanguageAlias(formatArtistName(artist), mode, [
+	const aliases = [
 		...withoutYouTubeTopicAliases(alternativeNames, profileName).flatMap(
 			artistNameVariants,
 		),
 		...artistNameVariants(artist),
-	]);
+	];
+	const primary = formatArtistName(artist);
+	if (options?.alternativeNameEntries || options?.nameType)
+		return resolveLocalizedName(primary, mode, {
+			primaryType: options.nameType,
+			primaryLanguage: options.nameLanguage,
+			entries: options.alternativeNameEntries
+				?.filter((entry) => entry.type !== "legal")
+				.map((entry) => ({
+					...entry,
+					value: formatArtistName(youtubeArtistName(entry.value)),
+				})),
+			fallbackAliases: aliases,
+		});
+	return displayDualLanguageAlias(primary, mode, aliases);
 }
 
 export function findArtistCredit(
@@ -249,9 +335,10 @@ export function findArtistCredit(
 	const exact = candidates.filter((credit) => key(credit.name) === wanted);
 	if (exact.length) return exact.length === 1 ? exact[0] : undefined;
 	const matches = candidates.filter(
-		({ canonicalName, alternativeNames }) =>
+		({ canonicalName, alternativeNames, alternativeNameEntries }) =>
 			(canonicalName && key(canonicalName) === wanted) ||
-			alternativeNames?.some((alias) => key(alias) === wanted),
+			alternativeNames?.some((alias) => key(alias) === wanted) ||
+			alternativeNameEntries?.some(({ value }) => key(value) === wanted),
 	);
 	return matches.length === 1 ? matches[0] : undefined;
 }

@@ -10,7 +10,13 @@ import {
 	getCatalogYouTubeVideo,
 } from "../youtube/catalog-source";
 import type { CatalogCredit } from "./catalog";
-import type { CatalogMusicBrainzAlias } from "./catalog-aliases";
+import type {
+	CatalogArtistNameEntry,
+	CatalogArtistNameType,
+	CatalogMusicBrainzAlias,
+	CatalogTitleEntry,
+	CatalogTitleType,
+} from "./catalog-aliases";
 import { mbid } from "./musicbrainz";
 import type { SongArtistRole } from "./song-artist-role";
 import type {
@@ -30,6 +36,9 @@ export type SongCorrectionData = {
 	recordingMbid?: string | null;
 	classification?: SongClassification | null;
 	alternativeTitles?: string[];
+	titleLanguage?: string | null;
+	titleType?: CatalogTitleType | null;
+	alternativeTitleEntries?: CatalogTitleEntry[];
 };
 export type SongCorrection = SongCorrectionData & { reason: string };
 export type SongCatalogSnapshot = SongCorrectionData & {
@@ -43,28 +52,57 @@ export type CatalogSongEntry = {
 	recordingSource?: string;
 	candidates: string[];
 };
-export type CatalogArtistEntry = {
+export type ArtistCorrectionData = {
+	name: string;
+	nameLanguage?: string | null;
+	nameType?: CatalogArtistNameType | null;
+	alternativeNames?: string[];
+	alternativeNameEntries?: CatalogArtistNameEntry[];
+	musicbrainzId?: string | null;
+	channelId?: string | null;
+};
+export type ArtistCorrection = ArtistCorrectionData & { reason: string };
+export type ArtistCatalogSnapshot = ArtistCorrectionData & {
+	artistId?: string | null;
+	editedAt?: string | null;
+};
+type ArtistEntryMetadata = Pick<
+	ArtistCatalogSnapshot,
+	"nameLanguage" | "nameType" | "alternativeNameEntries" | "editedAt"
+>;
+export type CatalogArtistEntry = ArtistEntryMetadata & {
 	id: string;
 	artistId: string | null;
 	name: string;
 	musicbrainzId: string | null;
 	alternativeNames: string[];
 	musicbrainzAliases?: CatalogMusicBrainzAlias[] | null;
-	channels: {
+	channels: (ArtistEntryMetadata & {
 		channelId: string;
 		name: string;
 		alternativeNames: string[];
-	}[];
+	})[];
 };
 export type CatalogCorrectionEntry = {
 	id: string;
-	videoId: string;
 	state: "pending" | "published" | "rejected";
-	before: Partial<SongCatalogSnapshot>;
-	proposed: SongCorrection;
 	createdAt: string;
 	submittedBy: string | null;
-};
+} & (
+	| {
+			kind?: "song";
+			videoId: string;
+			before: Partial<SongCatalogSnapshot>;
+			proposed: SongCorrection;
+	  }
+	| {
+			kind: "artist";
+			artistId: string | null;
+			channelId: string | null;
+			before: Partial<ArtistCatalogSnapshot>;
+			proposed: ArtistCorrection;
+	  }
+);
 export type CatalogTimingEntry = {
 	videoId: string;
 	title: string;
@@ -91,6 +129,8 @@ export type CatalogSections = {
 export type CatalogSection = keyof CatalogSections;
 export type CatalogAction =
 	| "approve"
+	| "approve-artist"
+	| "reject-artist"
 	| "reject"
 	| "trust"
 	| "untrust"
@@ -105,7 +145,7 @@ export type CatalogAction =
 const errors: Record<string, string> = {
 	sign_in_required: "Enable account sync in Settings to use the catalog.",
 	admin_required: "This Google account does not have catalog admin access.",
-	conflict: "A newer correction was published. Reopen the song to review it.",
+	conflict: "A newer correction was published. Reopen the entry to review it.",
 	already_reviewed: "This correction has already been reviewed.",
 	not_public: "This video or channel is no longer public on YouTube.",
 	visibility_unavailable:
@@ -215,6 +255,26 @@ export async function submitSongCorrection(
 			proposed,
 			sourceTitle: sourceTitle.slice(0, 512),
 		},
+		signal,
+	);
+}
+
+export function submitArtistCorrection(
+	{
+		artistId,
+		channelId,
+		editedAt,
+		proposed,
+	}: {
+		artistId?: string | null;
+		channelId?: string | null;
+		editedAt: string | null;
+		proposed: ArtistCorrection;
+	},
+	signal?: AbortSignal,
+) {
+	return catalogRequest<{ status: "pending" | "published" | "unchanged" }>(
+		{ operation: "submit-artist", artistId, channelId, editedAt, proposed },
 		signal,
 	);
 }

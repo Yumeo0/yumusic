@@ -11,7 +11,16 @@ import {
 	readYouTubeReleaseCredit,
 } from "../youtube/release-credits.ts";
 import {
-	catalogAliases,
+	type CatalogMusicBrainzAlias,
+	type CatalogTitleEntry,
+	type CatalogTitleType,
+	catalogEntryValues,
+	collectMusicBrainzAliases,
+	inferLanguageFromScript,
+	inferredCatalogNameType,
+	mergeCatalogNameEntries,
+	musicBrainzAliasesToNameEntries,
+	normalizeCatalogLanguage,
 	withoutYouTubeTopicAliases,
 	youtubeArtistName,
 } from "./catalog-aliases.ts";
@@ -53,6 +62,7 @@ export type SourceDetails = {
 		channelId?: string;
 		channelTitle?: string;
 		customUrl?: string;
+		defaultLanguage?: string;
 	};
 	contentDetails?: { duration?: string };
 	localizations?: Record<string, { title?: string }>;
@@ -121,21 +131,173 @@ export function catalogArtistName(name: string | undefined): string {
 }
 
 function localizedTitles(source: SourceDetails) {
-	return Object.values(source.localizations ?? {}).flatMap(({ title }) =>
-		typeof title === "string" ? [title] : [],
+	return Object.entries(source.localizations ?? {}).flatMap(
+		([locale, { title }]) =>
+			typeof title === "string"
+				? [{ title, language: normalizeCatalogLanguage(locale) }]
+				: [],
 	);
 }
 
-export function sourceArtistAliases(source: SourceDetails, name: string) {
-	const title = source.snippet?.title ?? "";
-	const localizations = withoutYouTubeTopicAliases(
-		localizedTitles(source),
-		title,
+function sourceLanguage(
+	source: SourceDetails,
+	primary: string,
+	aliases: readonly CatalogMusicBrainzAlias[],
+) {
+	const key = (value: string) => value.trim().normalize("NFC").toLowerCase();
+	const matches = aliases.filter(
+		(alias) =>
+			alias.type !== "Search hint" &&
+			alias.locale &&
+			key(alias.name) === key(primary),
 	);
-	return catalogAliases(
-		[youtubeArtistName(title), ...localizations].flatMap(artistNameVariants),
+	return (
+		normalizeCatalogLanguage(source.snippet?.defaultLanguage) ??
+		localizedTitles(source).find(
+			({ title, language }) => language && key(title) === key(primary),
+		)?.language ??
+		normalizeCatalogLanguage(
+			(matches.find((alias) => alias.primary) ?? matches[0])?.locale,
+		) ??
+		inferLanguageFromScript(primary)
+	);
+}
+
+function sourceEntry(
+	primary: string,
+	value: string,
+	locale?: string,
+): CatalogTitleEntry {
+	const type = inferredCatalogNameType(primary, value, locale);
+	return {
+		value,
+		type: type === "alias" && locale ? "translation" : type,
+		language: locale ?? inferLanguageFromScript(value),
+	};
+}
+
+function primaryNameType(
+	entries: readonly { type: string }[],
+	language?: string,
+): CatalogTitleType {
+	if (language?.split("-").includes("Latn")) return "romanization";
+	return entries.some((entry) => entry.type === "original")
+		? "translation"
+		: "original";
+}
+
+export function sourceArtistNameEntries(
+	source: SourceDetails,
+	name: string,
+	mbDetails?: { name?: string; aliases?: unknown[] },
+	mbAliases: readonly CatalogMusicBrainzAlias[] = collectMusicBrainzAliases(
+		mbDetails?.aliases ?? [],
+		"artist",
+	),
+) {
+	const title = source.snippet?.title ?? "";
+	const localized = localizedTitles(source);
+	const allowed = new Set(
+		withoutYouTubeTopicAliases(
+			localized.map((item) => item.title),
+			title,
+		),
+	);
+	const variants = artistNameVariants(youtubeArtistName(title)).map((value) =>
+		sourceEntry(name, value),
+	);
+	const translations = localized
+		.filter((item) => allowed.has(item.title))
+		.flatMap(({ title, language }) =>
+			artistNameVariants(title).map((value) =>
+				sourceEntry(name, value, language),
+			),
+		);
+	const entries = mergeCatalogNameEntries(
+		[
+			variants,
+			translations,
+			mbDetails?.name ? [sourceEntry(name, mbDetails.name)] : [],
+			musicBrainzAliasesToNameEntries(mbAliases, "artist", name),
+		],
+		[],
 		name,
 	);
+	const nameLanguage = sourceLanguage(source, name, mbAliases);
+	return {
+		nameLanguage,
+		nameType: primaryNameType(entries, nameLanguage),
+		entries,
+	};
+}
+
+export function sourceArtistAliases(source: SourceDetails, name: string) {
+	return catalogEntryValues(
+		sourceArtistNameEntries(source, name).entries,
+		name,
+	);
+}
+
+export function sourceSongTitleEntries(
+	source: SourceDetails,
+	song: SourceSong & { titleMetadata: SongTitleMetadata },
+	recording?: MusicBrainzRecording,
+) {
+	const { original, translation } = song.titleMetadata.titles;
+	const aliases = collectMusicBrainzAliases(
+		recording?.aliases ?? [],
+		"recording",
+	);
+	const titleLanguage = sourceLanguage(source, original, aliases);
+	const dual = original !== translation;
+	const parsed: CatalogTitleEntry[] = dual
+		? [
+				{
+					value: original,
+					type: "original",
+					language: titleLanguage,
+				},
+				{ value: translation, type: "translation" },
+			]
+		: [];
+	const localizations = localizedTitles(source)
+		.filter(({ title }) => title.trim() !== song.sourceTitle)
+		.flatMap(({ title, language }): CatalogTitleEntry[] => {
+			const part = (mode: "original" | "translation") =>
+				formatTitleParts(
+					title,
+					mode,
+					true,
+					song.credits[0]?.name,
+					song.upload !== false,
+				).main;
+			const left = part("original");
+			const right = part("translation");
+			if (left === right) return [sourceEntry(original, left, language)];
+			return [
+				{
+					value: left,
+					type: "original",
+					language: inferLanguageFromScript(left),
+				},
+				sourceEntry(left, right, language),
+			];
+		});
+	const entries = mergeCatalogNameEntries(
+		[
+			parsed,
+			localizations,
+			recording?.title ? [sourceEntry(original, recording.title)] : [],
+			musicBrainzAliasesToNameEntries(aliases, "title", song.title),
+		],
+		[],
+		song.title,
+	);
+	return {
+		titleLanguage,
+		titleType: dual ? undefined : primaryNameType(entries, titleLanguage),
+		entries,
+	};
 }
 
 export function sourceSongAliases(
@@ -143,31 +305,8 @@ export function sourceSongAliases(
 	song: SourceSong & { titleMetadata: SongTitleMetadata },
 	recording?: MusicBrainzRecording,
 ) {
-	const { original, translation } = song.titleMetadata.titles;
-	const localizations = localizedTitles(source)
-		.filter((title) => title.trim() !== song.sourceTitle)
-		.flatMap((title) =>
-			(["original", "translation"] as const).map(
-				(mode) =>
-					formatTitleParts(
-						title,
-						mode,
-						true,
-						song.credits[0]?.name,
-						song.upload !== false,
-					).main,
-			),
-		);
-	return catalogAliases(
-		[
-			original,
-			translation,
-			...localizations,
-			recording?.title,
-			...(recording?.aliases ?? [])
-				.filter(({ type }) => type !== "Search hint")
-				.map(({ name }) => name),
-		],
+	return catalogEntryValues(
+		sourceSongTitleEntries(source, song, recording).entries,
 		song.title,
 	);
 }
@@ -880,12 +1019,20 @@ export function songCatalogMetadata(
 	song: SourceSong & { titleMetadata: SongTitleMetadata },
 	recording?: MusicBrainzRecording,
 ) {
+	const { titleLanguage, titleType, entries } = sourceSongTitleEntries(
+		source,
+		song,
+		recording,
+	);
 	return {
 		title: song.title,
+		titleLanguage,
+		titleType,
+		alternativeTitleEntries: entries,
 		upload: song.upload,
 		metadataVersion: CATALOG_METADATA_VERSION,
 		titleMetadata: song.titleMetadata,
-		alternativeTitles: sourceSongAliases(source, song, recording),
+		alternativeTitles: catalogEntryValues(entries, song.title),
 		credits: song.credits,
 		recordingChecked: false,
 	};
@@ -1015,7 +1162,10 @@ export async function findMusicBrainzArtistChannel(
 		const verified = new Map<string, SourceDetails>();
 		let verifiedReferences = 0;
 		const hasArtistName = (source: SourceDetails) =>
-			[source.snippet?.title, ...localizedTitles(source)].some((name) =>
+			[
+				source.snippet?.title,
+				...localizedTitles(source).map((item) => item.title),
+			].some((name) =>
 				artistKeys.has(catalogIdentityKey(catalogArtistName(name))),
 			);
 		for (const { source, legacy } of await Promise.all(
@@ -1047,11 +1197,19 @@ export async function findMusicBrainzArtistChannel(
 		if (!channel) continue;
 		const name = catalogArtistName(channel.snippet?.title);
 		if (!name) return;
+		const { nameType, nameLanguage, entries } = sourceArtistNameEntries(
+			channel,
+			name,
+			artist,
+		);
 		return {
 			youtubeId: channel.id,
 			name,
-			alternativeNames: catalogAliases(
-				[...sourceArtistAliases(channel, name), ...artistNames],
+			nameType,
+			nameLanguage,
+			alternativeNameEntries: entries,
+			alternativeNames: catalogEntryValues(
+				entries.filter((entry) => entry.type !== "legal"),
 				name,
 			),
 		};
