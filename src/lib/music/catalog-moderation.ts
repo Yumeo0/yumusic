@@ -201,6 +201,31 @@ async function catalogRequest<T>(
 	return data;
 }
 
+const adminAccess = new Map<string, boolean>();
+const adminAccessPending = new Map<string, Promise<boolean>>();
+
+function checkCatalogAdminAccess(userId: string): Promise<boolean> {
+	const cached = adminAccess.get(userId);
+	if (cached !== undefined) return Promise.resolve(cached);
+	const inFlight = adminAccessPending.get(userId);
+	if (inFlight) return inFlight;
+	const request = catalogRequest<{ admin: boolean }>(
+		{ operation: "access" },
+		undefined,
+		userId,
+	)
+		.then(({ admin }) => {
+			adminAccess.set(userId, admin);
+			return admin;
+		})
+		.catch(() => false)
+		.finally(() => {
+			adminAccessPending.delete(userId);
+		});
+	adminAccessPending.set(userId, request);
+	return request;
+}
+
 export function useCatalogAdmin(enabled: boolean) {
 	const [owner, setOwner] = useState<string | null>();
 	useEffect(() => {
@@ -212,24 +237,21 @@ export function useCatalogAdmin(enabled: boolean) {
 		const unsubscribe = watchSyncAccount((session) => {
 			const current = ++sequence;
 			if (!session || !matchesYouTubeAccount(session.user)) {
+				adminAccess.clear();
 				setOwner(null);
+				return;
+			}
+			const cached = adminAccess.get(session.user.id);
+			if (cached !== undefined) {
+				setOwner(cached ? session.user.id : null);
 				return;
 			}
 			setOwner((previous) =>
 				previous === session.user.id ? previous : undefined,
 			);
-			void catalogRequest<{ admin: boolean }>(
-				{ operation: "access" },
-				undefined,
-				session.user.id,
-			).then(
-				({ admin }) => {
-					if (current === sequence) setOwner(admin ? session.user.id : null);
-				},
-				() => {
-					if (current === sequence) setOwner(null);
-				},
-			);
+			void checkCatalogAdminAccess(session.user.id).then((admin) => {
+				if (current === sequence) setOwner(admin ? session.user.id : null);
+			});
 		});
 		return () => {
 			sequence++;

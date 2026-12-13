@@ -26,7 +26,8 @@ const GENERIC_TAG_PATTERNS: Record<string, RegExp> = {
  * the title itself, so "… (Cover Version)" shows a Cover pill.
  */
 export function SongTitle({ song }: { song: Song }) {
-	const [{ titleMode, cleanTitles }] = useSettings();
+	const [{ titleMode, cleanTitles, developerMode, showEditedBadge }] =
+		useSettings();
 	const track = useCatalogTrack(song.id, song.title);
 	const published = applyCatalogSong(song, track);
 	const {
@@ -66,7 +67,7 @@ export function SongTitle({ song }: { song: Song }) {
 	return (
 		<SongTitlePreview
 			credits={credits}
-			edited={edited}
+			edited={edited && developerMode && showEditedBadge}
 			main={main}
 			remixTypes={remixTypes}
 			tags={tags}

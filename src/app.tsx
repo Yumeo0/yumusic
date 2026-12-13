@@ -1,4 +1,5 @@
 import {
+	Database,
 	Disc3,
 	HouseIcon,
 	LibraryIcon,
@@ -44,6 +45,7 @@ import { LinkPreviewDialog } from "./components/song/link-preview-dialog";
 import { PlayerProvider } from "./contexts/player-context";
 import { hydrateDownloads } from "./lib/downloads/downloads";
 import { startCatalogBrowseQueue } from "./lib/music/catalog-browse";
+import { useCatalogAdmin } from "./lib/music/catalog-moderation";
 import {
 	reconcilePinnedPlaylists,
 	usePinnedPlaylists,
@@ -52,6 +54,7 @@ import {
 	pruneStaleCacheVersions,
 	readLibraryCache,
 } from "./lib/stores/playlist-cache";
+import { useSettings } from "./lib/stores/settings";
 import { IS_MOBILE, proxiedImageUrl } from "./lib/utils/tauri";
 import { cn } from "./lib/utils/utils";
 import { canonicalPlaylistId } from "./lib/youtube/playlist-id";
@@ -62,7 +65,9 @@ const loadArtist = () => import("./pages/artist");
 const loadPlaylists = () => import("./pages/playlists");
 const loadSettings = () => import("./pages/settings");
 const loadWrapped = () => import("./pages/wrapped");
+const loadCatalogAdmin = () => import("./pages/catalog-admin");
 const WRAPPED_PATH = "/settings/wrapped";
+const CATALOG_PATH = "/settings/catalog";
 const ArtistPage = lazy(loadArtist);
 const ArtistCategoryPage = lazy(() =>
 	loadArtist().then(({ ArtistCategoryPage }) => ({
@@ -76,7 +81,7 @@ const PlaylistDetails = lazy(() =>
 );
 const SettingsPage = lazy(loadSettings);
 const WrappedPage = lazy(loadWrapped);
-const CatalogAdminPage = lazy(() => import("./pages/catalog-admin"));
+const CatalogAdminPage = lazy(loadCatalogAdmin);
 const WrappedPreviewPage = import.meta.env.DEV
 	? lazy(() => import("./pages/wrapped-preview"))
 	: null;
@@ -267,10 +272,7 @@ function AppShell({
 											path="/settings"
 										/>
 										<Route element={<WrappedPage />} path={WRAPPED_PATH} />
-										<Route
-											element={<CatalogAdminPage />}
-											path="/settings/catalog"
-										/>
+										<Route element={<CatalogAdminPage />} path={CATALOG_PATH} />
 										{WrappedPreviewPage && (
 											<Route
 												element={<WrappedPreviewPage />}
@@ -368,10 +370,20 @@ const destinations = [
 		label: "Settings",
 		icon: SettingsIcon,
 		load: loadSettings,
-		matches: (path: string) =>
-			path.startsWith("/settings") && !path.startsWith(WRAPPED_PATH),
+		matches: (path: string, mobile: boolean, showCatalog: boolean) =>
+			path.startsWith("/settings") &&
+			!path.startsWith(WRAPPED_PATH) &&
+			(mobile || !showCatalog || !path.startsWith(CATALOG_PATH)),
 	},
 ];
+
+const catalogDestination = {
+	path: CATALOG_PATH,
+	label: "Music catalog",
+	icon: Database,
+	load: loadCatalogAdmin,
+	matches: (path: string) => path.startsWith(CATALOG_PATH),
+};
 
 function MobileNav() {
 	return (
@@ -387,8 +399,14 @@ function MobileNav() {
 function NavigationItems({ mobile = false }: { mobile?: boolean }) {
 	const { pathname } = useLocation();
 	const navigate = useNavigate();
-	return destinations.map(({ path, label, icon: Icon, load, matches }) => {
-		const active = matches(pathname, mobile);
+	const [{ developerMode }] = useSettings();
+	const catalogAdmin = useCatalogAdmin(!mobile && developerMode);
+	const showCatalog = !mobile && developerMode && Boolean(catalogAdmin);
+	const items = showCatalog
+		? [...destinations, catalogDestination]
+		: destinations;
+	return items.map(({ path, label, icon: Icon, load, matches }) => {
+		const active = matches(pathname, mobile, showCatalog);
 		const preload = load && (() => void load().catch(() => undefined));
 		return (
 			<button

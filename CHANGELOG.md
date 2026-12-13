@@ -4,14 +4,16 @@
 
 ### Features
 
+- Added **Wrapped** listening stories powered by ListenBrainz, with automated recaps, highlights, ranking reveals, genre playback, shareable cards, and cross-device sync.
+- Added a shared music catalog that saves and reuses parsed song and artist metadata across users, with structured original, translated, romanized, and alias names and language tags.
+- Added **Fix song details** and **Edit artist** dialogs so signed-in users can submit song and artist corrections with live title previews and Catalog Admin review.
+
 ### Improvements
 
-- Catalog details show MusicBrainz alias categories, locales, and primary names for recordings and artists.
+- Improved title language resolution (`Original`, `Translation`, `Both`) using structured title types and language tags from YouTube localizations, MusicBrainz, and community edits.
+- Added opt-in Developer Mode toggles for the `Edited` song badge and catalog activity queue, plus a sidebar shortcut to **Music catalog** for catalog admins.
 
 ### Bug fixes
-
-- Fixed catalog lookups missing YuMusic’s client identity. Developer Mode shows queued songs and retry times above the download queue.
-- Improved MusicBrainz matching for localized music videos that share a release link, credits, and runtime with a linked upload.
 
 ## [1.2.2] - 2026-12-02
 

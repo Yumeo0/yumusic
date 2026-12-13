@@ -111,6 +111,8 @@ function ActiveCatalogActivity({ className }: { className?: string }) {
 }
 
 export function CatalogActivityPanel({ className }: { className?: string }) {
-	const [{ developerMode }] = useSettings();
-	return developerMode ? <ActiveCatalogActivity className={className} /> : null;
+	const [{ developerMode, showCatalogQueue }] = useSettings();
+	return developerMode && showCatalogQueue ? (
+		<ActiveCatalogActivity className={className} />
+	) : null;
 }

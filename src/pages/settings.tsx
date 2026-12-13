@@ -934,8 +934,7 @@ export default function SettingsPage({
 						<div className="min-w-0">
 							<p className="text-sm font-medium">Developer mode</p>
 							<p className="mt-0.5 text-xs text-muted-foreground">
-								Show metadata queue activity above downloads, extra copy actions
-								in song menus, and developer tools.
+								Enable extra copy actions in song menus and developer tools.
 							</p>
 						</div>
 						<button
@@ -957,6 +956,72 @@ export default function SettingsPage({
 							/>
 						</button>
 					</div>
+					{settings.developerMode && (
+						<>
+							<div className="flex items-center justify-between gap-6 p-4">
+								<div className="min-w-0">
+									<p className="text-sm font-medium">Show Edited tag</p>
+									<p className="mt-0.5 text-xs text-muted-foreground">
+										Show an Edited badge next to songs that have published
+										catalog corrections.
+									</p>
+								</div>
+								<button
+									aria-checked={settings.showEditedBadge}
+									aria-label="Toggle Edited tag on corrected songs"
+									className={cn(
+										"relative h-6 w-11 shrink-0 rounded-full transition-colors duration-200",
+										settings.showEditedBadge
+											? "bg-primary"
+											: "bg-foreground/15",
+									)}
+									onClick={() =>
+										update({ showEditedBadge: !settings.showEditedBadge })
+									}
+									role="switch"
+									type="button"
+								>
+									<span
+										className={cn(
+											"absolute top-0.5 left-0.5 size-5 rounded-full bg-white shadow transition-transform duration-200",
+											settings.showEditedBadge && "translate-x-5",
+										)}
+									/>
+								</button>
+							</div>
+							<div className="flex items-center justify-between gap-6 p-4">
+								<div className="min-w-0">
+									<p className="text-sm font-medium">Show catalog queue</p>
+									<p className="mt-0.5 text-xs text-muted-foreground">
+										Show metadata lookup and Supabase sync activity above
+										downloads.
+									</p>
+								</div>
+								<button
+									aria-checked={settings.showCatalogQueue}
+									aria-label="Toggle catalog queue panel"
+									className={cn(
+										"relative h-6 w-11 shrink-0 rounded-full transition-colors duration-200",
+										settings.showCatalogQueue
+											? "bg-primary"
+											: "bg-foreground/15",
+									)}
+									onClick={() =>
+										update({ showCatalogQueue: !settings.showCatalogQueue })
+									}
+									role="switch"
+									type="button"
+								>
+									<span
+										className={cn(
+											"absolute top-0.5 left-0.5 size-5 rounded-full bg-white shadow transition-transform duration-200",
+											settings.showCatalogQueue && "translate-x-5",
+										)}
+									/>
+								</button>
+							</div>
+						</>
+					)}
 					{settings.developerMode && catalogAdmin && (
 						<div className="flex flex-wrap items-center justify-between gap-3 p-4">
 							<div>

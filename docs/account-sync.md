@@ -222,7 +222,8 @@ videos per MusicBrainz URL request using both YouTube domains. Playback and open
 rows awaiting their first catalog details receive priority. Wrapped cues belong
 to the exact video and analyzer version.
 
-Developer Mode shows active client lookups, Supabase publication, and the next retry.
+When **Developer mode** and **Show catalog queue** are enabled in **Settings**,
+the sidebar shows active client lookups, Supabase publication, and the next retry.
 
 Apply the catalog migrations before deploying `music-catalog` and
 `catalog-moderation` alongside the updated app. The functions use the Supabase
@@ -271,9 +272,10 @@ without losing your song draft. Choose **Custom…** in either editor to enter a
 BCP-47 language tag such as `pt-BR`.
 
 Account sync is required to submit corrections. Untrusted submissions stay in
-the review queue. Published song corrections display an **Edited** tag and
-take precedence over automatic title, credit, and recording updates. Review
-history keeps the previous values, proposed values, and contributor note.
+the review queue. Published song corrections take precedence over automatic
+title, credit, and recording updates (and can optionally display an **Edited**
+badge via **Settings → Developer → Show Edited tag** when Developer mode is on).
+Review history keeps the previous values, proposed values, and contributor note.
 
 The bootstrap administrator signs in with the designated verified Google
 account. In **Settings**, turn on **Developer mode** and select **Open catalog

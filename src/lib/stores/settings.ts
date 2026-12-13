@@ -62,8 +62,12 @@ export interface Settings {
 	downloadQuality: DownloadQuality;
 	/** Report played songs (with progress) to the YouTube watch history. */
 	watchHistory: boolean;
-	/** Show catalog activity and extra debugging controls. */
+	/** Show extra debugging controls and developer options. */
 	developerMode: boolean;
+	/** Show an Edited badge on songs with manual catalog edits (requires developerMode). */
+	showEditedBadge: boolean;
+	/** Show the background catalog activity queue panel (requires developerMode). */
+	showCatalogQueue: boolean;
 }
 
 const SETTINGS_KEY = "yumusic:settings:v1";
@@ -88,6 +92,8 @@ const DEFAULTS: Settings = {
 	downloadQuality: DEFAULT_DOWNLOAD_QUALITY,
 	watchHistory: true,
 	developerMode: false,
+	showEditedBadge: false,
+	showCatalogQueue: false,
 };
 
 export function getSettings(): Settings {
@@ -125,6 +131,18 @@ export function getSettings(): Settings {
 						(id): id is string => typeof id === "string",
 					)
 				: [],
+			developerMode:
+				typeof stored.developerMode === "boolean"
+					? stored.developerMode
+					: DEFAULTS.developerMode,
+			showEditedBadge:
+				typeof stored.showEditedBadge === "boolean"
+					? stored.showEditedBadge
+					: DEFAULTS.showEditedBadge,
+			showCatalogQueue:
+				typeof stored.showCatalogQueue === "boolean"
+					? stored.showCatalogQueue
+					: DEFAULTS.showCatalogQueue,
 		};
 	} catch {
 		return { ...DEFAULTS };
