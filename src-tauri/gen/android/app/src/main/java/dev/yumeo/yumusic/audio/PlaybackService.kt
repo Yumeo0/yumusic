@@ -8,6 +8,7 @@ import android.media.audiofx.AudioEffect
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
@@ -17,6 +18,8 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.common.audio.AudioFocusRequestCompat
+import androidx.media3.common.audio.AudioManagerCompat
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -34,42 +37,97 @@ import org.json.JSONObject
 /** The service owns Android's decoders, AudioTrack, focus and system media session.
  * Both decks share one audio session so an external equalizer also covers crossfades. */
 @UnstableApi
-class PlaybackService internal constructor(private val createPlayer: (Context) -> ExoPlayer) : MediaSessionService() {
-  constructor() : this({ context ->
-    ExoPlayer.Builder(context)
-      .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15000, 45000, 500, 1000).build())
-      .build()
-  })
+class PlaybackService internal constructor(private val createPlayer: ((Context) -> ExoPlayer)?) : MediaSessionService() {
+  private companion object {
+    const val CLOCK_INTERVAL_MS = 250L
+  }
 
-  private data class Deck(val player: ExoPlayer, var id: String = "", var source: SabrMediaSource? = null, var volume: Float = 1f)
-  private data class Crossfade(
+  constructor() : this(null)
+
+  private class Deck(val player: ExoPlayer) {
+    var id = ""
+    var source: SabrMediaSource? = null
+    var volume = 1f
+    var resumeOnFocus = false
+
+    // Keep Android's temporary ducking independent of the crossfade envelope.
+    var mixVolume = 1f
+      set(value) { field = value; player.volume = value * focusMultiplier }
+    var focusMultiplier = 1f
+      set(value) { field = value; player.volume = mixVolume * value }
+  }
+  internal class Crossfade(
     val from: Int,
     val to: Int,
-    var durationMs: Long,
-    var incomingAudioStarted: Boolean = false,
-    var startPositionMs: Long? = null,
-    var progress: Double = 0.0,
-  )
+    private var durationMs: Long,
+  ) {
+    var incomingAudioStarted = false
+    var mixed = false
+    val completed get() = mixed || progress == 1.0
+    var startPositionMs: Long? = null
+      private set
+    var progress = 0.0
+      private set
+    private var lastTickMs: Long? = null
+
+    fun suspendClock() { lastTickMs = null }
+
+    // With a full AudioTrack buffer, Media3 can publish the same position for
+    // ~250 ms. Interpolate while both decks play, at most one update ahead.
+    fun advance(positionMs: Long, trackDurationMs: Long, ended: Boolean, speed: Float, nowMs: Long) {
+      if (ended) {
+        progress = 1.0
+        return
+      }
+      val start = startPositionMs ?: positionMs.also {
+        startPositionMs = it
+        if (trackDurationMs > it) durationMs = minOf(durationMs, trackDurationMs - it)
+      }
+      val elapsed = (positionMs - start).toDouble()
+      val step = (nowMs - (lastTickMs ?: nowMs)) * speed
+      lastTickMs = nowMs
+      val estimate = (progress * durationMs + step).coerceIn(elapsed, elapsed + CLOCK_INTERVAL_MS)
+      progress = (estimate / durationMs).coerceIn(progress, 1.0)
+    }
+  }
   private lateinit var decks: Array<Deck>
+  private var queueOutput: QueueOutput? = null
   private val wrappedPreviews = mutableMapOf<Int, Deck>()
   private var crossfade: Crossfade? = null
   private var session: MediaSession? = null
   private var active = 0
   private var audioSession = 0
+  private val music = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
+  private val audioManager by lazy { AudioManagerCompat.getAudioManager(this) }
+  private var queueFocus: QueueFocus? = null
   private var snapshot = JSONObject()
   private val main = Handler(Looper.getMainLooper())
+  private val replacementTimeout = Runnable {
+    if (decks.none { playingOrBuffering(it) || it.resumeOnFocus }) {
+      // An ended player retains playWhenReady. A later seek must not restart it without focus.
+      decks[active].player.pause()
+      releaseQueueFocus()
+    }
+  }
   private val fadeTick = Runnable { advanceCrossfade() }
   private val clock = object : Runnable {
     override fun run() {
       decks.forEachIndexed { i, deck -> if (deck.id.isNotEmpty()) publish(i) }
       wrappedPreviews.keys.forEach(::publish)
-      main.postDelayed(this, 250)
+      main.postDelayed(this, CLOCK_INTERVAL_MS)
     }
   }
 
   override fun onCreate() {
     super.onCreate()
-    audioSession = (getSystemService(AUDIO_SERVICE) as AudioManager).generateAudioSessionId()
+    audioSession = audioManager.generateAudioSessionId()
+    if (createPlayer == null) queueOutput = QueueOutput(this) { message ->
+      main.post {
+        val deck = decks[active]
+        if (deck.id.isNotEmpty()) AudioBridge.emit(JSONObject().put("type", "error")
+          .put("deck", active).put("id", deck.id).put("message", message))
+      }
+    }
     decks = Array(2, ::buildDeck)
     val activity = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     session = MediaSession.Builder(this, SystemPlayer(decks[0].player))
@@ -94,8 +152,13 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
   private fun deckAt(index: Int): Deck? = decks.getOrNull(index) ?: wrappedPreviews[index]
 
   private fun buildDeck(index: Int): Deck {
-    val player = createPlayer(this).apply {
-      setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), index != 1)
+    val player = createPlayer?.invoke(this) ?: if (index < 2) checkNotNull(queueOutput).player(this, index)
+      else ExoPlayer.Builder(this)
+        .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15000, 45000, 500, 1000).build())
+        .build()
+    player.apply {
+      // The service holds focus across both queue decks. Wrapped previews manage their own.
+      setAudioAttributes(music, index in 2..3)
       setAudioSessionId(audioSession)
       setHandleAudioBecomingNoisy(true)
       setWakeMode(C.WAKE_MODE_LOCAL)
@@ -104,10 +167,18 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
           val fade = crossfade ?: return
           if (fade.to != index || eventTime.timeline.isEmpty) return
           val item = eventTime.timeline.getWindow(eventTime.windowIndex, Timeline.Window()).mediaItem
-            if (item.mediaId == deckAt(index)?.id) fade.incomingAudioStarted = true
+          if (item.mediaId == deckAt(index)?.id) fade.incomingAudioStarted = true
         }
       })
       addListener(object : Player.Listener {
+        override fun onPlaybackStateChanged(playbackState: Int) {
+          if (index == active && playbackState == Player.STATE_ENDED) awaitReplacement()
+        }
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+          if (index == active && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) {
+            releaseQueueFocus()
+          }
+        }
         override fun onEvents(player: Player, events: Player.Events) {
           if (events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED,
               Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_IS_PLAYING_CHANGED,
@@ -123,6 +194,72 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
     return Deck(player)
   }
 
+  // Stopping an ExoPlayer abandons its focus request, even if the other deck
+  // is already audible. Keep one request until queue playback actually stops.
+  private inner class QueueFocus : AudioManager.OnAudioFocusChangeListener {
+    val request = AudioFocusRequestCompat.Builder(AudioManager.AUDIOFOCUS_GAIN)
+      .setAudioAttributes(music)
+      .setOnAudioFocusChangeListener(this, main)
+      .build()
+    var interrupted = false
+      private set
+
+    override fun onAudioFocusChange(change: Int) {
+      if (queueFocus !== this) return
+      when (change) {
+        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> decks.forEach { it.focusMultiplier = 0.2f }
+        AudioManager.AUDIOFOCUS_GAIN -> {
+          interrupted = false
+          decks.forEach {
+            it.focusMultiplier = 1f
+            if (it.resumeOnFocus) {
+              it.resumeOnFocus = false
+              it.player.play()
+            }
+          }
+        }
+        AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+          interrupted = change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+          if (crossfade?.completed != true) clearCrossfade(active)
+          decks.forEach {
+            if (it.id.isNotEmpty() && it.player.playWhenReady) {
+              it.resumeOnFocus = interrupted
+              it.player.pause()
+            }
+          }
+          if (!interrupted) releaseQueueFocus()
+        }
+      }
+    }
+  }
+
+  private fun requestQueueFocus(deck: Deck): Boolean {
+    main.removeCallbacks(replacementTimeout)
+    if (queueFocus == null) {
+      val focus = QueueFocus()
+      val result = AudioManagerCompat.requestAudioFocus(audioManager, focus.request)
+      if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false
+      queueFocus = focus
+    }
+    // A transient loss can arrive while a manual skip has neither deck loaded.
+    deck.resumeOnFocus = queueFocus?.interrupted == true
+    return !deck.resumeOnFocus
+  }
+
+  // JS may still be choosing the next track after an end or a manual skip.
+  private fun awaitReplacement() {
+    main.removeCallbacks(replacementTimeout)
+    if (queueFocus != null) main.postDelayed(replacementTimeout, 5000)
+  }
+
+  private fun releaseQueueFocus() {
+    main.removeCallbacks(replacementTimeout)
+    val focus = queueFocus ?: return
+    queueFocus = null
+    AudioManagerCompat.abandonAudioFocusRequest(audioManager, focus.request)
+    decks.forEach { it.resumeOnFocus = false; it.focusMultiplier = 1f }
+  }
+
   fun command(value: JSONObject) {
     val index = value.optInt("deck", 0)
     val op = value.getString("op")
@@ -136,12 +273,13 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
     when (op) {
       "load" -> {
         clearCrossfade(index)
+        deck.resumeOnFocus = false
         deck.source?.queue?.restart()
         deck.player.stop()
         deck.id = value.getString("id")
         deck.source = null
         deck.volume = value.optDouble("volume", 1.0).toFloat().coerceIn(0f, 1f)
-        deck.player.volume = deck.volume
+        deck.mixVolume = deck.volume
         val path = value.optString("path")
         val item = item(deck.id, if (path.isNotEmpty()) Uri.fromFile(File(path)) else Uri.parse("sabr://audio/${deck.id}"))
         if (path.isNotEmpty()) deck.player.setMediaSource(IndexedAudioFile.create(item, path, (value.optDouble("duration", 0.0) * 1_000_000).toLong()))
@@ -159,18 +297,23 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
           )
         }
         if (!preview && (index == active || decks[active].id.isEmpty() || value.optBoolean("autoPlay"))) activate(index)
+        deck.player.playWhenReady = value.optBoolean("autoPlay") &&
+          (if (preview) AudioBridge.wrappedForeground else requestQueueFocus(deck))
         deck.player.prepare()
-        deck.player.playWhenReady = value.optBoolean("autoPlay") && (!preview || AudioBridge.wrappedForeground)
       }
       "play" -> {
         if (preview && !AudioBridge.wrappedForeground) return
-        if (!preview) activate(index)
-        else deck.player.setAudioAttributes(deck.player.audioAttributes, true)
+        if (!preview) {
+          activate(index)
+          if (!requestQueueFocus(deck)) return publish(index)
+        } else deck.player.setAudioAttributes(deck.player.audioAttributes, true)
         deck.player.play()
       }
       "pause" -> {
         clearCrossfade(index)
+        deck.resumeOnFocus = false
         deck.player.pause()
+        if (index == active) releaseQueueFocus()
       }
       "seek" -> {
         clearCrossfade(index)
@@ -179,7 +322,11 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
       "volume" -> {
         deck.volume = value.getDouble("value").toFloat().coerceIn(0f, 1f)
         val fade = crossfade
-        if (fade == null || (index != fade.from && index != fade.to)) deck.player.volume = deck.volume
+        if (fade == null || (index != fade.from && index != fade.to)) deck.mixVolume = deck.volume
+        else if (queueOutput != null && index == fade.from && index == active) {
+          deck.mixVolume = deck.volume
+          decks[fade.to].mixVolume = deck.volume
+        }
       }
       "rate" -> deck.player.playbackParameters = PlaybackParameters(value.getDouble("value").toFloat().coerceIn(0.5f, 2f))
       "end" -> deck.source?.queue?.finish(value.getInt("epoch"), value.optString("error").ifEmpty { null })
@@ -190,14 +337,20 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
         deck.source?.queue?.restart()
         deck.source = null
         deck.id = ""
+        deck.resumeOnFocus = false
+        if (index == active) {
+          val other = 1 - index
+          if (decks[other].id.isNotEmpty()) {
+            activate(other)
+            if (!decks[other].player.playWhenReady) awaitReplacement()
+          } else if (value.optBoolean("replacing")) awaitReplacement()
+          else releaseQueueFocus()
+        }
         deck.player.stop()
         deck.player.clearMediaItems()
         if (preview) {
           wrappedPreviews.remove(index)
           deck.player.release()
-        } else if (index == active) {
-          val other = 1 - index
-          if (decks[other].id.isNotEmpty()) activate(other)
         }
       }
     }
@@ -227,11 +380,28 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
       crossfadeResult(index, id, nextId, false)
       return
     }
-    crossfade = Crossfade(index, nextIndex, durationMs)
-    // The outgoing deck owns audio focus until the handover. Start the second
-    // deck muted and leave the outgoing gain alone until both can render audio.
+    val fade = Crossfade(index, nextIndex, durationMs)
+    crossfade = fade
+    val output = queueOutput
+    if (!preview && output != null) {
+      next.mixVolume = from.volume
+      output.transition(index, nextIndex, durationMs, (outgoing.duration - outgoing.currentPosition).coerceAtLeast(0),
+        outgoing.playbackParameters.speed) { completed ->
+        main.post {
+          if (crossfade !== fade) return@post
+          if (!completed) clearCrossfade(index)
+          else {
+            fade.mixed = true
+            crossfadeResult(index, id, nextId, true)
+          }
+        }
+      }
+      next.player.play()
+      return
+    }
+    // Keep the outgoing gain until both decks can render audio.
     if (preview) next.player.setAudioAttributes(next.player.audioAttributes, false)
-    next.player.volume = 0f
+    next.mixVolume = 0f
     next.player.play()
     main.post(fadeTick)
   }
@@ -253,24 +423,17 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
     }
     // Media3 reports isPlaying before the audio output starts advancing.
     if (fade.incomingAudioStarted && incoming.isPlaying && (outgoing.isPlaying || ended)) {
-      val position = outgoing.currentPosition
-      val start = fade.startPositionMs ?: position.also {
-        fade.startPositionMs = it
-        val trackDuration = outgoing.duration
-        if (trackDuration > it) fade.durationMs = minOf(fade.durationMs, trackDuration - it)
-      }
-      if (ended) fade.progress = 1.0
-      else fade.progress = ((position - start).toDouble() / fade.durationMs).coerceIn(fade.progress, 1.0)
+      fade.advance(outgoing.currentPosition, outgoing.duration, ended, outgoing.playbackParameters.speed, SystemClock.elapsedRealtime())
       val angle = fade.progress * PI / 2
-      outgoing.volume = if (fade.progress == 1.0) 0f else from.volume * cos(angle).toFloat()
+      from.mixVolume = if (fade.progress == 1.0) 0f else from.volume * cos(angle).toFloat()
       val incomingVolume = if (fade.from in 2..3) to.volume else from.volume
-      incoming.volume = incomingVolume * sin(angle).toFloat()
+      to.mixVolume = incomingVolume * sin(angle).toFloat()
       if (fade.progress == 1.0) {
         // Keep the final gains until the queue promotes the incoming deck and stops this one.
         crossfadeResult(fade.from, from.id, to.id, true)
         return
       }
-    }
+    } else fade.suspendClock()
     main.postDelayed(fadeTick, 16)
   }
 
@@ -281,7 +444,8 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
     main.removeCallbacks(fadeTick)
     val from = deckAt(fade.from) ?: return
     val to = deckAt(fade.to) ?: return
-    val completed = fade.progress == 1.0
+    val completed = fade.completed
+    if (fade.from in 0..1 && !completed) queueOutput?.cancel()
     if (handoff && index == fade.from && completed) {
       if (fade.from in 2..3) {
         from.player.setAudioAttributes(from.player.audioAttributes, false)
@@ -289,12 +453,12 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
       } else {
         to.volume = from.volume
       }
-      to.player.volume = to.volume
+      to.mixVolume = to.volume
       return
     }
-    from.player.volume = from.volume
+    from.mixVolume = from.volume
     to.player.pause()
-    to.player.volume = to.volume
+    to.mixVolume = to.volume
     if (!completed) crossfadeResult(fade.from, from.id, to.id, false)
   }
 
@@ -305,11 +469,7 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
 
   private fun activate(index: Int) {
     if (active != index) {
-      // One focus owner per app: two independent focus requests would pause the
-      // outgoing deck just when a native crossfade starts.
-      decks[active].player.setAudioAttributes(decks[active].player.audioAttributes, false)
       active = index
-      decks[active].player.setAudioAttributes(decks[active].player.audioAttributes, true)
       session?.setPlayer(SystemPlayer(decks[active].player))
     }
   }
@@ -404,6 +564,7 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
     // The SABR producer and queue live in the activity. Explicitly removing the
     // task stops its service too; ordinary backgrounding/locking keeps playback.
     decks.forEach { it.player.pause() }
+    releaseQueueFocus()
     wrappedPreviews.values.forEach { it.player.pause() }
     stopSelf()
   }
@@ -412,8 +573,10 @@ class PlaybackService internal constructor(private val createPlayer: (Context) -
     AudioBridge.playback(false)
     AudioBridge.detachService(this)
     main.removeCallbacksAndMessages(null)
+    releaseQueueFocus()
     effects(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION)
     decks.forEach { it.source?.queue?.restart(); it.player.release() }
+    queueOutput?.release()
     wrappedPreviews.values.forEach { it.source?.queue?.restart(); it.player.release() }
     wrappedPreviews.clear()
     session?.release()

@@ -84,6 +84,29 @@ test("Android runs a crossfade for the two mounted tracks and ignores stale resu
 	incoming.media.dispose();
 });
 
+test("native transitions use the selected audio duration", async () => {
+	const f = fixture();
+	const controller = new AbortController();
+	const mounted = f.media.mountStream(
+		() => ({
+			audio: new ReadableStream<Uint8Array>(),
+			mime: "audio/webm",
+			durationMs: 201600,
+			dispose: () => undefined,
+		}),
+		{ duration: 202, signal: controller.signal },
+	);
+	try {
+		await flush();
+		expect(f.commands[0]).toMatchObject({ op: "load", duration: 201.6 });
+		expect(f.media.duration).toBe(201.6);
+	} finally {
+		controller.abort();
+		await mounted;
+		f.media.dispose();
+	}
+});
+
 test("a native decoder failure before readiness clears playback intent", async () => {
 	const f = fixture();
 	let pauses = 0;
@@ -98,6 +121,7 @@ test("a native decoder failure before readiness clears playback intent", async (
 		{ duration: 100, signal: controller.signal, onReady: () => undefined },
 	);
 	await flush();
+	expect(f.commands[0]).toMatchObject({ op: "load", duration: 100 });
 	f.emit({ type: "error", message: "Unsupported audio" });
 	await expect(mounted).rejects.toThrow("Unsupported audio");
 	expect(pauses).toBe(1);

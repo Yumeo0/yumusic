@@ -91,6 +91,7 @@ function updateBuffer(
 export interface AudioStreamSession {
 	audio: ReadableStream<Uint8Array>;
 	mime: string;
+	durationMs?: number;
 	dispose: () => void;
 	readThrough?: (milliseconds: number) => boolean;
 }

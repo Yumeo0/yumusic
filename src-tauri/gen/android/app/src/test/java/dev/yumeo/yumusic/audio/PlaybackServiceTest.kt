@@ -1,15 +1,21 @@
 package dev.yumeo.yumusic.audio
 
+import android.content.Intent
+import android.media.AudioManager
 import android.media.audiofx.AudioEffect
+import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.C
 import androidx.media3.common.Player
+import androidx.media3.common.audio.AudioManagerCompat
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.RenderersFactory
 import androidx.media3.test.utils.FakeRenderer
 import java.io.File
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -25,6 +31,131 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class PlaybackServiceTest {
+  @Test fun fadeSmoothsSparsePlaybackPositionsWithoutRunningThroughAStall() {
+    val fade = PlaybackService.Crossfade(0, 1, 3000)
+    fun tick(now: Long, position: Long, speed: Float = 1f) {
+      fade.advance(position, 20000, false, speed, now)
+    }
+    tick(0, 18000)
+    tick(100, 18000)
+    assertEquals(0.05, fade.progress, 0.0001)
+    tick(500, 18000)
+    assertEquals("Bound progress when the player clock stalls", 0.125, fade.progress, 0.0001)
+    fade.suspendClock()
+    tick(2100, 18250)
+    assertEquals("Buffering must not count toward the fade", 0.125, fade.progress, 0.0001)
+    tick(2200, 18250, 2f)
+    assertEquals(0.225, fade.progress, 0.0001)
+    tick(2250, 19100)
+    assertEquals("Catch up to actual playback", 0.55, fade.progress, 0.0001)
+    tick(2300, 19000)
+    assertTrue(fade.progress >= 0.55)
+    fade.advance(20000, 20000, true, 1f, 2400)
+    assertEquals(1.0, fade.progress, 0.0)
+  }
+
+  @Test fun manualSkipsKeepFocusAndTheEffectsSessionWhileLoadingTheNextSong() {
+    val players = mutableListOf<ExoPlayer>()
+    val controller = ServiceController.of(PlaybackService { context ->
+      ExoPlayer.Builder(context).build().also { players.add(it) }
+    }, null).create()
+    val service = controller.get()
+    val audio = shadowOf(AudioManagerCompat.getAudioManager(service))
+    val main = shadowOf(Looper.getMainLooper())
+    fun load(id: String, deck: Int = 0, play: Boolean = true) = service.command(JSONObject()
+      .put("op", "load").put("id", id).put("deck", deck).put("mime", "audio/webm").put("autoPlay", play))
+    fun skip(id: String, deck: Int = 0) = service.command(JSONObject()
+      .put("op", "stop").put("id", id).put("deck", deck).put("replacing", true))
+    try {
+      load("first")
+      val focus = audio.lastAudioFocusRequest
+      skip("first")
+      focus.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+      main.idleFor(Duration.ofSeconds(1))
+      load("second")
+      assertFalse("A call interrupted the skip", players[0].playWhenReady)
+      focus.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+      main.idleFor(Duration.ofSeconds(6))
+      assertTrue(players[0].playWhenReady)
+      assertSame(focus, audio.lastAudioFocusRequest)
+      assertNull(audio.lastAbandonedAudioFocusRequest)
+
+      // Skipping to an existing preload sends stop and then play on the other deck.
+      load("third", 1, play = false)
+      service.command(JSONObject().put("op", "stop").put("id", "second"))
+      service.command(JSONObject().put("op", "play").put("deck", 1).put("id", "third"))
+      assertTrue(players[1].playWhenReady)
+      assertSame(focus, audio.lastAudioFocusRequest)
+      assertNull(audio.lastAbandonedAudioFocusRequest)
+      val effects = shadowOf(RuntimeEnvironment.getApplication()).broadcastIntents
+        .filter { it.action == AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION }
+      val sessionId = effects.single().getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, 0)
+      assertTrue(sessionId > 0)
+      assertTrue(players.all { it.audioSessionId == sessionId })
+
+      skip("third", 1)
+      main.idleFor(Duration.ofSeconds(6))
+      assertSame("A failed skip must release focus", focus.audioFocusRequest, audio.lastAbandonedAudioFocusRequest)
+    } finally { controller.destroy() }
+  }
+
+  @Test fun queueFocusFollowsPlaybackIntentAndIgnoresOldCallbacks() {
+    val controller = Robolectric.buildService(PlaybackService::class.java).create()
+    val service = controller.get()
+    val player = service.sessions.single().player
+    val audio = shadowOf(AudioManagerCompat.getAudioManager(service))
+    fun command(op: String) = service.command(JSONObject().put("op", op).put("id", "queue"))
+    try {
+      service.command(JSONObject().put("op", "load").put("id", "queue").put("mime", "audio/mp4").put("volume", 0.8))
+      assertNull("Preloading should not take focus", audio.lastAudioFocusRequest)
+      audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+      command("play")
+      assertFalse(player.playWhenReady)
+      audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+      command("play")
+      assertTrue(player.playWhenReady)
+      val first = audio.lastAudioFocusRequest
+      first.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+      assertFalse(player.playWhenReady)
+      first.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+      assertTrue(player.playWhenReady)
+
+      first.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+      command("pause")
+      assertSame(first.audioFocusRequest, audio.lastAbandonedAudioFocusRequest)
+      first.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+      assertFalse("A manual pause cancels automatic resume", player.playWhenReady)
+
+      command("play")
+      val second = audio.lastAudioFocusRequest
+      first.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+      assertEquals("Stale callbacks cannot duck new playback", 0.8f, player.volume, 0f)
+      second.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS)
+      second.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+      assertFalse("Permanent focus loss must not resume", player.playWhenReady)
+      command("play")
+      command("stop")
+      assertSame(audio.lastAudioFocusRequest.audioFocusRequest, audio.lastAbandonedAudioFocusRequest)
+    } finally { controller.destroy() }
+  }
+
+  @Test fun disconnectDuringAnInterruptionCancelsAutomaticResume() {
+    val controller = Robolectric.buildService(PlaybackService::class.java).create()
+    val service = controller.get()
+    try {
+      val player = service.sessions.single().player
+      val audio = shadowOf(AudioManagerCompat.getAudioManager(service))
+      service.command(JSONObject().put("op", "load").put("id", "queue").put("mime", "audio/mp4").put("autoPlay", true))
+      val focus = audio.lastAudioFocusRequest
+      focus.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+      service.sendBroadcast(Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+      shadowOf(Looper.getMainLooper()).idle()
+      assertSame(focus.audioFocusRequest, audio.lastAbandonedAudioFocusRequest)
+      focus.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+      assertFalse(player.playWhenReady)
+    } finally { controller.destroy() }
+  }
+
   @Test fun wrappedPreviewsPreloadIndependentlyAndKeepTheMainMediaSession() {
     val players = mutableListOf<ExoPlayer>()
     val controller = ServiceController.of(PlaybackService { context ->
@@ -150,7 +281,17 @@ class PlaybackServiceTest {
       fun startFade(nextId: String) = service.command(JSONObject().put("op", "crossfade")
         .put("deck", 0).put("id", "outgoing").put("nextDeck", 1).put("nextId", nextId).put("seconds", 1.0))
 
-      awaitPlayback { outgoing.isPlaying }
+      val audio = shadowOf(AudioManagerCompat.getAudioManager(service))
+      awaitPlayback { outgoing.isPlaying && audio.lastAudioFocusRequest != null }
+      val focus = audio.lastAudioFocusRequest
+      fun assertUninterruptedFocus() {
+        // Focus changes run on each player's playback thread.
+        val drained = CountDownLatch(players.size)
+        players.forEach { Handler(it.playbackLooper).post { drained.countDown() } }
+        assertTrue(drained.await(5, TimeUnit.SECONDS))
+        assertNull("Handoff abandoned audio focus", audio.lastAbandonedAudioFocusRequest)
+        assertSame("Handoff requested focus again", focus, audio.lastAudioFocusRequest)
+      }
       service.command(JSONObject().put("op", "load").put("deck", 1).put("id", "buffering").put("mime", "audio/mp4"))
       startFade("buffering")
       looper.idleFor(Duration.ofMillis(100))
@@ -171,11 +312,16 @@ class PlaybackServiceTest {
       awaitPlayback { outgoing.volume in 0.2f..0.6f }
       assertSame(outgoing, session.player)
       assertEquals(0.64f, outgoing.volume * outgoing.volume + incoming.volume * incoming.volume, 0.0001f)
+      focus.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+      assertEquals(0.0256f, outgoing.volume * outgoing.volume + incoming.volume * incoming.volume, 0.0001f)
       awaitPlayback { outgoing.volume == 0f }
       service.command(JSONObject().put("op", "stop").put("deck", 0).put("id", "outgoing"))
       assertEquals("incoming", session.player.currentMediaItem!!.mediaId)
+      assertEquals(0.16f, session.player.volume, 0.0001f)
+      focus.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
       assertEquals(0.8f, session.player.volume, 0f)
       assertTrue(session.player.playWhenReady)
+      assertUninterruptedFocus()
 
       // A timer can keep the preload and request a handover at the exact end.
       val natural = players[0]
@@ -198,8 +344,14 @@ class PlaybackServiceTest {
       service.command(JSONObject().put("op", "stop").put("deck", 1).put("id", "incoming"))
       assertEquals("natural", session.player.currentMediaItem!!.mediaId)
       assertTrue(session.player.isPlaying)
+      looper.idleFor(Duration.ofSeconds(6))
+      assertUninterruptedFocus()
 
-      service.command(JSONObject().put("op", "pause").put("deck", 0).put("id", "natural"))
+      service.command(JSONObject().put("op", "seek").put("deck", 0).put("id", "natural").put("value", 20))
+      awaitPlayback { natural.playbackState == Player.STATE_ENDED }
+      looper.idleFor(Duration.ofSeconds(6))
+      assertSame("The end of the queue releases focus", focus.audioFocusRequest, audio.lastAbandonedAudioFocusRequest)
+      assertFalse(natural.playWhenReady)
       val mainPlayer = session.player
       service.command(JSONObject().put("op", "load").put("deck", 2).put("id", "story-a")
         .put("path", file.absolutePath).put("duration", 20).put("volume", 0.8).put("autoPlay", true))

@@ -53,7 +53,7 @@ export class PlaybackDeck {
 		}
 	}
 
-	reset() {
+	reset(options?: { replacing: boolean }) {
 		const mount = this.#mount;
 		this.#mount = null;
 		mount?.controller.abort();
@@ -63,7 +63,8 @@ export class PlaybackDeck {
 		if (!(media instanceof NativeAudioElement)) media.pause();
 		if (media.src) {
 			media.removeAttribute("src");
-			media.load();
+			if (media instanceof NativeAudioElement) media.load(options?.replacing);
+			else media.load();
 		}
 	}
 

@@ -54,6 +54,28 @@ test("preparation waits for native playable data and leaves the deck paused", as
 	}
 });
 
+test("native teardown distinguishes skipping from stopping playback", async () => {
+	const { deck, media, commands, ready } = nativeDeck();
+	try {
+		for (const replacing of [true, false]) {
+			const mounting = deck.mount(local, { ...prepare, autoPlay: true });
+			const id = commands.findLast((command) => command.op === "load")?.id;
+			ready(id);
+			await mounting;
+			if (replacing) deck.reset({ replacing: true });
+			else deck.reset();
+			expect(commands.at(-1)).toEqual({
+				op: "stop",
+				deck: 0,
+				id,
+				...(replacing ? { replacing: true } : {}),
+			});
+		}
+	} finally {
+		media.dispose();
+	}
+});
+
 test("playing a prepared native deck uses the existing media id without reloading", async () => {
 	const { deck, media, commands, ready } = nativeDeck();
 	try {

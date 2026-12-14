@@ -8,6 +8,8 @@
 
 ### Bug fixes
 
+- Fixed intermittent volume dips and abrupt cutoffs between songs when listening over Bluetooth on Android.
+
 ## [1.3.0] - 2026-12-13
 
 ### Features

@@ -43,9 +43,30 @@ reused for another track. The Android window stays hidden and the screen stays
 off; normal renderer visibility returns when audio work ends. The Gradle
 template patch reapplies this base class to the generated `RustWebView` before
 Kotlin compilation.
-The service runs crossfades on the outgoing player's clock. It starts the
-incoming deck muted, waits for it to play, and updates both gains on the same
-tick. The outgoing deck holds audio focus until the handover.
+
+The service holds one audio focus request for the queue. Promoting a preloaded
+track keeps that request and the shared equalizer session. When a track ends
+or a skip needs a new stream, the service gives the queue up to five seconds
+to start a replacement before releasing unused focus.
+Pausing or stopping releases focus. A temporary duck applies to both decks
+without changing their fade levels.
+
+Both queue players decode to 48 kHz, 16-bit stereo PCM on the same playback
+thread. Each has a bounded six-second buffer. Only the queue mixer writes
+to the Android `AudioTrack`. It applies equal-power gains to each stereo
+frame before writing and keeps the device volume constant during the fade.
+The playback positions of both songs come from the same output clock.
+Stopping the outgoing player leaves the hardware buffer intact. Wrapped
+previews use their own players outside this mixer.
+
+The queue arms a transition ahead of the selected overlap. Streamed audio
+uses the selected format's duration in milliseconds when available. Once the
+decoder reaches the end, the mixer uses the remaining PCM frames to schedule
+the fade. For a crossfade it can discount up to two seconds of sustained
+quiet at the end (20 ms windows below -48 dBFS for at least a third of a
+second). This check only reads buffered samples in memory. It does not
+change a song played to completion with crossfade disabled.
+
 Sleep timers allow the next track to buffer and crossfade while the timer allows
 playback to continue. The player checks the timer at each song boundary, even
 when it starts a buffered track without an overlap.
@@ -59,7 +80,7 @@ Rust commands; Vite hot reload alone cannot update the native service.
 Validation on Linux or macOS:
 
 ```sh
-bun test src/lib/player/native-audio.test.ts
+bun test src/lib/player/native-audio.test.ts src/lib/player/playback-deck.test.ts
 cd src-tauri/gen/android
 ./gradlew :app:testArm64DebugUnitTest -x :app:rustBuildArm64Debug
 ```
@@ -67,13 +88,21 @@ cd src-tauri/gen/android
 On Windows:
 
 ```powershell
-bun test src/lib/player/native-audio.test.ts
+bun test src/lib/player/native-audio.test.ts src/lib/player/playback-deck.test.ts
 cd src-tauri/gen/android
 ./gradlew.bat :app:testArm64DebugUnitTest -x :app:rustBuildArm64Debug
 ```
 
 The native tests use generated silent AAC/MP4 and Opus/WebM fixtures and check
-unbuffered forward/backward seeks, bounded buffering and session lifecycle.
+unbuffered forward/backward seeks, bounded buffering, session lifecycle,
+focus changes and crossfade timing. For a Bluetooth check, use the same pair
+of tracks for an automatic transition and a manual skip before preloading.
+Compare `adb shell dumpsys audio` before and after each run. Continuous playback
+should keep one YuMusic focus request. In `adb shell dumpsys media.audio_flinger`
+the same active track ID and session should span the transition with steady
+device gains. This verifies continuity of the Android output. The fade is in
+the PCM samples and cannot be measured from Android's volume controls.
+
 Re-generate the fixtures with FFmpeg:
 
 ```sh

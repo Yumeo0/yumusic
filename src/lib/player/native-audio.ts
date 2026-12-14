@@ -228,10 +228,10 @@ export class NativeAudioElement extends EventTarget {
 	removeAttribute(name: string) {
 		if (name === "src") this.src = "";
 	}
-	load() {
+	load(replacing = false) {
 		if (this.src) return;
 		const hadSource = this.id.length > 0;
-		void this.command("stop").catch((error) =>
+		void this.command("stop", replacing ? { replacing } : {}).catch((error) =>
 			console.warn("[audio] Could not stop the previous track:", error),
 		);
 		this.id = "";
@@ -281,6 +281,9 @@ export class NativeAudioElement extends EventTarget {
 		options.signal.throwIfAborted();
 		let first: AudioStreamSession | null = create(0);
 		const mime = first.mime;
+		// The listing rounds up to whole seconds. Use the selected audio
+		// format's duration for Android's seek map and crossfade clock.
+		const durationMs = first.durationMs ?? 0;
 		const producer: { current: AbortController | null } = { current: null };
 		let rejectFailure!: (error: Error) => void;
 		const failure = new Promise<never>((_, reject) => {
@@ -311,7 +314,9 @@ export class NativeAudioElement extends EventTarget {
 		options.signal.addEventListener("abort", stopped, { once: true });
 		const started = this.begin(
 			{ mime, autoPlay: !!options.autoPlay, previewEnd: options.previewEnd },
-			options.duration,
+			Number.isFinite(durationMs) && durationMs > 0
+				? durationMs / 1000
+				: options.duration,
 			options.onReady ?? null,
 		);
 		const mountId = this.id;

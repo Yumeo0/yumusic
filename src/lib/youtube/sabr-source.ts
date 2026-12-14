@@ -91,6 +91,7 @@ export async function createSabrAudioSource(
 			return {
 				audio: audioStream as ReadableStream<Uint8Array>,
 				mime,
+				durationMs: format.approxDurationMs,
 				contentLength: format.contentLength ?? 0,
 				readThrough: (milliseconds: number) => readThrough(milliseconds),
 				dispose: () => {

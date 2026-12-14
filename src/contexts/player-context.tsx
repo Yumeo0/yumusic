@@ -712,12 +712,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 			return;
 		}
 		const deck = decksRef.current[armed.deckIndex];
+		// Android schedules the fade on the shared output's frame clock.
+		// Allow time to inspect the tail and fill the device buffer.
+		const lead = nativeAudio(activeEl) ? 3.5 * activeEl.playbackRate : 0;
 		if (
 			armed.phase === "preload" &&
 			canFade &&
 			deck?.ready &&
 			armed.incoming &&
-			remaining <= seconds
+			remaining <= seconds + lead
 		) {
 			armed.seconds = seconds;
 			startTransition(armed);
@@ -879,7 +882,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 			const { signal } = controller;
 			preparingTrackRef.current = request;
 			const deck = decksRef.current[activeDeckRef.current];
-			deck.reset();
+			deck.reset({ replacing: !exact });
 			setIsPlaying(false);
 			setCurrentSong(song);
 			setVideoInfo(null);
