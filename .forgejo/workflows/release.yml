@@ -97,19 +97,24 @@ jobs:
       # `target` dir is not relocatable: Tauri's ACL build scripts record
       # absolute paths to the workspace they ran in, so a restored `target`
       # makes the next build fail with "failed to read plugin permissions".
-      # Only the path-independent registry caches are kept here. The
-      # `cargo-registry` key segment also keeps the old `cargo-*` caches
-      # (which contain `target`) from being restored.
+      # Cargo unpacks the downloaded crates locally. Use a separate key prefix
+      # for archives so the previous full registry caches cannot be restored.
+      - name: Fingerprint Cargo registry dependencies (Windows)
+        if: runner.os == 'Windows'
+        id: cargo-registry
+        shell: bash
+        run: |
+          fingerprint=$(bun scripts/cargo-registry-cache-key.ts)
+          printf 'fingerprint=%s\n' "$fingerprint" >> "$GITHUB_OUTPUT"
+
       - name: Cache Cargo registry (Windows)
         if: runner.os == 'Windows'
         uses: actions/cache@v4
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ runner.os }}-${{ matrix.target }}-cargo-registry-${{ hashFiles('src-tauri/Cargo.lock') }}
+          path: ~/.cargo/registry/cache/*/*.crate
+          key: ${{ runner.os }}-${{ matrix.target }}-cargo-crate-archives-${{ steps.cargo-registry.outputs.fingerprint }}
           restore-keys: |
-            ${{ runner.os }}-${{ matrix.target }}-cargo-registry-
+            ${{ runner.os }}-${{ matrix.target }}-cargo-crate-archives-
 
       - name: Install dependencies
         shell: bash
