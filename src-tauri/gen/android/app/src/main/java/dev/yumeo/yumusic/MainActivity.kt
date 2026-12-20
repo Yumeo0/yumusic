@@ -21,7 +21,7 @@ import javax.net.ssl.X509TrustManager
 
 @UnstableApi
 class MainActivity : TauriActivity() {
-  private val poTokens by lazy { PoTokenWebView(this) }
+  private val playbackConsent = YouTubeConsent(this)
   private var appWebView: WebView? = null
   private val screenEvents = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -36,13 +36,13 @@ class MainActivity : TauriActivity() {
   }
 
   @Keep
-  fun beginPoToken(id: String, binding: String, script: String) = poTokens.begin(id, binding, script)
+  fun showPlaybackConsent(url: String) = playbackConsent.show(url)
 
   @Keep
-  fun pollPoToken(id: String): String? = poTokens.poll(id)
+  fun isPlaybackConsentOpen(): Boolean = playbackConsent.isShowing
 
   @Keep
-  fun resetPoToken() = poTokens.reset()
+  fun closePlaybackConsent() = playbackConsent.dismiss()
 
   @Keep
   fun nativeAudioCommand(data: String) = AudioBridge.command(this, data)
@@ -163,7 +163,7 @@ class MainActivity : TauriActivity() {
     unregisterReceiver(screenEvents)
     DiscordPresence.shutdown()
     AudioBridge.detach(appWebView)
-    poTokens.reset()
+    playbackConsent.dismiss()
     super.onDestroy()
   }
 }

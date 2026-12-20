@@ -221,27 +221,39 @@ try {
 		`${JSON.stringify(bunSources, null, 4)}\n`,
 	);
 	const cargoSources = [];
+	let gitSources = "";
 	for (const dependency of cargoLock.package) {
-		if (!dependency.source) continue;
-		if (
-			dependency.source !==
-				"registry+https://github.com/rust-lang/crates.io-index" ||
-			!dependency.checksum
-		) {
-			throw new Error(`Unsupported Cargo source: ${dependency.name}`);
-		}
-		const { name, version, checksum } = dependency;
+		const { name, version, source, checksum } = dependency;
+		if (!source) continue;
 		const dest = `cargo/vendor/${name}-${version}`;
-		cargoSources.push({
-			type: "archive",
-			"archive-type": "tar-gzip",
-			url: `https://static.crates.io/crates/${name}/${name}-${version}.crate`,
-			sha256: checksum,
-			dest,
-		});
+		if (
+			source === "registry+https://github.com/rust-lang/crates.io-index" &&
+			checksum
+		) {
+			cargoSources.push({
+				type: "archive",
+				"archive-type": "tar-gzip",
+				url: `https://static.crates.io/crates/${name}/${name}-${version}.crate`,
+				sha256: checksum,
+				dest,
+			});
+		} else {
+			// This repository is a single crate at its root. Only vendor the
+			// exact revision pinned in both the manifest and the lockfile.
+			const url = "https://github.com/moderntube/botguard-rs";
+			const commit = source.split("#")[1];
+			if (
+				name !== "botguard-rs" ||
+				!/^[0-9a-f]{40}$/.test(commit) ||
+				source !== `git+${url}?rev=${commit}#${commit}`
+			)
+				throw new Error(`Unsupported Cargo source: ${name}`);
+			cargoSources.push({ type: "git", url, commit, dest });
+			gitSources += `[source.${name}]\ngit = "${url}"\nrev = "${commit}"\nreplace-with = "vendored-sources"\n`;
+		}
 		cargoSources.push({
 			type: "inline",
-			contents: JSON.stringify({ package: checksum, files: {} }),
+			contents: JSON.stringify({ package: checksum ?? null, files: {} }),
 			dest,
 			"dest-filename": ".cargo-checksum.json",
 		});
@@ -249,6 +261,7 @@ try {
 	cargoSources.push({
 		type: "inline",
 		contents:
+			gitSources +
 			'[source.crates-io]\nreplace-with = "vendored-sources"\n[source.vendored-sources]\ndirectory = "cargo/vendor"\n[net]\noffline = true\n',
 		dest: ".cargo",
 		"dest-filename": "config.toml",
@@ -300,7 +313,7 @@ try {
 		);
 	}
 	console.log(
-		`Generated ${bunSources.length} npm archives, ${cargoLock.package.filter((p) => p.source).length} Cargo archives, and Bun for both architectures.`,
+		`Generated ${bunSources.length} npm archives, ${cargoLock.package.filter((p) => p.source).length} Cargo sources, and Bun for both architectures.`,
 	);
 } finally {
 	await rm(scratch, { recursive: true, force: true });

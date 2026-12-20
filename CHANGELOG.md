@@ -6,6 +6,9 @@
 
 ### Improvements
 
+- Switching songs is faster during YouTube playback.
+- On Windows, YuMusic frees temporary memory sooner after setting up YouTube playback.
+
 ### Bug fixes
 
 ## [1.3.2] - 2026-12-20

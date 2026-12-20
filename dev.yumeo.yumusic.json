@@ -39,7 +39,7 @@
                 {
                     "type": "git",
                     "url": "https://git.yumeo.dev/Yumeo/YuMusic.git",
-                    "commit": "c4bfa2765613c2ce7a53372a496aa774b3123e14"
+                    "commit": "f16b57c34109bc116ba56a26d38afc2022854249"
                 },
                 {
                     "type": "patch",

@@ -37,10 +37,10 @@ this grace period. The producer lock is released after the grace period or when
 the activity detaches.
 Keeping a WebView resumed does not override Chromium's hidden-window suspension.
 The producer uses `BackgroundAudioWebView` to report a visible window to its
-renderer while playback or the handoff grace period is active. The separate
-YouTube token WebView does the same only while minting a token, including when
-reused for another track. The Android window stays hidden and the screen stays
-off; normal renderer visibility returns when audio work ends. The Gradle
+renderer while playback or the handoff grace period is active. Rust mints
+playback tokens in an embedded QuickJS runtime, including while the screen
+is off. A YouTube consent redirect opens a visible dialog for the user's
+choice. Normal renderer visibility returns when audio work ends. The Gradle
 template patch reapplies this base class to the generated `RustWebView` before
 Kotlin compilation.
 

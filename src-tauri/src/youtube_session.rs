@@ -39,7 +39,10 @@ fn write_cookie(app: &AppHandle, cookie: &str) -> Result<(), String> {
 	let path = cookie_path(app)?;
 	let data = serde_json::to_string(&serde_json::json!({ "cookie": cookie }))
 		.map_err(|e| e.to_string())?;
-	fs::write(&path, data).map_err(|e| e.to_string())
+	fs::write(&path, data).map_err(|e| e.to_string())?;
+	// Recovery can rotate the session, and playback may have started during login.
+	po_token::reset(app);
+	Ok(())
 }
 
 /// The shared webview cookie store's Google/YouTube cookies joined into one

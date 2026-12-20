@@ -5,6 +5,7 @@ import {
 	type Types,
 	UniversalCache,
 } from "youtubei.js/web";
+import { releasePlayerMemory } from "../utils/tauri";
 import { youtubeFetch } from "./youtube-fetch";
 
 interface ClientCache {
@@ -117,14 +118,27 @@ export function ensurePlayer(client: Innertube): Promise<void> {
 	if (client.session.player) return Promise.resolve();
 	const pending = pendingPlayers.get(client);
 	if (pending) return pending;
+	// A cache hit only checks the player version. Parsing a fresh base.js
+	// builds a large syntax tree that becomes garbage when setup finishes.
+	let parsedScript = false;
+	const fetchPlayer = async (input: RequestInfo | URL, init?: RequestInit) => {
+		const response = await youtubeFetch(input, init);
+		const url = input instanceof Request ? input.url : input;
+		if (response.ok && new URL(url).pathname.endsWith("/base.js"))
+			parsedScript = true;
+		return response;
+	};
 	const request = Player.create(
 		client.session.cache,
-		youtubeFetch as typeof fetch,
+		fetchPlayer as typeof fetch,
 	)
 		.then((player) => {
 			client.session.player = player;
 		})
-		.finally(() => pendingPlayers.delete(client));
+		.finally(() => {
+			pendingPlayers.delete(client);
+			if (parsedScript) releasePlayerMemory();
+		});
 	pendingPlayers.set(client, request);
 	return request;
 }

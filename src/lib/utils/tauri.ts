@@ -18,6 +18,14 @@ if (typeof window !== "undefined") {
 /** The running OS, or null outside a Tauri window (plain browser dev). */
 const OS = isTauri() ? platform() : null;
 
+/** Reclaim the player parser's temporary heap when the UI has time to spare. */
+export function releasePlayerMemory() {
+	if (OS !== "windows") return;
+	window.requestIdleCallback?.(() => {
+		void invoke("release_player_memory").catch(() => undefined);
+	});
+}
+
 const PROXY_ORIGIN =
 	OS === "windows" || OS === "android"
 		? "http://proxy.localhost"

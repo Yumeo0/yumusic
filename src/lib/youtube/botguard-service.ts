@@ -10,7 +10,7 @@ export interface PlaybackProof {
 
 type MintProof = (binding: string) => Promise<PlaybackProof>;
 
-/** Uses the same ready native minter as the successful PO reuse probe. */
+/** Queue video-bound proofs from the shared Rust BotGuard session. */
 export class BotguardService {
 	private proof?: PlaybackProof;
 	private waiting: { background: boolean; run: () => Promise<void> }[] = [];

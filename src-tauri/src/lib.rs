@@ -23,6 +23,28 @@ mod youtube_session;
 
 use tauri::Manager;
 
+// On a cold player load WebView2 can retain over 100 MiB of temporary
+// JavaScript objects until the next major collection. Request one pass on
+// the app WebView only. Playback must work if the runtime declines it.
+#[cfg(target_os = "windows")]
+#[tauri::command]
+fn release_player_memory(window: tauri::WebviewWindow) {
+	use tauri_runtime_wry::WebviewWryExt;
+	use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+	use windows::core::w;
+
+	if window.label() != "main" {
+		return;
+	}
+	let _ = window.with_wry_webview(|view| unsafe {
+		if let Ok(core) = view.controller().CoreWebView2() {
+			let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+			let _ =
+				core.CallDevToolsProtocolMethod(w!("HeapProfiler.collectGarbage"), w!("{}"), &done);
+		}
+	});
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
 	let context = tauri::generate_context!();
@@ -146,6 +168,8 @@ pub fn run() {
 			Ok(())
 		})
 		.invoke_handler(tauri::generate_handler![
+			#[cfg(target_os = "windows")]
+			release_player_memory,
 			#[cfg(all(desktop, feature = "benchmarks"))]
 			benchmarks::benchmark_report,
 			#[cfg(desktop)]

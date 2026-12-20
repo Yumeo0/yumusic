@@ -26,8 +26,10 @@ Install the [Tauri platform prerequisites](https://v2.tauri.app/start/prerequisi
 - macOS requires Xcode command-line tools. The checked-in release workflow does
   not build macOS packages; distributing them requires a separate build and
   signing setup.
-- Android requires a compatible JDK, Android SDK and NDK, CMake 3.22.1, and the
-  Rust targets for the desired device architectures. Java 21 matches CI. Set
+- Android requires a compatible JDK, Android SDK and NDK, CMake 3.22.1,
+  host libclang for QuickJS bindings (`libclang-dev` on Ubuntu or LLVM on
+  Windows), and the Rust targets for the desired device architectures.
+  Java 21 matches CI. Set
   `JAVA_HOME`, `ANDROID_HOME`, and `NDK_HOME` to the installed toolchains and
   follow [Discord SDK setup](android-discord.md).
 

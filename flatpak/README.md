@@ -49,7 +49,8 @@ resolves its dependency sources online:
   are included as well. No host package cache or `node_modules` is consumed.
 - `cargo-sources.json`: every registry crate in `Cargo.lock`, pinned by its
   lockfile checksum, with vendor checksums and offline Cargo configuration.
-  Generation rejects unhandled Git registries instead of omitting them.
+  The BotGuard crate uses its pinned Git commit and the same offline vendor
+  directory. Generation rejects other Git sources.
 - `application.patch`: application changes relative to the pinned source commit
   for local development builds. Regenerate after application changes. Release
   builds use the published tag's source revision without this patch.

@@ -595,13 +595,6 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://registry.npmjs.org/bgutils-js/-/bgutils-js-4.0.3.tgz",
-        "sha512": "9ef86bcea458a85702dc025b7f57c435cfe3cf2324f79c07f540bdaee4334d90aafa2b585ae1e2d9af6578afdb0b594b7e2f91e1adbcc09671a43e4a89315ffb",
-        "dest": "bun-cache/bgutils-js@4.0.3@@@1"
-    },
-    {
-        "type": "archive",
-        "archive-type": "tar-gzip",
         "url": "https://registry.npmjs.org/bun-types/-/bun-types-1.4.5.tgz",
         "sha512": "1021e7fbd7612f7c2fd06eaed3eedd42fae76a29978910f1c5ead806685368bc89104baf4cf5a4d85c9edd721fe58fbe2482221ca7d0c3867b5790fc2ae8976e",
         "dest": "bun-cache/bun-types@1.4.5@@@1"

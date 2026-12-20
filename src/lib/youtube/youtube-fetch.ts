@@ -46,8 +46,7 @@ export async function youtubeFetch(
 	if (input instanceof Request) addHeaders(input.headers);
 	addHeaders(init?.headers);
 
-	// Match the browser session that minted the token, including Android's
-	// dedicated desktop YouTube view rather than the music view's mobile UA.
+	// Match the user agent used to fetch the BotGuard challenge.
 	const isYoutube =
 		url.hostname === "youtube.com" || url.hostname.endsWith(".youtube.com");
 	const playbackUserAgent = proof

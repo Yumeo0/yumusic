@@ -31,6 +31,17 @@ export function tauriArgs(input: string[]): string[] {
 if (import.meta.main) {
 	await prepareMcp();
 	const root = fileURLToPath(new URL("../", import.meta.url));
+	// QuickJS needs bindgen on Android. Use the NDK's headers and clang
+	// executable with the build host's libclang.
+	const env = { ...process.env };
+	if (process.argv[2] === "android" && env.NDK_HOME) {
+		const windows = process.platform === "win32";
+		const host = windows ? "windows" : process.platform;
+		const ndk = env.NDK_HOME.replaceAll("\\", "/");
+		const llvm = `${ndk}/toolchains/llvm/prebuilt/${host}-x86_64`;
+		env.CLANG_PATH ??= `${llvm}/bin/clang${windows ? ".exe" : ""}`;
+		env.BINDGEN_EXTRA_CLANG_ARGS ??= `--sysroot="${llvm}/sysroot"`;
+	}
 	const child = spawn(
 		[
 			process.execPath,
@@ -39,7 +50,7 @@ if (import.meta.main) {
 			),
 			...tauriArgs(process.argv.slice(2)),
 		],
-		{ cwd: root, stdin: "inherit", stdout: "inherit", stderr: "inherit" },
+		{ cwd: root, env, stdin: "inherit", stdout: "inherit", stderr: "inherit" },
 	);
 	process.exit(await child.exited);
 }
