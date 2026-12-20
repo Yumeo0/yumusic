@@ -6,6 +6,12 @@
 
 ### Improvements
 
+### Bug fixes
+
+## [1.3.1] - 2026-12-20
+
+### Improvements
+
 - Search in large playlists responds faster as you type. Browsing and signing in also cause fewer pauses when many songs are waiting for catalog updates.
 - Downloaded songs start faster and use less CPU and GPU during playback. Online search results and Home recommendations load faster, too.
 
