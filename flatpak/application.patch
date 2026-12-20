@@ -20,9 +20,18 @@ index 5d25318..ec6845c 100644
  
      "camelcase": ["camelcase@5.3.1", "", {}, "sha512-L28STB170nwWS63UjtlEOE3dldQApaJXZkOI1uMFfzf3rRuPegHaHesyee+YxQ+W6SvRDQV6UrdOdRiR153wJg=="],
 diff --git a/package.json b/package.json
-index d699827..d9f0dd4 100644
+index d699827..4f9eb4f 100644
 --- a/package.json
 +++ b/package.json
+@@ -2,7 +2,7 @@
+ 	"name": "yumusic",
+ 	"productName": "YuMusic",
+ 	"private": true,
+-	"version": "1.3.2",
++	"version": "1.3.3",
+ 	"description": "Crossplatform app for YTM",
+ 	"license": "GPL-3.0-only",
+ 	"type": "module",
 @@ -40,7 +40,6 @@
  		"@tauri-apps/plugin-os": "3.0.0-alpha.3",
  		"@tauri-apps/plugin-process": "3.0.0-alpha.3",
@@ -32,7 +41,7 @@ index d699827..d9f0dd4 100644
  		"clsx": "^2.1.1",
  		"fflate": "^0.8.3",
 diff --git a/src-tauri/Cargo.lock b/src-tauri/Cargo.lock
-index c42c4cd..c48dc5d 100644
+index c42c4cd..f717a66 100644
 --- a/src-tauri/Cargo.lock
 +++ b/src-tauri/Cargo.lock
 @@ -32,6 +32,12 @@ dependencies = [
@@ -48,8 +57,12 @@ index c42c4cd..c48dc5d 100644
  [[package]]
  name = "android_log-sys"
  version = "0.3.2"
-@@ -69,15 +75,18 @@ name = "app"
- version = "1.3.2"
+@@ -66,18 +72,21 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
+ 
+ [[package]]
+ name = "app"
+-version = "1.3.2"
++version = "1.3.3"
  dependencies = [
   "base64 0.23.1",
 + "botguard-rs",
@@ -475,9 +488,17 @@ index c42c4cd..c48dc5d 100644
  name = "uds_windows"
  version = "1.2.1"
 diff --git a/src-tauri/Cargo.toml b/src-tauri/Cargo.toml
-index f0f354c..d3d80fd 100644
+index f0f354c..d0fcb52 100644
 --- a/src-tauri/Cargo.toml
 +++ b/src-tauri/Cargo.toml
+@@ -1,6 +1,6 @@
+ [package]
+ name = "app"
+-version = "1.3.2"
++version = "1.3.3"
+ description = "A desktop music player for YouTube Music"
+ authors = ["Yumeo"]
+ license = "GPL-3.0-only"
 @@ -34,7 +34,9 @@ tauri-build = { version = "3.0.0-alpha.4", features = [] }
  
  [dependencies]
@@ -959,6 +980,20 @@ index b5d893e..0000000
 -    assertTrue(shadowOf(view).webViewClient.shouldOverrideUrlLoading(view, request))
 -  }
 -}
+diff --git a/src-tauri/linux/dev.yumeo.yumusic.metainfo.xml b/src-tauri/linux/dev.yumeo.yumusic.metainfo.xml
+index 6158276..c2043b6 100644
+--- a/src-tauri/linux/dev.yumeo.yumusic.metainfo.xml
++++ b/src-tauri/linux/dev.yumeo.yumusic.metainfo.xml
+@@ -106,6 +106,9 @@
+     </screenshot>
+   </screenshots>
+   <releases>
++    <release version="1.3.3" date="2026-12-20">
++      <url type="details">https://git.yumeo.dev/Yumeo/YuMusic/releases/tag/v1.3.3</url>
++    </release>
+     <release version="1.3.2" date="2026-12-20">
+       <url type="details">https://git.yumeo.dev/Yumeo/YuMusic/releases/tag/v1.3.2</url>
+     </release>
 diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
 index 81e2e25..d777baa 100644
 --- a/src-tauri/src/lib.rs
@@ -1974,6 +2009,19 @@ index 8089851..47b1a1d 100644
  }
  
  /// The shared webview cookie store's Google/YouTube cookies joined into one
+diff --git a/src-tauri/tauri.conf.json b/src-tauri/tauri.conf.json
+index ff6183e..66ecbbc 100644
+--- a/src-tauri/tauri.conf.json
++++ b/src-tauri/tauri.conf.json
+@@ -1,7 +1,7 @@
+ {
+ 	"$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+ 	"productName": "YuMusic",
+-	"version": "1.3.2",
++	"version": "1.3.3",
+ 	"identifier": "dev.yumeo.yumusic",
+ 	"build": {
+ 		"frontendDist": "../dist",
 diff --git a/src/lib/utils/tauri.ts b/src/lib/utils/tauri.ts
 index 610da66..793887e 100644
 --- a/src/lib/utils/tauri.ts

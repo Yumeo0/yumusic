@@ -2,14 +2,14 @@
     "bun": "1.4.5",
     "base": "f16b57c34109bc116ba56a26d38afc2022854249",
     "inputs": {
-        "package.json": "6425cdf4244e64a86789bf729965e4e55490b0a0fd9ad8017272dc6cbf7f40b1",
+        "package.json": "2cb52d003a254efa3ced23a5f92dbad3383551a674f594a09d7925507a5f8c19",
         "bun.lock": "cf889a0b19ebff8b68747f2df4afeb6b9f3ff650017574f1af287ad3293dbdda",
-        "src-tauri/Cargo.lock": "6bbbddf5a4177d3612529cf9d49a67b2940712872fcd21512cebe9c60e74049a"
+        "src-tauri/Cargo.lock": "2713a43aefa0835715f5d47f9e5c361b46af32bb4298c37a22e7e1506fc8cca1"
     },
     "outputs": {
         "flatpak/bun-sources.json": "8825d2826e4228f618714e29a33dc88534910715e669c2b65c232b05cf28c151",
         "flatpak/cargo-sources.json": "929b9cc6a4e8a564d466a38fb6d6d9ed7d9f993eccf000b71a88bd4e55ea8980",
         "flatpak/bun-toolchain-sources.json": "75de5b3e64fbab2be484be00d7686b71940ccc1961bdfcf21ae415bf06bd8598",
-        "flatpak/application.patch": "fc9ae2a7bbdeafdef492af4a78d4928a45a5061642cce995568f2bb379e9b070"
+        "flatpak/application.patch": "24eec4017fdbe51e0cd581bd30fd6f3a5f62fc75e4358a45ae0b88616b6d8827"
     }
 }
