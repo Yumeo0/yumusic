@@ -6,6 +6,12 @@
 
 ### Improvements
 
+### Bug fixes
+
+## [1.3.2] - 2026-12-20
+
+### Improvements
+
 - YouTube songs start faster, and search responds sooner when you open the app.
 
 ### Bug fixes
