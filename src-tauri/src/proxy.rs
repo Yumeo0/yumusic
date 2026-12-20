@@ -10,20 +10,31 @@ use tokio::sync::OnceCell;
 #[path = "proxy_artwork.rs"]
 pub(crate) mod artwork;
 
-const ALLOWED_HEADERS: &str = "Origin, X-Requested-With, Content-Type, Accept, Authorization, x-goog-visitor-id, x-goog-api-key, x-origin, x-youtube-client-version, x-youtube-client-name, x-goog-api-format-version, x-goog-authuser, x-user-agent, Accept-Language, X-Goog-FieldMask, Range, Referer, Cookie, X-Proxy-Headers, X-Proxy-Body";
+const ALLOWED_HEADERS: &str = "Origin, X-Requested-With, Content-Type, Accept, Authorization, x-goog-visitor-id, x-goog-api-key, x-origin, x-youtube-client-version, x-youtube-client-name, x-goog-api-format-version, x-goog-authuser, x-user-agent, Accept-Language, X-Goog-FieldMask, Range, Referer, Cookie, X-Proxy-Headers, X-Proxy-Body, X-Proxy-Media-Fallback";
 
-async fn client(host: &str) -> Result<&'static reqwest::Client, String> {
+const PRIMARY_CONNECT_TIMEOUT: Duration = Duration::from_millis(350);
+
+async fn client(host: &str, has_fallback: bool) -> Result<&'static reqwest::Client, String> {
 	static CLIENT: OnceCell<reqwest::Client> = OnceCell::const_new();
 	static MEDIA_CLIENT: OnceCell<reqwest::Client> = OnceCell::const_new();
+	static PRIMARY_MEDIA_CLIENT: OnceCell<reqwest::Client> = OnceCell::const_new();
 	let media = host.ends_with(".googlevideo.com");
-	let pool = if media { &MEDIA_CLIENT } else { &CLIENT };
+	let pool = match (media, has_fallback) {
+		(true, true) => &PRIMARY_MEDIA_CLIENT,
+		(true, false) => &MEDIA_CLIENT,
+		_ => &CLIENT,
+	};
 	pool.get_or_try_init(|| async {
 		let mut builder = super::http_client::builder().await?;
 		if media {
-			// Leave room for SABR to switch hosts before the deck's 30s
-			// startup deadline without cutting off a progressing transfer.
+			// Only shorten DNS/TCP/TLS setup when SABR has another endpoint.
+			// A connected server still gets the full time to send audio.
 			builder = builder
-				.connect_timeout(Duration::from_secs(5))
+				.connect_timeout(if has_fallback {
+					PRIMARY_CONNECT_TIMEOUT
+				} else {
+					Duration::from_secs(5)
+				})
 				.read_timeout(Duration::from_secs(10));
 		}
 		builder
@@ -42,7 +53,57 @@ mod tests {
 	#[test]
 	fn https_client_initializes_without_panicking() {
 		// A providerless TLS backend compiles but panics on the first proxy request.
-		tauri::async_runtime::block_on(client("www.youtube.com")).expect("proxy HTTP client");
+		tauri::async_runtime::block_on(client("www.youtube.com", false))
+			.expect("proxy HTTP client");
+	}
+
+	#[test]
+	fn stalled_primary_handshake_signals_immediate_fallback_without_leaking_the_url() {
+		tauri::async_runtime::block_on(async {
+			let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+			let address = listener.local_addr().unwrap();
+			let request = client("rr4.googlevideo.com", true)
+				.await
+				.unwrap()
+				.post(format!("https://{address}/videoplayback?sig=private"));
+			let response =
+				tokio::time::timeout(Duration::from_secs(2), send_primary_media(request))
+					.await
+					.expect("a primary with a backup must not wait five seconds")
+					.unwrap();
+			assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+			assert_eq!(response.headers()["x-proxy-connect-error"], "1");
+			assert!(response.body().is_empty());
+		});
+	}
+
+	#[test]
+	fn a_connected_primary_can_take_longer_than_the_connect_timeout_to_send_audio() {
+		use tokio::io::{AsyncReadExt, AsyncWriteExt};
+		tauri::async_runtime::block_on(async {
+			let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+			let address = listener.local_addr().unwrap();
+			let server = tokio::spawn(async move {
+				let (mut socket, _) = listener.accept().await.unwrap();
+				let mut buffer = Vec::new();
+				while !buffer.ends_with(b"\r\n\r\n") {
+					buffer.push(socket.read_u8().await.unwrap());
+				}
+				tokio::time::sleep(PRIMARY_CONNECT_TIMEOUT + Duration::from_millis(100)).await;
+				socket
+					.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\naudio")
+					.await
+					.unwrap();
+			});
+			let request = client("rr4.googlevideo.com", true)
+				.await
+				.unwrap()
+				.post(format!("http://{address}/videoplayback"));
+			let response = send_primary_media(request).await.unwrap();
+			assert_eq!(response.status(), StatusCode::OK);
+			assert_eq!(&response.body()[..], b"audio");
+			server.await.unwrap();
+		});
 	}
 
 	#[test]
@@ -51,7 +112,7 @@ mod tests {
 			// The listening socket completes TCP but never answers the TLS handshake.
 			let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
 			let address = listener.local_addr().unwrap();
-			let request = client("rr4.googlevideo.com")
+			let request = client("rr4.googlevideo.com", false)
 				.await
 				.unwrap()
 				.post(format!("https://{address}/videoplayback?sig=private"));
@@ -109,10 +170,15 @@ mod tests {
 			response.headers()["access-control-allow-origin"],
 			"http://localhost:5173"
 		);
-		assert!(response.headers()["access-control-allow-headers"]
+		let allowed = response.headers()["access-control-allow-headers"]
+			.to_str()
+			.unwrap();
+		assert!(allowed.contains("X-Proxy-Headers"));
+		assert!(allowed.contains("X-Proxy-Media-Fallback"));
+		assert!(response.headers()["access-control-expose-headers"]
 			.to_str()
 			.unwrap()
-			.contains("X-Proxy-Headers"));
+			.contains("X-Proxy-Connect-Error"));
 	}
 
 	#[test]
@@ -193,7 +259,7 @@ fn apply_cors(response: &mut Response<Vec<u8>>, origin: &str) {
 		"access-control-expose-headers",
 		HeaderValue::from_static(concat!(
 			"X-Goog-Upload-Id, X-Guploader-Uploadid, ",
-			"X-RateLimit-Remaining, X-RateLimit-Reset-In, Retry-After"
+			"X-RateLimit-Remaining, X-RateLimit-Reset-In, Retry-After, X-Proxy-Connect-Error"
 		)),
 	);
 	headers.insert(
@@ -272,11 +338,39 @@ async fn process(
 		target.push_str(&kept.join("&"));
 	}
 
-	let response = artwork::serve(&request, &host, &target, store, async || {
-		prepare_upstream(&request, &target, &host, headers_json).await
-	})
-	.await?;
+	let response = if host.ends_with(".googlevideo.com")
+		&& request.method() == Method::POST
+		&& url.path() == "/videoplayback"
+		&& request.headers().contains_key("x-proxy-media-fallback")
+	{
+		let upstream = prepare_upstream(&request, &target, &host, headers_json, true).await?;
+		send_primary_media(upstream()).await?
+	} else {
+		artwork::serve(&request, &host, &target, store, async || {
+			prepare_upstream(&request, &target, &host, headers_json, false).await
+		})
+		.await?
+	};
 	Ok(response.map(|body| body.to_vec()))
+}
+
+async fn send_primary_media(
+	request: reqwest::RequestBuilder,
+) -> Result<Response<bytes::Bytes>, String> {
+	match request.send().await {
+		Ok(response) => read_upstream(response).await,
+		// No POST was sent. Let SABR try the advertised backup immediately.
+		// Upstream HTTP errors and stalled reads retain normal retry handling.
+		Err(error) if error.is_connect() => {
+			log::debug!("Trying alternate media host: {}", upstream_error(error));
+			Response::builder()
+				.status(StatusCode::BAD_GATEWAY)
+				.header("X-Proxy-Connect-Error", "1")
+				.body(bytes::Bytes::new())
+				.map_err(|e| e.to_string())
+		}
+		Err(error) => Err(upstream_error(error)),
+	}
 }
 
 async fn prepare_upstream<'a>(
@@ -284,6 +378,7 @@ async fn prepare_upstream<'a>(
 	target: &'a str,
 	host: &str,
 	headers_json: Option<String>,
+	has_fallback: bool,
 ) -> Result<impl Fn() -> reqwest::RequestBuilder + 'a, String> {
 	let mut upstream_headers = HeaderMap::new();
 	let headers_source = headers_json.or_else(|| {
@@ -359,7 +454,7 @@ async fn prepare_upstream<'a>(
 	};
 
 	let method = request.method().clone();
-	let client = client(host).await?;
+	let client = client(host, has_fallback).await?;
 	Ok(move || {
 		let request = client
 			.request(method.clone(), target)

@@ -42,16 +42,18 @@ export function Titlebar() {
 	// Mobile platforms keep their system window chrome.
 	if (IS_MOBILE || !appWindow) return null;
 
+	// WebView2 handles native caption dragging. Keep Tauri's drag region for
+	// webviews without app-region support and leave the window buttons clickable.
 	return (
 		<div
-			className="relative z-[70] flex h-9 shrink-0 items-center justify-between bg-sidebar pl-2 select-none"
+			className="relative z-[70] flex h-9 shrink-0 items-center justify-between bg-sidebar pl-2 select-none [app-region:drag]"
 			data-tauri-drag-region
 		>
 			<div className="pointer-events-none flex items-center gap-2 pl-1">
-				<img alt="" className="size-5 rounded-md" src="/icon-637.png" />
+				<img alt="" className="size-5 rounded-md" src="/icon-128.png" />
 				<span className="text-sm font-semibold tracking-tight">YuMusic</span>
 			</div>
-			<div className="flex items-center gap-0.5 pr-1">
+			<div className="flex items-center gap-0.5 self-stretch pr-1 [app-region:no-drag]">
 				<button
 					aria-label="Minimize window"
 					className={cn(TitlebarButtonClass)}

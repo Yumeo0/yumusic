@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { useSearchParams } from "react-router-dom";
 import { HomeFeed } from "@/components/home/home-feed";
 import { SearchBar } from "@/components/search/search-bar";
@@ -6,7 +7,17 @@ import { getYoutubeClient } from "@/lib/youtube/client-session";
 import { searchAll } from "@/lib/youtube/search";
 import SearchResults from "../components/search/search-results";
 
+function watchNetwork(update: () => void) {
+	window.addEventListener("online", update);
+	window.addEventListener("offline", update);
+	return () => {
+		window.removeEventListener("online", update);
+		window.removeEventListener("offline", update);
+	};
+}
+
 export default function HomePage() {
+	const online = useSyncExternalStore(watchNetwork, () => navigator.onLine);
 	const [searchParams, setSearchParams] = useSearchParams();
 	const query = searchParams.get("q") || "";
 
@@ -31,7 +42,7 @@ export default function HomePage() {
 				query ? "max-w-3xl" : "max-w-5xl",
 			)}
 		>
-			<SearchBar onSearch={handleSearch} query={query} />
+			<SearchBar online={online} onSearch={handleSearch} query={query} />
 
 			{query && (
 				<div className="mt-10">
@@ -41,7 +52,7 @@ export default function HomePage() {
 
 			{!query && (
 				<div className="mt-14 pb-4">
-					<HomeFeed />
+					<HomeFeed online={online} />
 				</div>
 			)}
 		</div>

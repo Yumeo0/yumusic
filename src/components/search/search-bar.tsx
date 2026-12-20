@@ -32,6 +32,7 @@ const COMPLETION_DELAY_MS = 180;
 const LISTBOX_ID = "search-suggestions";
 
 interface SearchBarProps {
+	online: boolean;
 	/** The committed query from the URL. */
 	query: string;
 	/** Commits a query; an empty string returns to the home feed. */
@@ -73,7 +74,7 @@ function recommendationThumbnail(item: FeedItem): string {
  * completions. The list is fully keyboard navigable (↑/↓, Enter, Escape) and
  * selecting a pick either searches its text or opens/plays the entity.
  */
-export function SearchBar({ query, onSearch }: SearchBarProps) {
+export function SearchBar({ online, query, onSearch }: SearchBarProps) {
 	const navigate = useNavigate();
 	const { play } = usePlayer();
 	const recent = useRecentSearches();
@@ -101,7 +102,7 @@ export function SearchBar({ query, onSearch }: SearchBarProps) {
 	// Personalised picks are loaded the first time the empty bar is opened.
 	// Signed-out users simply get no picks (the request fails or is empty).
 	useEffect(() => {
-		if (!open || trimmed || recommendations !== null) return;
+		if (!online || !open || trimmed || recommendations !== null) return;
 		let cancelled = false;
 		getSearchRecommendations()
 			.then((items) => {
@@ -114,11 +115,11 @@ export function SearchBar({ query, onSearch }: SearchBarProps) {
 		return () => {
 			cancelled = true;
 		};
-	}, [open, trimmed, recommendations]);
+	}, [online, open, trimmed, recommendations]);
 
 	// Debounced completions; stale responses are dropped.
 	useEffect(() => {
-		if (!trimmed || !open) {
+		if (!trimmed || !open || !online) {
 			setCompletionsLoading(false);
 			return;
 		}
@@ -136,7 +137,7 @@ export function SearchBar({ query, onSearch }: SearchBarProps) {
 			window.clearTimeout(timer);
 			requestRef.current += 1;
 		};
-	}, [trimmed, open]);
+	}, [trimmed, open, online]);
 
 	// Clicking anywhere else dismisses the panel.
 	useEffect(() => {
@@ -171,7 +172,7 @@ export function SearchBar({ query, onSearch }: SearchBarProps) {
 		}
 	}
 
-	const recommendationsLoading = !trimmed && recommendations === null;
+	const recommendationsLoading = online && !trimmed && recommendations === null;
 	const showPanel =
 		open &&
 		(trimmed

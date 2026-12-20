@@ -6,7 +6,12 @@
 
 ### Improvements
 
+- YouTube songs start faster, and search responds sooner when you open the app.
+
 ### Bug fixes
+
+- Fixed long waits for playback when YouTube’s queue loads slowly or the first media server is unreachable and a backup is available.
+- Fixed songs getting stuck when YouTube lists a high-quality audio format it won’t stream.
 
 ## [1.3.1] - 2026-12-20
 

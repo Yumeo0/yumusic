@@ -218,7 +218,7 @@ pub(crate) async fn download(url: &tauri::Url) -> Result<Option<bytes::Bytes>, S
 		url.as_str(),
 		None,
 		async || {
-			let client = super::client(url.host_str().unwrap_or_default()).await?;
+			let client = super::client(url.host_str().unwrap_or_default(), false).await?;
 			Ok(|| client.get(url.clone()))
 		},
 	)

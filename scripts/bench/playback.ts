@@ -62,7 +62,17 @@ async function advancing(media: HTMLVideoElement) {
 	const deadline = performance.now() + 5000;
 	while (media.currentTime <= initial || media.paused) {
 		if (performance.now() > deadline) throw new Error("Media clock stalled");
-		await new Promise(requestAnimationFrame);
+		// Inactive WebViews can suspend rendering for seconds while audio
+		// continues. Check the media clock even when no frame arrives.
+		await new Promise<void>((resolve) => {
+			const frame = requestAnimationFrame(check);
+			const timer = setTimeout(check, 16);
+			function check() {
+				cancelAnimationFrame(frame);
+				clearTimeout(timer);
+				resolve();
+			}
+		});
 	}
 }
 

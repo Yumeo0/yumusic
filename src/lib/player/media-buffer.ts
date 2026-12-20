@@ -96,6 +96,14 @@ export interface AudioStreamSession {
 	readThrough?: (milliseconds: number) => boolean;
 }
 
+export function attachMediaSource(media: HTMLMediaElement) {
+	const source = new MediaSource();
+	const objectUrl = URL.createObjectURL(source);
+	media.preload = "auto";
+	media.src = objectUrl;
+	return { source, objectUrl };
+}
+
 /**
  * Applies backpressure to SABR instead of downloading the entire song into MSE.
  * Seeking outside the retained window opens a fresh SABR stream at that time.
@@ -109,9 +117,9 @@ export async function mountBufferedAudio(
 		preview?: boolean;
 		previewEnd?: number;
 	},
+	attached = attachMediaSource(media),
 ): Promise<void> {
-	const source = new MediaSource();
-	const objectUrl = URL.createObjectURL(source);
+	const { source, objectUrl } = attached;
 	let session: AudioStreamSession | null = null;
 	let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
 	let controller = new AbortController();
@@ -134,8 +142,11 @@ export async function mountBufferedAudio(
 	try {
 		options.signal.throwIfAborted();
 		session = createSession(0);
-		media.src = objectUrl;
-		await waitForEvent(source, "sourceopen", options.signal);
+		// SABR treats an unlocked track as unused and can discard segments
+		// while the browser is still opening MediaSource.
+		reader = session.audio.getReader();
+		if (source.readyState !== "open")
+			await waitForEvent(source, "sourceopen", options.signal);
 		const buffer = source.addSourceBuffer(session.mime);
 		const { previewEnd } = options;
 		const bufferAhead =
@@ -151,7 +162,7 @@ export async function mountBufferedAudio(
 			const signal = controller.signal;
 			try {
 				if (!session) throw new Error("Audio stream is missing");
-				reader = session.audio.getReader();
+				reader ??= session.audio.getReader();
 				while (!signal.aborted) {
 					while (
 						bufferedAhead(media.buffered, media.currentTime) > bufferAhead
@@ -230,6 +241,7 @@ export async function mountBufferedAudio(
 		options.signal.removeEventListener("abort", abort);
 		if (media.src === objectUrl) {
 			media.pause();
+			media.removeAttribute("preload");
 			media.removeAttribute("src");
 			media.load();
 		}

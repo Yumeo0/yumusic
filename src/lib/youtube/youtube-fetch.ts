@@ -23,6 +23,7 @@ export async function youtubeFetch(
 	input: RequestInfo | URL,
 	init?: RequestInit,
 	proof?: PlaybackProof,
+	hasMediaFallback = false,
 ): Promise<Response> {
 	const urlStr =
 		typeof input === "string"
@@ -94,6 +95,7 @@ export async function youtubeFetch(
 		const proxyHeaders: Record<string, string> = {
 			"X-Proxy-Headers": JSON.stringify(headersObj),
 		};
+		if (hasMediaFallback) proxyHeaders["X-Proxy-Media-Fallback"] = "1";
 		if (NEEDS_BODY_HEADER && body != null) {
 			const encoded = await bodyToBase64(body);
 			if (encoded) proxyHeaders["X-Proxy-Body"] = encoded;
@@ -113,7 +115,7 @@ export async function youtubeFetch(
 			]),
 		});
 
-		if (!response.ok) {
+		if (!response.ok && !response.headers.has("X-Proxy-Connect-Error")) {
 			response
 				.clone()
 				.text()

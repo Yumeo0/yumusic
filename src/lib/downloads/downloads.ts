@@ -396,10 +396,15 @@ async function runDownload(
 			videoInfo,
 			result.innertube,
 			signal,
-			{ background: true, downloadQuality: getSettings().downloadQuality },
+			{
+				background: true,
+				downloadQuality: getSettings().downloadQuality,
+				playerClient: result.playerClient,
+			},
 		);
 		signal.throwIfAborted();
-		const { audio, mime, contentLength: totalBytes, dispose } = createAudio();
+		const session = createAudio();
+		const { audio, mime, dispose } = session;
 		disposeStream = dispose;
 		// Both containers are detected from their magic bytes by the asset
 		// protocol, and `.mp4` also has a safe MIME fallback if not.
@@ -449,6 +454,7 @@ async function runDownload(
 			const now = performance.now();
 			if (now - lastProgressEmit > 250) {
 				lastProgressEmit = now;
+				const totalBytes = session.contentLength;
 				statuses.set(song.id, {
 					phase: "downloading",
 					progress: totalBytes > 0 ? Math.min(1, received / totalBytes) : null,

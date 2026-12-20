@@ -67,6 +67,7 @@ export async function loadTrack(
 				...mount,
 				previewStart: preview?.startAt?.(source.videoId, source.duration),
 			}),
+		() => deck.preloadStream(),
 	);
 	if (intent === "play" && track.catalogContributionId)
 		prioritizeCatalogVideo(track.catalogContributionId);
@@ -77,6 +78,7 @@ export async function prepareTrackSource<T>(
 	song: Song,
 	{ intent, signal, background, preferKnownVideo }: TrackSourceOptions,
 	prepare: (source: DeckSource) => Promise<T>,
+	preloadStream?: () => (() => void) | undefined,
 ): Promise<{ track: LoadedTrack; prepared: T }> {
 	// A known local file can be attached in the initiating click, before
 	// React renders the new queue. Still await the index on a cold miss.
@@ -125,6 +127,9 @@ export async function prepareTrackSource<T>(
 	const deferred = preferKnownVideo && entry && !isVideoId(entry.videoId);
 	const local = deferred ? undefined : await fromDownload();
 	if (local) return local;
+	signal.throwIfAborted();
+	const cancel = isVideoId(song.id) ? preloadStream?.() : undefined;
+	if (cancel) signal.addEventListener("abort", cancel, { once: true });
 	try {
 		return await prepareStreamTrack(
 			song,
@@ -136,6 +141,9 @@ export async function prepareTrackSource<T>(
 		const fallback = deferred ? await fromDownload() : undefined;
 		if (fallback) return fallback;
 		throw error;
+	} finally {
+		if (cancel) signal.removeEventListener("abort", cancel);
+		cancel?.();
 	}
 }
 
@@ -174,6 +182,7 @@ async function prepareStreamTrack<T>(
 		open: (signal) =>
 			createSabrAudioSource(videoId, videoInfo, innertube, signal, {
 				background,
+				playerClient: stream.playerClient,
 			}),
 	};
 	const prepared = await prepare(source);

@@ -137,13 +137,11 @@ test("readiness from a superseded file cannot complete or reset its replacement"
 	}
 });
 
-test("a local preload is released on navigation and claimed only by a matching selection", async () => {
-	const convert = spyOn(core, "convertFileSrc").mockImplementation(
-		(path) => `asset://${path}`,
-	);
+function browserDeck() {
 	const media = Object.assign(new EventTarget(), {
 		src: "",
 		preload: "",
+		buffered: { length: 0 },
 		readyState: 0,
 		paused: true,
 		volume: 0,
@@ -163,6 +161,14 @@ test("a local preload is released on navigation and claimed only by a matching s
 	const deck = new PlaybackDeck({
 		current: media as unknown as HTMLVideoElement,
 	});
+	return { deck, media };
+}
+
+test("a local preload is released on navigation and claimed only by a matching selection", async () => {
+	const convert = spyOn(core, "convertFileSrc").mockImplementation(
+		(path) => `asset://${path}`,
+	);
+	const { deck, media } = browserDeck();
 	try {
 		const leave = deck.preloadFile("first.m4a");
 		expect(media.paused).toBe(true);
@@ -191,6 +197,70 @@ test("a local preload is released on navigation and claimed only by a matching s
 	} finally {
 		convert.mockRestore();
 		deck.reset();
+	}
+});
+
+test("the browser opens one media pipeline per selection and releases unclaimed streams", async () => {
+	const { deck, media } = browserDeck();
+	const descriptor = Object.getOwnPropertyDescriptor(globalThis, "MediaSource");
+	const sources: TestSource[] = [];
+	class TestSource extends EventTarget {
+		readyState = "closed";
+		addSourceBuffer = () => {
+			media.readyState = 2;
+			media.dispatchEvent(new Event("canplay"));
+			return {};
+		};
+	}
+	Object.defineProperty(globalThis, "MediaSource", {
+		configurable: true,
+		value: TestSource,
+	});
+	const create = spyOn(URL, "createObjectURL").mockImplementation((source) => {
+		sources.push(source as unknown as TestSource);
+		return `blob:stream-${sources.length}`;
+	});
+	const revoke = spyOn(URL, "revokeObjectURL").mockImplementation(
+		() => undefined,
+	);
+	const audio = new ReadableStream<Uint8Array>();
+	const stream = {
+		kind: "stream" as const,
+		duration: 120,
+		open: async () => () => ({
+			audio,
+			mime: "audio/mp4",
+			dispose: () => undefined,
+		}),
+	};
+	try {
+		const cancel = deck.preloadStream();
+		expect(media.src).toBe("blob:stream-1");
+		cancel?.();
+		expect(revoke).toHaveBeenCalledWith("blob:stream-1");
+		expect(media.src).toBe("");
+		const release = deck.preloadStream();
+		cancel?.();
+		expect(media.src).toBe("blob:stream-2");
+		sources[1].readyState = "open";
+		await deck.mount(stream, prepare);
+		release?.();
+		expect(media.src).toBe("blob:stream-2");
+		expect(media.paused).toBe(true);
+		expect(deck.ready).toBe(true);
+		expect(deck.preloadStream()).toBeUndefined();
+		expect(create).toHaveBeenCalledTimes(2);
+		deck.reset();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(revoke).toHaveBeenCalledWith("blob:stream-2");
+		expect(audio.locked).toBe(false);
+	} finally {
+		deck.reset();
+		create.mockRestore();
+		revoke.mockRestore();
+		if (descriptor)
+			Object.defineProperty(globalThis, "MediaSource", descriptor);
+		else Reflect.deleteProperty(globalThis, "MediaSource");
 	}
 });
 

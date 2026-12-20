@@ -1,6 +1,10 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import type { RefObject } from "react";
-import { type AudioStreamSession, mountBufferedAudio } from "./media-buffer";
+import {
+	type AudioStreamSession,
+	attachMediaSource,
+	mountBufferedAudio,
+} from "./media-buffer";
 import { NativeAudioElement } from "./native-audio";
 
 const PREVIEW_START_BUFFER_SECONDS = 3;
@@ -30,11 +34,30 @@ interface MountOptions {
 export class PlaybackDeck {
 	#mount: { controller: AbortController; ready: boolean } | null = null;
 	#preload: { path: string } | null = null;
+	#stream: ReturnType<typeof attachMediaSource> | null = null;
 
 	constructor(readonly ref: RefObject<PlaybackMedia | null>) {}
 
 	get ready() {
 		return this.#mount?.ready ?? false;
+	}
+
+	/** Open the browser's media pipeline while resolving the selected song. */
+	preloadStream() {
+		const media = this.ref.current;
+		if (
+			!media ||
+			media instanceof NativeAudioElement ||
+			this.#mount ||
+			media.src ||
+			typeof MediaSource === "undefined"
+		)
+			return;
+		const attached = attachMediaSource(media);
+		this.#stream = attached;
+		return () => {
+			if (this.#stream === attached) this.reset();
+		};
 	}
 
 	/** Prime only an unused browser deck. Never replace playback or a crossfade. */
@@ -78,6 +101,8 @@ export class PlaybackDeck {
 		// mount() can reuse the pending local file on a direct selection.
 		if (options?.replacing && this.#preload) return;
 		this.#preload = null;
+		if (this.#stream) URL.revokeObjectURL(this.#stream.objectUrl);
+		this.#stream = null;
 		const mount = this.#mount;
 		this.#mount = null;
 		mount?.controller.abort();
@@ -101,8 +126,15 @@ export class PlaybackDeck {
 			source.kind === "file" &&
 			this.#preload?.path === source.path &&
 			!media.error;
+		const attached =
+			source.kind === "stream" &&
+			!this.#mount &&
+			!media.error &&
+			this.#stream?.objectUrl === media.src
+				? this.#stream
+				: undefined;
 		if (reuse) this.#preload = null;
-		else this.reset();
+		else if (!attached) this.reset();
 		const controller = new AbortController();
 		const mount = { controller, ready: false };
 		this.#mount = mount;
@@ -152,9 +184,10 @@ export class PlaybackDeck {
 							preview: options.preview,
 							previewEnd: options.previewEnd,
 						};
+						this.#stream = null;
 						return native
 							? media.mountStream(createSession, stream)
-							: mountBufferedAudio(media, createSession, stream);
+							: mountBufferedAudio(media, createSession, stream, attached);
 					})
 					.catch(fail);
 			}

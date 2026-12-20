@@ -343,7 +343,7 @@ function swipeHintDismissed(): boolean {
  * get compact rows so songs can use the swipe-to-queue gesture without
  * fighting a horizontal scroller. Renders nothing while signed out.
  */
-export function HomeFeed() {
+export function HomeFeed({ online }: { online: boolean }) {
 	const { play, addToQueue, currentSong } = usePlayer();
 	const navigate = useNavigate();
 	const [settings, update] = useSettings();
@@ -432,6 +432,10 @@ export function HomeFeed() {
 	};
 
 	useEffect(() => {
+		if (!online) {
+			setLoadingMore(false);
+			return;
+		}
 		let cancelled = false;
 		let totalSections = 0;
 		const receive = (loaded: HomeSection[]) => {
@@ -463,15 +467,21 @@ export function HomeFeed() {
 			cancelled = true;
 			unsubscribe();
 		};
-	}, []);
+	}, [online]);
 
+	if (!online && !sections?.length)
+		return (
+			<p className="text-sm text-muted-foreground/70">
+				You’re offline. Open Playlists to play downloaded songs.
+			</p>
+		);
 	if (sections === null) {
 		if (isMobile) {
 			return (
-				<div className="space-y-10">
+				<div className="space-y-10 motion-safe:animate-pulse">
 					{[0, 1].map((row) => (
 						<div key={`feed-skeleton-${row}`}>
-							<div className="shimmer-surface mb-3 h-4 w-40 rounded-md" />
+							<div className="mb-3 h-4 w-40 rounded-md bg-foreground/8" />
 							<div className="space-y-1">
 								{Array.from({ length: MOBILE_SECTION_PREVIEW }, (_, i) => (
 									<div
@@ -479,10 +489,10 @@ export function HomeFeed() {
 										// biome-ignore lint/suspicious/noArrayIndexKey: static skeleton placeholders
 										key={`s-${row}-${i}`}
 									>
-										<div className="shimmer-surface size-10 shrink-0 rounded-md" />
+										<div className="size-10 shrink-0 rounded-md bg-foreground/8" />
 										<div className="min-w-0 flex-1 space-y-1.5">
-											<div className="shimmer-surface h-3.5 w-2/5 rounded" />
-											<div className="shimmer-surface h-2.5 w-1/4 rounded" />
+											<div className="h-3.5 w-2/5 rounded bg-foreground/8" />
+											<div className="h-2.5 w-1/4 rounded bg-foreground/8" />
 										</div>
 									</div>
 								))}
@@ -493,19 +503,19 @@ export function HomeFeed() {
 			);
 		}
 		return (
-			<div className="space-y-10">
+			<div className="space-y-10 motion-safe:animate-pulse">
 				{[0, 1].map((row) => (
 					<div key={`feed-skeleton-${row}`}>
-						<div className="shimmer-surface mb-4 h-4 w-40 rounded-md" />
+						<div className="mb-4 h-4 w-40 rounded-md bg-foreground/8" />
 						<div className="flex gap-4">
 							{Array.from({ length: 5 }, (_, i) => (
 								<div
 									// biome-ignore lint/suspicious/noArrayIndexKey: static skeleton placeholders
 									key={`s-${row}-${i}`}
 								>
-									<div className="shimmer-surface aspect-square w-32 rounded-xl md:w-44" />
-									<div className="shimmer-surface mt-2.5 h-4 w-24 rounded-md md:w-32" />
-									<div className="shimmer-surface mt-2 h-3 w-16 rounded-md md:w-24" />
+									<div className="aspect-square w-32 rounded-xl bg-foreground/8 md:w-44" />
+									<div className="mt-2.5 h-4 w-24 rounded-md bg-foreground/8 md:w-32" />
+									<div className="mt-2 h-3 w-16 rounded-md bg-foreground/8 md:w-24" />
 								</div>
 							))}
 						</div>

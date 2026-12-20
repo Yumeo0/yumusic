@@ -272,7 +272,12 @@ function AppShell({
 						    plus nav bar + player clearance */}
 						<div className="max-md:pt-(--safe-area-top) pb-44 md:pb-32">
 							<Suspense fallback={<RouteLoading />} key={location.pathname}>
-								<div className="animate-page-in">
+								{/* The first route should be visible in the shell's first frame. */}
+								<div
+									className={
+										location.key === "default" ? undefined : "animate-page-in"
+									}
+								>
 									<Routes>
 										<Route element={<HomePage />} path="/" />
 										<Route element={<HomePage />} path="/home" />

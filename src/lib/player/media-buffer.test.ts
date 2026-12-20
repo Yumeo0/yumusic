@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { bufferedAhead, containsTime } from "./media-buffer";
+import {
+	bufferedAhead,
+	containsTime,
+	mountBufferedAudio,
+} from "./media-buffer";
 
 const ranges = (values: number[][]): TimeRanges => ({
 	length: values.length,
@@ -8,6 +12,26 @@ const ranges = (values: number[][]): TimeRanges => ({
 });
 
 describe("audio buffer window", () => {
+	test("a slow media source keeps the audio reader locked until playback is cancelled", async () => {
+		const controller = new AbortController();
+		const audio = new ReadableStream<Uint8Array>();
+		const source = Object.assign(new EventTarget(), { readyState: "closed" });
+		const objectUrl = URL.createObjectURL(new Blob());
+		const media = Object.assign(new EventTarget(), { src: objectUrl });
+		const mounting = mountBufferedAudio(
+			media as unknown as HTMLMediaElement,
+			() => ({ audio, mime: "audio/mp4", dispose: () => undefined }),
+			{ signal: controller.signal, duration: 60 },
+			{ source: source as MediaSource, objectUrl },
+		);
+		expect(audio.locked).toBe(true);
+		media.src = "replacement";
+		controller.abort();
+		await expect(mounting).rejects.toHaveProperty("name", "AbortError");
+		expect(audio.locked).toBe(false);
+		expect(media.src).toBe("replacement");
+	});
+
 	test("counts only contiguous audio ahead, not later buffered islands", () => {
 		const buffered = ranges([
 			[0, 20],
