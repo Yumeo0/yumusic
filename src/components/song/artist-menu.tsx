@@ -2,8 +2,8 @@ import { ContextMenu } from "@base-ui/react/context-menu";
 import { ArrowUpRight, AudioLines, Share2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
+import { MediaContextMenu } from "@/components/ui/media-context-menu";
 import { usePlayer } from "@/contexts/player-context";
-import { preventSwipeContextMenu } from "@/lib/motion/swipe-context-menu";
 import { shareLink } from "@/lib/services/share";
 import { showToast } from "@/lib/stores/toast";
 import { getArtistMixSongs } from "@/lib/youtube/track-recommendations";
@@ -12,7 +12,7 @@ export function ArtistContextMenu({
 	artist,
 	children,
 }: {
-	artist: { id: string; name: string };
+	artist: { id: string; name: string; thumbnail?: string; subtitle?: string };
 	children: ReactNode;
 }) {
 	const navigate = useNavigate();
@@ -29,41 +29,40 @@ export function ArtistContextMenu({
 		}
 	};
 	return (
-		<ContextMenu.Root onOpenChange={preventSwipeContextMenu}>
-			<ContextMenu.Trigger className="context-menu-highlight contents">
-				{children}
-			</ContextMenu.Trigger>
-			<ContextMenu.Portal>
-				<ContextMenu.Positioner className="z-100" sideOffset={4}>
-					<ContextMenu.Popup className="ui-popup min-w-48 rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-xl outline-none">
-						<ContextMenu.Group>
-							<ContextMenu.Item
-								className={item}
-								onClick={() => navigate(`/artist/${artist.id}`)}
-							>
-								<ArrowUpRight className="size-4 text-muted-foreground" />
-								Open channel
-							</ContextMenu.Item>
-							<ContextMenu.Item className={item} onClick={() => void mix()}>
-								<AudioLines className="size-4 text-muted-foreground" />
-								Start mix
-							</ContextMenu.Item>
-							<ContextMenu.Item
-								className={item}
-								onClick={() =>
-									void shareLink({
-										title: artist.name,
-										url: `https://www.youtube.com/channel/${artist.id}`,
-									})
-								}
-							>
-								<Share2 className="size-4 text-muted-foreground" />
-								Share channel
-							</ContextMenu.Item>
-						</ContextMenu.Group>
-					</ContextMenu.Popup>
-				</ContextMenu.Positioner>
-			</ContextMenu.Portal>
-		</ContextMenu.Root>
+		<MediaContextMenu
+			artist
+			getDetails={() => ({
+				title: artist.name,
+				subtitle: artist.subtitle,
+				thumbnail: artist.thumbnail,
+			})}
+			trigger={children}
+		>
+			<ContextMenu.Group>
+				<ContextMenu.Item
+					className={item}
+					onClick={() => navigate(`/artist/${artist.id}`)}
+				>
+					<ArrowUpRight className="size-4 text-muted-foreground" />
+					Open channel
+				</ContextMenu.Item>
+				<ContextMenu.Item className={item} onClick={() => void mix()}>
+					<AudioLines className="size-4 text-muted-foreground" />
+					Start mix
+				</ContextMenu.Item>
+				<ContextMenu.Item
+					className={item}
+					onClick={() =>
+						void shareLink({
+							title: artist.name,
+							url: `https://www.youtube.com/channel/${artist.id}`,
+						})
+					}
+				>
+					<Share2 className="size-4 text-muted-foreground" />
+					Share channel
+				</ContextMenu.Item>
+			</ContextMenu.Group>
+		</MediaContextMenu>
 	);
 }

@@ -1,12 +1,13 @@
 use base64::Engine;
 use std::time::Duration;
 
+use crate::download_artwork::ArtworkStore;
 use serde_json::Value;
 use tauri::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode};
-use tauri::{Runtime, UriSchemeContext, UriSchemeResponder};
+use tauri::{Manager, Runtime, UriSchemeContext, UriSchemeResponder};
 
 #[path = "proxy_artwork.rs"]
-mod artwork;
+pub(crate) mod artwork;
 
 const ALLOWED_HEADERS: &str = "Origin, X-Requested-With, Content-Type, Accept, Authorization, x-goog-visitor-id, x-goog-api-key, x-origin, x-youtube-client-version, x-youtube-client-name, x-goog-api-format-version, x-goog-authuser, x-user-agent, Accept-Language, X-Goog-FieldMask, Range, Referer, Cookie, X-Proxy-Headers, X-Proxy-Body";
 
@@ -49,7 +50,7 @@ mod tests {
 				.header("x-proxy-headers", headers)
 				.body(Vec::new())
 				.unwrap();
-			let response = tauri::async_runtime::block_on(process_with_cors(request));
+			let response = tauri::async_runtime::block_on(process_with_cors(request, None));
 			assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
 			assert_eq!(
 				response.headers()["access-control-allow-origin"],
@@ -71,7 +72,7 @@ mod tests {
 			.header("origin", "http://localhost:5173")
 			.body(Vec::new())
 			.unwrap();
-		let response = tauri::async_runtime::block_on(process_with_cors(request));
+		let response = tauri::async_runtime::block_on(process_with_cors(request, None));
 		assert_eq!(response.status(), StatusCode::OK);
 		assert_eq!(
 			response.headers()["access-control-allow-origin"],
@@ -91,7 +92,7 @@ mod tests {
 			.header("origin", "http://localhost:5173")
 			.body(Vec::new())
 			.unwrap();
-		let response = tauri::async_runtime::block_on(process_with_cors(request));
+		let response = tauri::async_runtime::block_on(process_with_cors(request, None));
 		assert_eq!(
 			response.status(),
 			StatusCode::OK,
@@ -107,24 +108,29 @@ mod tests {
 }
 
 pub fn handle<R: Runtime>(
-	_ctx: UriSchemeContext<'_, R>,
+	ctx: UriSchemeContext<'_, R>,
 	request: Request<Vec<u8>>,
 	responder: UriSchemeResponder,
 ) {
+	let app = ctx.app_handle().clone();
 	tauri::async_runtime::spawn(async move {
-		let response = process_with_cors(request).await;
+		let store = app.try_state::<ArtworkStore>();
+		let response = process_with_cors(request, store.as_deref()).await;
 		responder.respond(response);
 	});
 }
 
-async fn process_with_cors(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+async fn process_with_cors(
+	request: Request<Vec<u8>>,
+	store: Option<&ArtworkStore>,
+) -> Response<Vec<u8>> {
 	let origin = request
 		.headers()
 		.get("origin")
 		.and_then(|value| value.to_str().ok())
 		.unwrap_or_default()
 		.to_owned();
-	let mut response = process(request).await.unwrap_or_else(|error| {
+	let mut response = process(request, store).await.unwrap_or_else(|error| {
 		log::warn!("Proxy request failed: {error}");
 		internal_error(error)
 	});
@@ -202,7 +208,10 @@ fn percent_decode(input: &str) -> String {
 	String::from_utf8_lossy(&out).into_owned()
 }
 
-async fn process(request: Request<Vec<u8>>) -> Result<Response<Vec<u8>>, String> {
+async fn process(
+	request: Request<Vec<u8>>,
+	store: Option<&ArtworkStore>,
+) -> Result<Response<Vec<u8>>, String> {
 	if request.method() == Method::OPTIONS {
 		return Ok(Response::new(Vec::new()));
 	}
@@ -232,7 +241,7 @@ async fn process(request: Request<Vec<u8>>) -> Result<Response<Vec<u8>>, String>
 		target.push_str(&kept.join("&"));
 	}
 
-	let response = artwork::serve(&request, &host, &target, async || {
+	let response = artwork::serve(&request, &host, &target, store, async || {
 		prepare_upstream(&request, &target, &host, headers_json).await
 	})
 	.await?;

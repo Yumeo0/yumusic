@@ -18,6 +18,8 @@ import {
 } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { RatingButtons } from "@/components/player/rating-buttons";
+import { MediaContextMenu } from "@/components/ui/media-context-menu";
 import { usePlayer } from "@/contexts/player-context";
 import {
 	cancelDownload,
@@ -26,7 +28,6 @@ import {
 	useDownloadEntry,
 	useDownloadStatus,
 } from "@/lib/downloads/downloads";
-import { preventSwipeContextMenu } from "@/lib/motion/swipe-context-menu";
 import { catalogSongPending, getCatalogTrack } from "@/lib/music/catalog";
 import { applyCatalogSong } from "@/lib/music/catalog-song";
 import type { Song } from "@/lib/music/song";
@@ -39,7 +40,7 @@ import { useCatalogTrack } from "@/lib/music/use-catalog-track";
 import { shareSong } from "@/lib/services/share";
 import { type Settings, useSettings } from "@/lib/stores/settings";
 import { showToast } from "@/lib/stores/toast";
-import { cn, formatDuration, parseDuration } from "@/lib/utils/utils";
+import { formatDuration, parseDuration } from "@/lib/utils/utils";
 import { fetchSongDescription } from "@/lib/youtube/song-description";
 import { isVideoId } from "@/lib/youtube/youtube.utils";
 import { AddToPlaylistDialog } from "./add-to-playlist-dialog";
@@ -188,157 +189,153 @@ export function SongContextMenu({
 
 	return (
 		<>
-			<ContextMenu.Root onOpenChange={preventSwipeContextMenu}>
-				<ContextMenu.Trigger
-					className={cn("context-menu-highlight", className)}
-				>
-					{children}
-				</ContextMenu.Trigger>
-				<ContextMenu.Portal>
-					<ContextMenu.Positioner className="z-90 outline-none" sideOffset={6}>
-						<ContextMenu.Popup className="ui-popup min-w-44 origin-(--transform-origin) rounded-xl border border-foreground/10 bg-popover p-1 text-popover-foreground shadow-xl outline-none">
+			<MediaContextMenu
+				className={className}
+				getDetails={() => ({
+					title: catalogSongDisplayTitle(
+						published,
+						settings.titleMode,
+						settings.cleanTitles,
+					),
+					subtitle: songDisplayArtist(published, settings.titleMode),
+					thumbnail: published.thumbnail,
+					actions: isVideoId(song.id) && (
+						<RatingButtons className="shrink-0" menu songId={song.id} />
+					),
+				})}
+				trigger={children}
+			>
+				<MenuItem
+					icon={ListStart}
+					label="Play next"
+					onClick={() => {
+						playNext(song);
+					}}
+				/>
+				<MenuItem
+					icon={ListPlus}
+					label="Add to queue"
+					onClick={() => {
+						addToQueue([song]);
+					}}
+				/>
+				<MenuItem
+					icon={ListMusic}
+					label="Add to playlist"
+					onClick={() => setPlaylistSong(song)}
+				/>
+				{downloadEntry ? (
+					<MenuItem
+						icon={Trash2}
+						label="Remove download"
+						onClick={() => void removeDownloads([song.id])}
+					/>
+				) : downloadStatus &&
+					(downloadStatus.phase === "downloading" ||
+						downloadStatus.phase === "queued") ? (
+					<MenuItem
+						icon={CircleX}
+						label={
+							downloadStatus.phase === "downloading" &&
+							downloadStatus.progress !== null
+								? `Cancel download (${Math.round(downloadStatus.progress * 100)}%)`
+								: "Cancel download"
+						}
+						onClick={() => cancelDownload(song.id)}
+					/>
+				) : (
+					<MenuItem
+						icon={Download}
+						label={
+							downloadStatus?.phase === "error" ? "Retry download" : "Download"
+						}
+						onClick={() => downloadSong(song)}
+					/>
+				)}
+				<ContextMenu.Separator className="my-1 h-px bg-foreground/8" />
+				{artistId && (
+					<MenuItem
+						icon={MicVocal}
+						label="Go to artist"
+						onClick={() => navigate(`/artist/${artistId}`)}
+					/>
+				)}
+				<MenuItem
+					icon={Share2}
+					label="Share song"
+					onClick={() => void shareSong(published)}
+				/>
+				{isVideoId(song.id) && (
+					<MenuItem
+						icon={PencilLine}
+						label="Fix song details"
+						onClick={() => setCorrectionSong(song)}
+					/>
+				)}
+				{(onRemove || queueIndex !== undefined) && (
+					<ContextMenu.Separator className="my-1 h-px bg-foreground/8" />
+				)}
+				{onRemove && (
+					<MenuItem icon={Trash2} label={removeLabel} onClick={onRemove} />
+				)}
+				{queueIndex !== undefined && (
+					<MenuItem
+						icon={Trash2}
+						label="Remove from queue"
+						onClick={() => removeFromQueueAt(queueIndex)}
+					/>
+				)}
+				{settings.developerMode && (
+					<>
+						<ContextMenu.Separator className="my-1 h-px bg-foreground/8" />
+						<ContextMenu.Group>
+							<ContextMenu.GroupLabel className="px-2.5 pt-1.5 pb-0.5 font-mono text-[10px] font-medium tracking-[0.18em] text-muted-foreground/70 uppercase select-none">
+								Developer
+							</ContextMenu.GroupLabel>
 							<MenuItem
-								icon={ListStart}
-								label="Play next"
-								onClick={() => {
-									playNext(song);
-								}}
+								icon={Languages}
+								label="Copy original title"
+								onClick={() =>
+									void copyText(
+										catalogSongDisplayTitle(
+											published,
+											"original",
+											settings.cleanTitles,
+										),
+										"Original title",
+									)
+								}
 							/>
 							<MenuItem
-								icon={ListPlus}
-								label="Add to queue"
-								onClick={() => {
-									addToQueue([song]);
-								}}
+								icon={FileText}
+								label="Copy raw title"
+								onClick={() => void copyText(song.title, "Raw title")}
 							/>
 							<MenuItem
-								icon={ListMusic}
-								label="Add to playlist"
-								onClick={() => setPlaylistSong(song)}
+								icon={Fingerprint}
+								label="Copy video ID"
+								onClick={() => void copyText(song.id, "Video ID")}
 							/>
-							{downloadEntry ? (
-								<MenuItem
-									icon={Trash2}
-									label="Remove download"
-									onClick={() => void removeDownloads([song.id])}
-								/>
-							) : downloadStatus &&
-								(downloadStatus.phase === "downloading" ||
-									downloadStatus.phase === "queued") ? (
-								<MenuItem
-									icon={CircleX}
-									label={
-										downloadStatus.phase === "downloading" &&
-										downloadStatus.progress !== null
-											? `Cancel download (${Math.round(downloadStatus.progress * 100)}%)`
-											: "Cancel download"
-									}
-									onClick={() => cancelDownload(song.id)}
-								/>
-							) : (
-								<MenuItem
-									icon={Download}
-									label={
-										downloadStatus?.phase === "error"
-											? "Retry download"
-											: "Download"
-									}
-									onClick={() => downloadSong(song)}
-								/>
-							)}
-							<ContextMenu.Separator className="my-1 h-px bg-foreground/8" />
-							{artistId && (
-								<MenuItem
-									icon={MicVocal}
-									label="Go to artist"
-									onClick={() => navigate(`/artist/${artistId}`)}
-								/>
-							)}
 							<MenuItem
-								icon={Share2}
-								label="Share song"
-								onClick={() => void shareSong(published)}
+								icon={ImageIcon}
+								label="Copy thumbnail URL"
+								onClick={() => void copyText(song.thumbnail, "Thumbnail URL")}
 							/>
-							{isVideoId(song.id) && (
-								<MenuItem
-									icon={PencilLine}
-									label="Fix song details"
-									onClick={() => setCorrectionSong(song)}
-								/>
-							)}
-							{(onRemove || queueIndex !== undefined) && (
-								<ContextMenu.Separator className="my-1 h-px bg-foreground/8" />
-							)}
-							{onRemove && (
-								<MenuItem
-									icon={Trash2}
-									label={removeLabel}
-									onClick={onRemove}
-								/>
-							)}
-							{queueIndex !== undefined && (
-								<MenuItem
-									icon={Trash2}
-									label="Remove from queue"
-									onClick={() => removeFromQueueAt(queueIndex)}
-								/>
-							)}
-							{settings.developerMode && (
-								<>
-									<ContextMenu.Separator className="my-1 h-px bg-foreground/8" />
-									<ContextMenu.Group>
-										<ContextMenu.GroupLabel className="px-2.5 pt-1.5 pb-0.5 font-mono text-[10px] font-medium tracking-[0.18em] text-muted-foreground/70 uppercase select-none">
-											Developer
-										</ContextMenu.GroupLabel>
-										<MenuItem
-											icon={Languages}
-											label="Copy original title"
-											onClick={() =>
-												void copyText(
-													catalogSongDisplayTitle(
-														published,
-														"original",
-														settings.cleanTitles,
-													),
-													"Original title",
-												)
-											}
-										/>
-										<MenuItem
-											icon={FileText}
-											label="Copy raw title"
-											onClick={() => void copyText(song.title, "Raw title")}
-										/>
-										<MenuItem
-											icon={Fingerprint}
-											label="Copy video ID"
-											onClick={() => void copyText(song.id, "Video ID")}
-										/>
-										<MenuItem
-											icon={ImageIcon}
-											label="Copy thumbnail URL"
-											onClick={() =>
-												void copyText(song.thumbnail, "Thumbnail URL")
-											}
-										/>
-										<MenuItem
-											icon={Braces}
-											label="Copy song data"
-											onClick={() =>
-												void copySongData(
-													song,
-													settings,
-													currentSong?.id === song.id ? playerDuration : 0,
-												)
-											}
-										/>
-									</ContextMenu.Group>
-								</>
-							)}
-						</ContextMenu.Popup>
-					</ContextMenu.Positioner>
-				</ContextMenu.Portal>
-			</ContextMenu.Root>
+							<MenuItem
+								icon={Braces}
+								label="Copy song data"
+								onClick={() =>
+									void copySongData(
+										song,
+										settings,
+										currentSong?.id === song.id ? playerDuration : 0,
+									)
+								}
+							/>
+						</ContextMenu.Group>
+					</>
+				)}
+			</MediaContextMenu>
 			<AddToPlaylistDialog
 				onOpenChange={(open) => {
 					if (!open) setPlaylistSong(null);

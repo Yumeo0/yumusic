@@ -60,7 +60,7 @@ impl DownloadStore {
 	}
 }
 
-const DOWNLOADS_DIR: &str = "downloads";
+pub(crate) const DOWNLOADS_DIR: &str = "downloads";
 const AUDIO_DIR: &str = "audio";
 const TEMP_DIR: &str = "tmp";
 const INDEX_FILE: &str = "index.json";
@@ -181,7 +181,7 @@ impl Drop for IndexTransaction<'_> {
 	}
 }
 
-fn operation_id() -> String {
+pub(crate) fn operation_id() -> String {
 	static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 	format!(
 		"{}-{}-{}",

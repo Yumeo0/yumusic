@@ -1,7 +1,11 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
 import type { Song } from "@/lib/music/song";
-import { readFreshPlaylistView } from "@/lib/stores/playlist-cache";
+import {
+	playlistRevision,
+	readFreshPlaylistView,
+	writePlaylistView,
+} from "@/lib/stores/playlist-cache";
 import {
 	getSettings,
 	subscribeToSettings,
@@ -16,6 +20,7 @@ import { getPlaybackStream } from "@/lib/youtube/playback-stream";
 import { loadPlaylistView } from "@/lib/youtube/playlist-data";
 import { rememberSongDescription } from "@/lib/youtube/song-description";
 import { canonicalPlaylistId } from "../youtube/playlist-id";
+import { playlistCovers, reconcileArtwork, saveArtwork } from "./artwork";
 
 /**
  * Download manager: saves songs as audio files in the app's data directory
@@ -61,6 +66,7 @@ interface PlaylistJob {
 	controller: AbortController;
 	seen: Set<string>;
 	progress: PlaylistDownloadJob;
+	pendingArtwork: number;
 }
 
 interface DownloadTask {
@@ -189,6 +195,12 @@ export function hydrateDownloads(): Promise<boolean> {
 	return hydratePromise;
 }
 
+/** Start the index immediately, then repair missing covers without delaying playback. */
+export async function restoreDownloads() {
+	if ((await hydrateDownloads()) && globalThis.navigator?.onLine !== false)
+		await reconcileArtwork(entries);
+}
+
 interface QueueItem {
 	song: Song;
 	jobs: Set<PlaylistJob>;
@@ -221,7 +233,12 @@ let unwatchSettings: (() => void) | undefined;
 
 function finishJobIfReady(job: PlaylistJob) {
 	const { discovering, done, total } = job.progress;
-	if (!discovering && done === total && jobs.get(job.id) === job)
+	if (
+		!discovering &&
+		done === total &&
+		!job.pendingArtwork &&
+		jobs.get(job.id) === job
+	)
 		jobs.delete(job.id);
 }
 
@@ -394,6 +411,7 @@ async function runDownload(
 
 		token = await invoke<string>("download_begin", { songId: song.id, ext });
 		signal.throwIfAborted();
+		const artwork = saveArtwork([enriched.thumbnail]);
 
 		reader = audio.getReader();
 		let pending: Uint8Array[] = [];
@@ -443,6 +461,7 @@ async function runDownload(
 		signal.throwIfAborted();
 		await flush();
 		await pendingWrite;
+		await artwork;
 		signal.throwIfAborted();
 
 		const entry = await invoke<DownloadEntry>("download_finish", {
@@ -510,21 +529,36 @@ function startJob(
 		id,
 		controller: new AbortController(),
 		seen: new Set<string>(),
+		pendingArtwork: 0,
 		progress: { title, done: 0, failed: 0, total: 0, discovering },
 	};
 	jobs.set(id, job);
 	return job;
 }
 
-function queuePlaylistTracks(job: PlaylistJob, songs: readonly Song[]) {
+function queuePlaylistTracks(
+	job: PlaylistJob,
+	songs: readonly Song[],
+	covers: (string | null | undefined)[] = [],
+) {
 	if (job.controller.signal.aborted) return;
 	let { total, done } = job.progress;
 	for (const song of songs) {
 		if (job.seen.has(song.id) || removing.has(song.id)) continue;
 		job.seen.add(song.id);
 		total++;
-		if (entries.has(song.id)) done++;
-		else enqueue(song).jobs.add(job);
+		if (entries.has(song.id)) {
+			done++;
+			covers.push(song.thumbnail);
+		} else enqueue(song).jobs.add(job);
+	}
+	if (covers.some(Boolean)) {
+		job.pendingArtwork++;
+		void saveArtwork(covers).finally(() => {
+			job.pendingArtwork--;
+			finishJobIfReady(job);
+			emit();
+		});
 	}
 	job.progress = { ...job.progress, done, total };
 	finishJobIfReady(job);
@@ -541,26 +575,35 @@ function downloadPlaylist(
 	title: string,
 	songs?: Song[],
 	complete = songs !== undefined,
+	thumbnail?: string | null,
 ) {
 	if (jobs.has(id)) return;
 	const cached = songs === undefined ? readFreshPlaylistView(id) : null;
 	const known = songs ?? cached?.songs ?? [];
 	const job = startJob(id, title, !complete && !cached);
-	queuePlaylistTracks(job, known);
+	queuePlaylistTracks(job, known, [
+		thumbnail,
+		cached?.thumbnail,
+		...playlistCovers(new Set([id])),
+	]);
 	if (!job.progress.discovering) {
 		if (!known.length) showToast("Playlist is empty");
 		return;
 	}
 	void (async () => {
 		const { signal } = job.controller;
+		const revision = playlistRevision(id);
 		try {
 			const view = await loadPlaylistView(id, {
 				signal,
-				onFirstPage: (first) => queuePlaylistTracks(job, first.songs),
+				onFirstPage: (first) =>
+					queuePlaylistTracks(job, first.songs, [first.thumbnail]),
 				onContinuation: (batch) => queuePlaylistTracks(job, batch),
 			});
 			if (signal.aborted) return;
 			if (!view) throw new Error("Could not load playlist");
+			if (playlistRevision(id) === revision)
+				writePlaylistView(id, view, { keepComplete: true });
 			if (!view.complete) showToast("Could not load the rest of the playlist");
 			else if (!job.seen.size) showToast("Playlist is empty");
 		} catch (error) {
@@ -605,6 +648,7 @@ export function togglePlaylistDownload(
 	title: string,
 	songs?: Song[],
 	complete?: boolean,
+	thumbnail?: string | null,
 ) {
 	if (!isTauri()) return;
 	const { downloadedPlaylists } = getSettings();
@@ -616,7 +660,7 @@ export function togglePlaylistDownload(
 	updateSettings({
 		downloadedPlaylists: [...downloadedPlaylists, canonicalId],
 	});
-	downloadPlaylist(canonicalId, title, songs, complete);
+	downloadPlaylist(canonicalId, title, songs, complete, thumbnail);
 }
 
 /**
@@ -631,11 +675,20 @@ export async function syncDownloadedPlaylist(
 	id: string,
 	title: string,
 	songs: Song[],
+	thumbnail?: string | null,
 ) {
-	if (!isTauri() || songs.length === 0 || !isPlaylistDownloaded(id)) return;
+	if (!isTauri() || !isPlaylistDownloaded(id)) return;
 	if (!(await hydrateDownloads()) || !isPlaylistDownloaded(id)) return;
 	const canonicalId = canonicalPlaylistId(id);
 	const currentJob = jobs.get(canonicalId);
+	if (!currentJob && globalThis.navigator?.onLine !== false) {
+		void saveArtwork([
+			thumbnail,
+			...songs
+				.filter((song) => entries.has(song.id))
+				.map((song) => song.thumbnail),
+		]);
+	}
 	const missing = songs.filter(
 		(song) =>
 			!entries.has(song.id) &&

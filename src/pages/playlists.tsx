@@ -34,6 +34,7 @@ import { SongRowHover, SongRowRating } from "@/components/song/song-row-hover";
 import { SongTitle } from "@/components/song/song-title";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useMediaMenuCard } from "@/components/ui/media-context-menu";
 import { usePlayer, usePlayerControls } from "@/contexts/player-context";
 import {
 	playlistDownloadLabel,
@@ -43,6 +44,7 @@ import {
 	usePlaylistDownloadJob,
 } from "@/lib/downloads/downloads";
 import type { PlaylistTrack } from "@/lib/music/playlist";
+import { createPlaylistSearch } from "@/lib/music/playlist-search";
 import type { Song } from "@/lib/music/song";
 import { useCatalogSongs } from "@/lib/music/use-catalog-track";
 import { shuffleFrom } from "@/lib/player/shuffle";
@@ -158,6 +160,7 @@ function PlaylistDetailsView({
 	const navigate = useNavigate();
 	const { play, playQueue, addToQueue, currentSong } = usePlayer();
 	const { isPlaying } = usePlayerControls();
+	const showRowRatings = !useMediaMenuCard();
 	const onDelete = useCallback(
 		() => navigate("/playlists", { replace: true }),
 		[navigate],
@@ -188,25 +191,17 @@ function PlaylistDetailsView({
 		() => orderTracks(tracks, sort, displayTitle, displayedSongs),
 		[tracks, sort, displayTitle, displayedSongs],
 	);
-	const visible = useMemo(() => {
-		if (!query) return ordered;
-		return ordered.filter(({ index }) => {
-			const song = displayedSongs[index];
-			return [
-				displayTitle(song),
-				song.title,
-				song.artist,
-				...(song.alternativeTitles ?? []),
-				...(song.artists ?? []).flatMap((a) => [
-					a.name,
-					a.canonicalName,
-					...(a.alternativeNames ?? []),
-				]),
-			]
-				.filter(Boolean)
-				.some((text) => text?.toLowerCase().includes(query));
-		});
-	}, [displayTitle, displayedSongs, ordered, query]);
+	const matches = useMemo(
+		() => createPlaylistSearch(displayTitle),
+		[displayTitle],
+	);
+	const visible = useMemo(
+		() =>
+			query
+				? ordered.filter(({ index }) => matches(displayedSongs[index], query))
+				: ordered,
+		[displayedSongs, matches, ordered, query],
+	);
 	const getRowKey = useCallback(
 		(index: number) => visible[index].key,
 		[visible],
@@ -326,6 +321,7 @@ function PlaylistDetailsView({
 									playlist.title,
 									songs,
 									playlist.complete,
+									playlist.thumbnail,
 								)
 							}
 							title={
@@ -604,6 +600,7 @@ function PlaylistDetailsView({
 								onQueue={addToQueue}
 								onRemove={playlist.editable ? removeSong : undefined}
 								position={i}
+								showRowRatings={showRowRatings}
 								song={song}
 							/>
 						);
@@ -651,6 +648,7 @@ const PlaylistTrackRow = memo(function PlaylistTrackRow({
 	isCurrent,
 	isPlaying,
 	editable,
+	showRowRatings,
 	onPlay,
 	onQueue,
 	onRemove,
@@ -667,6 +665,7 @@ const PlaylistTrackRow = memo(function PlaylistTrackRow({
 	isCurrent: boolean;
 	isPlaying: boolean;
 	editable: boolean;
+	showRowRatings: boolean;
 	onPlay: (position: number) => void;
 	onQueue: (songs: Song[]) => void;
 	onRemove?: (song: PlaylistTrack, index: number) => void;
@@ -677,7 +676,7 @@ const PlaylistTrackRow = memo(function PlaylistTrackRow({
 			song={displaySong}
 		>
 			<SwipeToQueue onQueue={() => onQueue([displaySong])} song={displaySong}>
-				<SongRowHover songId={displaySong.id}>
+				<SongRowHover songId={showRowRatings ? displaySong.id : undefined}>
 					<div
 						className={cn(
 							"flex items-center gap-3 rounded-lg px-4 py-2 sm:px-2.5",
@@ -728,7 +727,7 @@ const PlaylistTrackRow = memo(function PlaylistTrackRow({
 								>
 									<SongTitle song={displaySong} />
 								</h3>
-								<p className="text-xs wrap-anywhere text-muted-foreground">
+								<p className="truncate text-xs text-muted-foreground">
 									<ArtistLinks song={displaySong} />
 								</p>
 							</div>
@@ -737,7 +736,7 @@ const PlaylistTrackRow = memo(function PlaylistTrackRow({
 						{/* Downloaded marker + rating + duration */}
 						<div className="flex shrink-0 items-center gap-2 pr-2">
 							<DownloadedBadge songId={displaySong.id} />
-							<SongRowRating songId={displaySong.id} />
+							{showRowRatings && <SongRowRating songId={displaySong.id} />}
 							<span className="font-mono text-xs text-muted-foreground/70 tabular-nums">
 								{displaySong.duration}
 							</span>

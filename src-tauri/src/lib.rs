@@ -1,6 +1,7 @@
 #[cfg(target_os = "android")]
 mod android_activity;
 mod discord;
+mod download_artwork;
 mod downloads;
 mod haptics;
 mod http_client;
@@ -12,13 +13,12 @@ mod po_token;
 mod proxy;
 mod session_window;
 mod sync_oauth;
-mod youtube_session;
 #[cfg(desktop)]
 mod wrapped_audio;
 #[cfg(target_os = "android")]
 mod wrapped_share;
+mod youtube_session;
 
-#[cfg(any(desktop, all(debug_assertions, feature = "mcp-bridge")))]
 use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -86,6 +86,9 @@ pub fn run() {
 		.manage(downloads::DownloadStore::default())
 		.manage(sync_oauth::SyncOAuth::default())
 		.setup(|app| {
+			if let Ok(data) = app.path().app_data_dir() {
+				app.manage(download_artwork::ArtworkStore::new(data));
+			}
 			#[cfg(all(debug_assertions, feature = "mcp-bridge"))]
 			app.add_capability(
 				tauri::ipc::CapabilityBuilder::new("mcp-bridge-development")
@@ -155,6 +158,7 @@ pub fn run() {
 			youtube_session::logout,
 			discord::set_discord_activity,
 			discord::clear_discord_activity,
+			download_artwork::download_artwork,
 			downloads::download_begin,
 			downloads::download_append,
 			downloads::download_finish,

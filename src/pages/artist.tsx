@@ -26,6 +26,7 @@ import { SongRowHover, SongRowRating } from "@/components/song/song-row-hover";
 import { SongTitle } from "@/components/song/song-title";
 import { Alert, AlertAction, AlertTitle } from "@/components/ui/alert";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { useMediaMenuCard } from "@/components/ui/media-context-menu";
 import { usePlayer, usePlayerControls } from "@/contexts/player-context";
 import {
 	catalogArtistNeedsEnrichment,
@@ -578,6 +579,7 @@ function ArtistSongRows({
 	const { playQueue, addToQueue, currentSong } = usePlayer();
 	const { isPlaying } = usePlayerControls();
 	const versions = useSongVersionReplacements();
+	const showRowRatings = !useMediaMenuCard();
 
 	function renderSong(index: number) {
 		const source = songs[index];
@@ -587,7 +589,7 @@ function ArtistSongRows({
 		return (
 			<SongContextMenu key={`${song.id ?? "artist-song"}-${index}`} song={song}>
 				<SwipeToQueue onQueue={() => addToQueue([song])} song={song}>
-					<SongRowHover songId={song.id}>
+					<SongRowHover songId={showRowRatings ? song.id : undefined}>
 						<div
 							className={cn(
 								"flex items-center gap-3 rounded-lg px-2.5 py-2",
@@ -640,7 +642,7 @@ function ArtistSongRows({
 							</button>
 							<div className="flex shrink-0 items-center gap-2 pr-2">
 								<DownloadedBadge songId={song.id} />
-								<SongRowRating songId={song.id} />
+								{showRowRatings && <SongRowRating songId={song.id} />}
 								<span className="font-mono text-xs text-muted-foreground/70 tabular-nums">
 									{song.duration}
 								</span>

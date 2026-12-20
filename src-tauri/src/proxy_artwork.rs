@@ -2,14 +2,18 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::download_artwork::ArtworkStore;
 use tauri::http::{HeaderMap, Method, Request, Response, StatusCode};
 
 /// Artwork CDN hosts. Upstream throttles these aggressively (429), so their
 /// GETs are paced, retried with backoff and cooled down individually.
-fn is_artwork_host(host: &str) -> bool {
-	host.ends_with("ytimg.com")
-		|| host.ends_with("googleusercontent.com")
-		|| host.ends_with("ggpht.com")
+pub(crate) fn is_artwork_host(host: &str) -> bool {
+	host == "ytimg.l.google.com"
+		|| ["ytimg.com", "googleusercontent.com", "ggpht.com"]
+			.iter()
+			.any(|suffix| {
+				host == *suffix || host.strip_suffix(suffix).is_some_and(|s| s.ends_with('.'))
+			})
 }
 
 /// Max concurrent upstream artwork fetches: turns the webview's parallel
@@ -152,6 +156,7 @@ pub(super) async fn serve<F>(
 	request: &Request<Vec<u8>>,
 	host: &str,
 	target: &str,
+	downloads: Option<&ArtworkStore>,
 	prepare: impl AsyncFnOnce() -> Result<F, String>,
 ) -> Result<Response<bytes::Bytes>, String>
 where
@@ -165,6 +170,15 @@ where
 	}
 	let paced = cacheable && is_artwork_host(host);
 	let permit = if paced {
+		if let Some(response) = downloads.and_then(|covers| covers.load(target)) {
+			store(
+				target.to_owned(),
+				response.headers(),
+				response.body(),
+				IMAGE_FRESHNESS_FALLBACK,
+			);
+			return Ok(response);
+		}
 		let Some(permit) = acquire(target).await? else {
 			let mut response = Response::new(bytes::Bytes::new());
 			*response.status_mut() = StatusCode::TOO_MANY_REQUESTS;
@@ -194,6 +208,25 @@ where
 		);
 	}
 	Ok(response)
+}
+
+/// Explicit downloads share the proxy's memory cache, CDN pacing and retry budget.
+pub(crate) async fn download(url: &tauri::Url) -> Result<Option<bytes::Bytes>, String> {
+	let response = serve(
+		&Request::new(Vec::new()),
+		url.host_str().unwrap_or_default(),
+		url.as_str(),
+		None,
+		async || {
+			let client = super::client().await?;
+			Ok(|| client.get(url.clone()))
+		},
+	)
+	.await?;
+	Ok(
+		(response.status() == StatusCode::OK && is_image_response(response.headers()))
+			.then(|| response.into_body()),
+	)
 }
 
 /// Pacing state for artwork fetches: a global pause window when upstream
@@ -345,6 +378,82 @@ fn store(target: String, headers: &HeaderMap, bytes: &bytes::Bytes, freshness: D
 mod tests {
 	use super::*;
 
+	#[cfg(desktop)]
+	#[test]
+	fn downloaded_artwork_survives_a_cold_proxy_at_every_display_size() {
+		let data = tempfile::tempdir().unwrap();
+		let playlist = "https://lh3.googleusercontent.com/offline-playlist=w544-h544-l90-rj";
+		let track = "https://i.ytimg.com/vi/offline-song/maxresdefault.jpg?sqp=original";
+		let jpeg = b"\xff\xd8\xffcover\xff\xd9";
+		let png = b"\x89PNG\r\n\x1a\nartwork";
+		for (url, content, mime) in [
+			(playlist, jpeg.as_slice(), "image/jpeg"),
+			(track, png.as_slice(), "image/png"),
+		] {
+			let mut headers = HeaderMap::new();
+			headers.insert("content-type", mime.parse().unwrap());
+			store(
+				url.to_owned(),
+				&headers,
+				&bytes::Bytes::from_static(content),
+				Duration::from_secs(60),
+			);
+		}
+		tauri::async_runtime::block_on(async {
+			let dir = data.path().to_owned();
+			ArtworkStore::new(dir.clone())
+				.sync(vec![playlist.into(), track.into()], true)
+				.await
+				.unwrap();
+			{
+				let mut cache = image_cache().lock().unwrap();
+				for url in [playlist, track] {
+					let image = cache.entries.remove(url).unwrap();
+					cache.total_bytes -= image.body.len();
+				}
+			}
+			let restarted = ArtworkStore::new(dir);
+			// Invalid upstream headers make any network attempt fail before sending.
+			for (path, content, mime) in [
+				(
+					"offline-playlist=w384-h384-l90-rj?__host=lh3.googleusercontent.com",
+					jpeg.as_slice(),
+					"image/jpeg",
+				),
+				(
+					"offline-playlist=w96-h96-l90-rj?__host=lh3.googleusercontent.com",
+					jpeg.as_slice(),
+					"image/jpeg",
+				),
+				(
+					"vi/offline-song/mqdefault.jpg?sqp=smaller&__host=i.ytimg.com",
+					png.as_slice(),
+					"image/png",
+				),
+				(
+					"vi/offline-song/maxresdefault.jpg?sqp=original&__host=i.ytimg.com",
+					png.as_slice(),
+					"image/png",
+				),
+			] {
+				let request = Request::builder()
+					.uri(format!("http://proxy.localhost/{path}"))
+					.header("x-proxy-headers", "offline")
+					.header("origin", "http://tauri.localhost")
+					.body(Vec::new())
+					.unwrap();
+				let response = super::super::process_with_cors(request, Some(&restarted)).await;
+				assert_eq!(response.status(), StatusCode::OK);
+				assert_eq!(response.headers()["content-type"], mime);
+				assert_eq!(
+					response.headers()["access-control-allow-origin"],
+					"http://tauri.localhost"
+				);
+				assert_eq!(response.body(), content);
+			}
+		});
+	}
+
 	#[test]
 	fn cached_artwork_supports_etags_and_never_answers_range_requests() {
 		let target = "https://i.ytimg.com/artwork-cache-test";
@@ -361,7 +470,7 @@ mod tests {
 			let upstream = async || -> Result<fn() -> reqwest::RequestBuilder, String> {
 				Err("needs upstream".to_owned())
 			};
-			let response = serve(&request, "i.ytimg.com", target, upstream)
+			let response = serve(&request, "i.ytimg.com", target, None, upstream)
 				.await
 				.unwrap();
 			assert_eq!(response.status(), StatusCode::OK);
@@ -370,7 +479,7 @@ mod tests {
 				.header("if-none-match", "\"test-cover\"")
 				.body(Vec::new())
 				.unwrap();
-			let response = serve(&request, "i.ytimg.com", target, upstream)
+			let response = serve(&request, "i.ytimg.com", target, None, upstream)
 				.await
 				.unwrap();
 			assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
@@ -380,7 +489,7 @@ mod tests {
 				.body(Vec::new())
 				.unwrap();
 			assert_eq!(
-				serve(&request, "i.ytimg.com", target, upstream)
+				serve(&request, "i.ytimg.com", target, None, upstream)
 					.await
 					.unwrap_err(),
 				"needs upstream"

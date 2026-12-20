@@ -1,5 +1,10 @@
 import { expect, mock, spyOn, test } from "bun:test";
 import type { Song } from "../music/song";
+import {
+	readPlaylistView,
+	writeLibraryCache,
+	writePlaylistView,
+} from "../stores/playlist-cache";
 import { getSettings, updateSettings } from "../stores/settings";
 import * as playback from "../youtube/playback-stream";
 import * as playlist from "../youtube/playlist-data";
@@ -10,6 +15,7 @@ import {
 	downloadSong,
 	getDownloadEntry,
 	removeDownloads,
+	restoreDownloads,
 	stopPlaylistDownload,
 	syncDownloadedPlaylist,
 	togglePlaylistDownload,
@@ -89,8 +95,11 @@ test("a playlist visit waits for the shared download index before deciding which
 function downloadFixture(
 	parallelDownloads: number,
 	waitForWrite?: (data: string) => Promise<void>,
+	saveCover?: (urls: string[]) => Promise<void>,
 ) {
-	let settings = JSON.stringify({ parallelDownloads });
+	const storage = new Map([
+		["yumusic:settings:v1", JSON.stringify({ parallelDownloads })],
+	]);
 	const streams = new Map<
 		string,
 		ReadableStreamDefaultController<Uint8Array>
@@ -99,11 +108,21 @@ function downloadFixture(
 	const commands = mock(
 		async (
 			command: string,
-			args: { songId?: string; token?: string; data?: string; ids?: string[] },
+			args: {
+				songId?: string;
+				token?: string;
+				data?: string;
+				ids?: string[];
+				urls?: string[];
+				reconcile?: boolean;
+				metadata?: { thumbnail: string | null };
+			},
 		) => {
 			switch (command) {
 				case "downloads_list":
 					return [];
+				case "download_artwork":
+					return saveCover?.(args.urls ?? []);
 				case "download_begin":
 					if (!args.songId) throw new Error("Missing song");
 					transfers.set(args.songId, []);
@@ -114,7 +133,12 @@ function downloadFixture(
 					await waitForWrite?.(args.data);
 					return undefined;
 				case "download_finish":
-					return { id: args.token, path: `${args.token}.webm`, size: 1 };
+					return {
+						...args.metadata,
+						id: args.token,
+						path: `${args.token}.webm`,
+						size: 1,
+					};
 				case "download_abort":
 					return undefined;
 				case "downloads_remove":
@@ -133,11 +157,9 @@ function downloadFixture(
 		isTauri: true,
 		window: fakeWindow,
 		localStorage: {
-			getItem: (key: string) =>
-				key === "yumusic:settings:v1" ? settings : null,
-			setItem: (_: string, value: string) => {
-				settings = value;
-			},
+			getItem: (key: string) => storage.get(key) ?? null,
+			setItem: (key: string, value: string) => storage.set(key, value),
+			removeItem: (key: string) => storage.delete(key),
 		},
 	};
 	const descriptors = Object.keys(globals).map(
@@ -171,6 +193,10 @@ function downloadFixture(
 	);
 	return {
 		commands,
+		artwork: () =>
+			commands.mock.calls
+				.filter(([name]) => name === "download_artwork")
+				.map(([, args]) => args),
 		prepared,
 		streams,
 		transfers,
@@ -257,7 +283,7 @@ test("downloads from the first playlist page and deduplicates tracks shared acro
 	const page = {
 		title: "Playlist",
 		subtitle: "",
-		thumbnail: null,
+		thumbnail: "https://lh3.googleusercontent.com/first-page=s96",
 		editable: false,
 		songs: [first, shared],
 		complete: false,
@@ -300,10 +326,97 @@ test("downloads from the first playlist page and deduplicates tracks shared acro
 			second.id,
 		]);
 		expect(load).toHaveBeenCalledTimes(1);
+		expect(readPlaylistView("VLPLfirst-page")?.data.songs).toHaveLength(4);
+		expect(fixture.artwork()).toEqual([
+			{
+				reconcile: false,
+				urls: ["https://lh3.googleusercontent.com/first-page=w544-h544-l90-rj"],
+			},
+		]);
 	} finally {
 		continuation.resolve();
 		for (const song of [first, second, shared]) cancelDownload(song.id);
 		load.mockRestore();
+		fixture.restore();
+	}
+});
+
+test("saves the playlist and track covers during download, and repairs old downloads without fetching audio", async () => {
+	const ready = Promise.withResolvers<void>();
+	const fixture = downloadFixture(1, undefined, () => ready.promise);
+	const song = {
+		...track("offcover001"),
+		thumbnail: "https://i.ytimg.com/vi/offcover001/hqdefault.jpg",
+	};
+	const library = "https://lh3.googleusercontent.com/library=w544-h544-l90-rj";
+	const header = "https://lh3.googleusercontent.com/detail=w544-h544-l90-rj";
+	const id = "PLoffline";
+	try {
+		writeLibraryCache([
+			{ id: `VL${id}`, title: "Offline", subtitle: "", thumbnail: library },
+			{
+				id: "PLother",
+				title: "Other",
+				subtitle: "",
+				thumbnail: "https://lh3.googleusercontent.com/other",
+			},
+		]);
+		writePlaylistView(id, {
+			title: "Offline",
+			subtitle: "",
+			thumbnail: header,
+			songs: [song],
+			complete: true,
+			editable: false,
+		});
+		togglePlaylistDownload(id, "Offline", [song], true, header);
+		await until(() => fixture.transfers.has(song.id));
+		fixture.streams.get(song.id)?.close();
+		await new Promise<void>((resolve) => setTimeout(resolve, 0));
+		expect(getDownloadEntry(song.id)).toBeUndefined();
+		expect(fixture.artwork()).toEqual([
+			{
+				urls: [header, library],
+				reconcile: false,
+			},
+			{
+				urls: [song.thumbnail],
+				reconcile: false,
+			},
+		]);
+		ready.resolve();
+		await until(() => !!getDownloadEntry(song.id));
+		await restoreDownloads();
+		const repair = fixture.artwork().find((args) => args.reconcile);
+		expect(repair?.urls).toEqual([library, header, song.thumbnail]);
+		expect(fixture.prepared).toHaveBeenCalledTimes(1);
+	} finally {
+		ready.resolve();
+		stopPlaylistDownload(id);
+		cancelDownload(song.id);
+		fixture.restore();
+	}
+});
+
+test("a failed artwork request still commits playable audio", async () => {
+	const fixture = downloadFixture(1, undefined, async () => {
+		throw new Error("offline");
+	});
+	const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+	const song = {
+		...track("offcover002"),
+		thumbnail: "https://lh3.googleusercontent.com/unavailable",
+	};
+	try {
+		downloadSong(song);
+		await until(() => fixture.transfers.has(song.id));
+		fixture.streams.get(song.id)?.close();
+		await until(() => !!getDownloadEntry(song.id));
+		expect(getDownloadEntry(song.id)?.thumbnail).toBe(song.thumbnail);
+		expect(warn).toHaveBeenCalled();
+	} finally {
+		cancelDownload(song.id);
+		warn.mockRestore();
 		fixture.restore();
 	}
 });

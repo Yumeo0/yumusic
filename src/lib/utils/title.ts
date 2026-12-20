@@ -821,6 +821,7 @@ export function formatTitleParts(
 	// Cover evidence is read from the raw title: credit extraction removes
 	// the very marker ("【covered by …】") the flavor-bracket strip keys on.
 	const coverContext = COVER_CONTEXT.test(title);
+	let unchangedTitle: string | undefined;
 	if (clean) {
 		coverArtists = extractCoverArtists(title, artist);
 		const extracted = extractCredits(title);
@@ -843,15 +844,21 @@ export function formatTitleParts(
 		// "Bao - girls like me don't cry (cover)": shed an artist prefix
 		// before the cover cleanup would mistake the song for the performer
 		// ("Song - Performer (cover)" shape).
-		title = stripArtistPrefix(title, artist, credits);
-		title = cleanUpTitle(title, coverContext);
-		title = stripArtistPrefix(title, artist, credits);
+		const stripped = stripArtistPrefix(title, artist, credits);
+		const cleaned = cleanUpTitle(stripped, coverContext);
+		// Plain titles need only one pass. A removed credit or decoration
+		// can expose another prefix, and a feature can hide a noisy tail.
+		if (stripped === title && cleaned === title) unchangedTitle = title;
+		else title = stripArtistPrefix(cleaned, artist, credits);
 		title = stripArtistSuffix(title, artist);
 	}
 	// Re-clean the main title: noise hidden behind the feat tail
 	// ("HOP HOP (Music Video) - ft. X") only becomes a tail after the split.
 	const split = splitFeaturedTitle(title);
-	const main = clean ? cleanUpTitle(split.main, coverContext) : split.main;
+	const main =
+		clean && split.main !== unchangedTitle
+			? cleanUpTitle(split.main, coverContext)
+			: split.main;
 	let displayMain = main;
 	if (video?.translation) {
 		if (mode === "original") displayMain = video.original;
@@ -1556,6 +1563,7 @@ const BRACKET_PAIRS: Record<string, string> = {
 	"≪": "≫",
 };
 const ANY_BRACKET = /[()（）[\]{}【】『「〈≪』」〉≫]/;
+const CLOSING_BRACKETS = new Set(Object.values(BRACKET_PAIRS));
 
 /** Yields every bracket group (outermost and nested) of the title. */
 function* bracketSegments(title: string): Generator<{
@@ -1563,12 +1571,13 @@ function* bracketSegments(title: string): Generator<{
 	start: number;
 	end: number;
 }> {
+	if (!ANY_BRACKET.test(title)) return;
 	const stack: Array<{ open: string; start: number }> = [];
 	for (let i = 0; i < title.length; i++) {
 		const ch = title[i];
 		if (BRACKET_PAIRS[ch] !== undefined) {
 			stack.push({ open: ch, start: i });
-		} else if (stack.length > 0 && Object.values(BRACKET_PAIRS).includes(ch)) {
+		} else if (stack.length > 0 && CLOSING_BRACKETS.has(ch)) {
 			const top = stack.pop();
 			if (top && BRACKET_PAIRS[top.open] === ch) {
 				yield {

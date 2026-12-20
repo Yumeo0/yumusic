@@ -145,6 +145,10 @@ function createCatalogBrowseQueue() {
 
 	function enqueue(targets: CatalogBrowseTarget[]) {
 		let added = false;
+		// Each priority can scan forward once per batch. These live iterators
+		// skip evicted entries and see songs promoted to playback priority.
+		const channels = pending.entries();
+		const browse = pending.entries();
 		for (const target of targets) {
 			const key = targetKey(target);
 			if (!key) continue;
@@ -156,12 +160,13 @@ function createCatalogBrowseQueue() {
 				if ((recent.get(key) ?? 0) > Date.now()) continue;
 				if (pending.size >= maxPending) {
 					if (!("videoId" in target)) continue;
-					const oldestBrowse = [...pending].find(
-						([, { target: queued }]) =>
-							"channelId" in queued || (playback && !queued.playback),
-					);
-					if (!oldestBrowse) continue;
-					pending.delete(oldestBrowse[0]);
+					for (const [id, { target: queued }] of playback ? browse : channels) {
+						if ("channelId" in queued || (playback && !queued.playback)) {
+							pending.delete(id);
+							break;
+						}
+					}
+					if (pending.size >= maxPending) continue;
 				}
 			}
 			pending.set(key, { target, attempts: 0, readyAt: 0 });
@@ -201,12 +206,13 @@ function createCatalogBrowseQueue() {
 			while (pending.size && owner && !controller.signal.aborted) {
 				const now = Date.now();
 				const pausedUntil = catalogContributionResumeAt();
-				const queue = [...pending].map(([key, item]) => ({
-					key,
-					item,
-					readyAt: Math.max(item.readyAt, pausedUntil),
-				}));
-				const ready = queue.filter(({ readyAt }) => readyAt <= now);
+				const ready = [];
+				let earliest = Infinity;
+				for (const [key, item] of pending) {
+					const readyAt = Math.max(item.readyAt, pausedUntil);
+					if (readyAt <= now) ready.push({ key, item });
+					else earliest = Math.min(earliest, readyAt);
+				}
 				const next =
 					ready.find(
 						({ item: { target } }) => "videoId" in target && target.playback,
@@ -218,37 +224,46 @@ function createCatalogBrowseQueue() {
 					ready.find(({ item: { target } }) => "videoId" in target) ??
 					ready[0];
 				if (!next) {
-					schedule(Math.min(...queue.map(({ readyAt }) => readyAt)));
+					schedule(earliest);
 					return;
 				}
 				const { target } = next.item;
 				const track =
 					"videoId" in target ? cachedCatalogTrack(target.videoId) : undefined;
 				if (track && !catalogNeedsEnrichment(track)) {
-					pending.delete(next.key);
+					// A restored queue can contain many already completed songs.
+					// Remove them together, leaving paused and retrying jobs alone.
+					for (const { key, item } of ready) {
+						if (
+							key === next.key ||
+							("videoId" in item.target &&
+								!catalogNeedsEnrichment(
+									cachedCatalogTrack(item.target.videoId),
+								))
+						)
+							pending.delete(key);
+					}
 					persist();
 					publishQueue();
 					continue;
 				}
 				const submittingOwner: string = owner;
 				const { signal } = controller;
-				const videos =
-					"videoId" in target && !target.playback
-						? [
-								{ ...next, videoId: target.videoId },
-								...ready.flatMap((job) => {
-									const candidate = job.item.target;
-									return job !== next &&
-										"videoId" in candidate &&
-										!candidate.playback &&
-										catalogNeedsEnrichment(
-											cachedCatalogTrack(candidate.videoId),
-										)
-										? [{ ...job, videoId: candidate.videoId }]
-										: [];
-								}),
-							].slice(0, CATALOG_SUBMISSION_BATCH_SIZE)
-						: [];
+				const videos = [];
+				if ("videoId" in target && !target.playback) {
+					videos.push({ ...next, videoId: target.videoId });
+					for (const job of ready) {
+						if (videos.length >= CATALOG_SUBMISSION_BATCH_SIZE) break;
+						const candidate = job.item.target;
+						if (
+							job !== next &&
+							"videoId" in candidate &&
+							!candidate.playback &&
+							catalogNeedsEnrichment(cachedCatalogTrack(candidate.videoId))
+						)
+							videos.push({ ...job, videoId: candidate.videoId });
+					}
+				}
 				const batched = videos.length > 1;
 				const result = await (batched
 					? contributeCatalogVideoSources(

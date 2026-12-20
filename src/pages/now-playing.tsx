@@ -747,7 +747,7 @@ function TrackHeading({
 				style={morphStyle("--np-artist", true)}
 			>
 				<p
-					className="animate-track-in mt-1 text-base wrap-anywhere text-muted-foreground"
+					className="animate-track-in mt-1 truncate text-base text-muted-foreground"
 					key={`artist-${song.id}`}
 					style={{ animationDelay: "60ms" }}
 				>

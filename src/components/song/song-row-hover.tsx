@@ -26,7 +26,8 @@ export function SongRowHover({
 	songId,
 	children,
 }: {
-	songId: string;
+	/** Omit when the rating controls live in the mobile menu. */
+	songId?: string;
 	children: ReactNode;
 }) {
 	const timerRef = useRef<number | null>(null);
@@ -40,7 +41,7 @@ export function SongRowHover({
 	};
 
 	const schedule = () => {
-		if (timerRef.current !== null) return;
+		if (!songId || timerRef.current !== null) return;
 		timerRef.current = window.setTimeout(() => {
 			timerRef.current = null;
 			loadSongRating(songId);
@@ -66,12 +67,13 @@ export function SongRowHover({
 		setFocused(false);
 	};
 
-	useEffect(
-		() => () => {
+	useEffect(() => {
+		if (!songId) return;
+		return () => {
 			if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-		},
-		[],
-	);
+			timerRef.current = null;
+		};
+	}, [songId]);
 
 	return (
 		<RowHoverContext.Provider value={hovered || focused}>
@@ -100,12 +102,7 @@ export function SongRowRating({ songId }: { songId: string }) {
 	if (!hovered && rating !== "like") return null;
 	return (
 		<div className="flex shrink-0 items-center">
-			<RatingButtons
-				collapse={!hovered}
-				compact
-				lazy
-				songId={songId}
-			/>
+			<RatingButtons collapse={!hovered} compact lazy songId={songId} />
 		</div>
 	);
 }

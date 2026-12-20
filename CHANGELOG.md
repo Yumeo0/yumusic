@@ -6,6 +6,8 @@
 
 ### Improvements
 
+- Search in large playlists responds faster as you type. Browsing and signing in also cause fewer pauses when many songs are waiting for catalog updates.
+
 ### Bug fixes
 
 - Fixed intermittent volume dips and abrupt cutoffs between songs when listening over Bluetooth on Android.

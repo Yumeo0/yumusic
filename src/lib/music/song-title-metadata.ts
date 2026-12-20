@@ -359,17 +359,23 @@ export function songDisplayTitle(
 ) {
 	if (song?.catalogEditedAt)
 		return displayEditedSongTitle(title, mode, song.alternativeTitles, song);
-	const { main, feats, credits } = songTitleParts(
-		title,
-		mode,
-		clean,
-		artist,
-		upload,
-		saved,
-		undefined,
-		song?.alternativeTitles,
-		song,
-	);
+	// Plain display strings don't need version tags or remix classification.
+	const { main, feats, credits } =
+		saved ||
+		song?.alternativeTitles?.length ||
+		song?.alternativeTitleEntries?.length
+			? songTitleParts(
+					title,
+					mode,
+					clean,
+					artist,
+					upload,
+					saved,
+					undefined,
+					song?.alternativeTitles,
+					song,
+				)
+			: formatTitleParts(title, mode, clean, artist, upload);
 	const featured = feats.map((name) => {
 		const credit = findArtistCredit(name, song?.artists);
 		return displayArtistName(

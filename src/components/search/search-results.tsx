@@ -903,11 +903,7 @@ function SearchEntityMenu({
 }) {
 	const { isPinned, togglePinned } = usePinnedPlaylists();
 	if (entry.kind === "artist")
-		return (
-			<ArtistContextMenu artist={{ id: entry.id, name: entry.name }}>
-				{children}
-			</ArtistContextMenu>
-		);
+		return <ArtistContextMenu artist={entry}>{children}</ArtistContextMenu>;
 	return (
 		<PlaylistContextMenu
 			allowDelete={false}

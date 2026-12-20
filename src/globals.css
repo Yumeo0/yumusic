@@ -631,6 +631,29 @@ button[role="switch"]::before {
 	opacity: 0;
 	scale: 0.97;
 }
+
+.media-menu-card {
+	max-height: min(90dvh, calc(100dvh - var(--safe-area-top) - 0.75rem));
+	padding: 0 var(--safe-area-right) var(--safe-area-bottom)
+		var(--safe-area-left);
+	transition-property: opacity, translate;
+}
+.media-menu-card:is([data-starting-style], [data-ending-style]) {
+	scale: 1;
+	translate: 0 100%;
+}
+.media-menu-card [role="menuitem"] {
+	min-height: 3rem;
+	gap: 1rem;
+	padding-inline: 0.875rem;
+	font-size: 0.9375rem;
+}
+.media-menu-card [role="menuitem"] svg {
+	width: 1.25rem;
+	height: 1.25rem;
+	flex-shrink: 0;
+}
+
 /* Explicit component bounds and internal scrolling keep their own behavior. */
 @layer components {
 	.ui-popup[role="dialog"]:not(.ui-fullscreen) {

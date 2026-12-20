@@ -1,3 +1,4 @@
+import { ContextMenu } from "@base-ui/react/context-menu";
 import { ThumbsDown, ThumbsUp } from "lucide-react";
 import { loadSongRating, useSongRating } from "@/lib/stores/song-ratings";
 import { cn } from "@/lib/utils/utils";
@@ -17,12 +18,15 @@ export function RatingButtons({
 	lazy = false,
 	compact = false,
 	collapse = false,
+	menu = false,
 }: {
 	songId: string | null | undefined;
 	className?: string;
 	lazy?: boolean;
 	/** Smaller pair for inline use next to a track's duration. */
 	compact?: boolean;
+	/** Use touch-sized, keyboard-navigable toggles inside a song menu. */
+	menu?: boolean;
 	/**
 	 * Show only the rating that applies first (like, or dislike when the song
 	 * is disliked); the other thumb slides in while the pair is hovered or
@@ -36,7 +40,7 @@ export function RatingButtons({
 	const buttonClass = (active: boolean) =>
 		cn(
 			"grid place-items-center rounded-full transition-all duration-200 active:scale-[0.97] disabled:pointer-events-none disabled:opacity-40",
-			compact ? "size-7" : "size-9",
+			menu ? "size-11" : compact ? "size-7" : "size-9",
 			active
 				? "bg-primary/15 text-primary"
 				: "text-muted-foreground hover:bg-foreground/8 hover:text-foreground",
@@ -44,22 +48,35 @@ export function RatingButtons({
 			// misleading "not rated" while the request is in flight.
 			!loaded && "opacity-60",
 		);
-	const iconClass = compact ? "size-4" : "size-4.5";
+	const iconClass = menu ? "size-5" : compact ? "size-4" : "size-4.5";
 
 	const button = (kind: "like" | "dislike", hidden: boolean) => {
 		const active = rating === kind;
-		const isLike = kind === "like";
+		const Icon = kind === "like" ? ThumbsUp : ThumbsDown;
+		const label = kind === "like" ? "Like" : "Dislike";
+		const icon = <Icon className={cn(iconClass, active && "fill-current")} />;
+		if (menu) {
+			return (
+				<ContextMenu.CheckboxItem
+					aria-label={label}
+					checked={active}
+					className={cn(
+						buttonClass(active),
+						"outline-none data-disabled:opacity-40 data-highlighted:ring-2 data-highlighted:ring-ring",
+					)}
+					data-rating={kind}
+					disabled={busy || !songId}
+					key={kind}
+					label={label}
+					onCheckedChange={() => rate(kind)}
+				>
+					{icon}
+				</ContextMenu.CheckboxItem>
+			);
+		}
 		return (
 			<button
-				aria-label={
-					isLike
-						? active
-							? "Remove like"
-							: "Like"
-						: active
-							? "Remove dislike"
-							: "Dislike"
-				}
+				aria-label={active ? `Remove ${kind}` : label}
 				aria-pressed={active}
 				className={cn(
 					buttonClass(active),
@@ -70,14 +87,10 @@ export function RatingButtons({
 				disabled={busy || !songId}
 				key={kind}
 				onClick={() => rate(kind)}
-				title={isLike ? "Like" : "Dislike"}
+				title={label}
 				type="button"
 			>
-				{isLike ? (
-					<ThumbsUp className={cn(iconClass, active && "fill-current")} />
-				) : (
-					<ThumbsDown className={cn(iconClass, active && "fill-current")} />
-				)}
+				{icon}
 			</button>
 		);
 	};

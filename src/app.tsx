@@ -43,7 +43,7 @@ import { PlaylistContextMenu } from "./components/playlist/playlist-menu";
 import { QueuePanel } from "./components/queue/queue-panel";
 import { LinkPreviewDialog } from "./components/song/link-preview-dialog";
 import { PlayerProvider } from "./contexts/player-context";
-import { hydrateDownloads } from "./lib/downloads/downloads";
+import { restoreDownloads } from "./lib/downloads/downloads";
 import { startCatalogBrowseQueue } from "./lib/music/catalog-browse";
 import { useCatalogAdmin } from "./lib/music/catalog-moderation";
 import {
@@ -117,7 +117,9 @@ function AppShell({
 	// otherwise keep occupying localStorage quota until writes start failing).
 	useEffect(() => {
 		pruneStaleCacheVersions();
-		void hydrateDownloads();
+		void restoreDownloads();
+		window.addEventListener("online", restoreDownloads);
+		return () => window.removeEventListener("online", restoreDownloads);
 	}, []);
 
 	// Pinned entries store their cover URL as it was when pinned; heal it from

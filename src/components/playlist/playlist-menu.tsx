@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { type ComponentType, type ReactNode, useState } from "react";
 import { PlaylistDownloadOffIcon } from "@/components/downloads/playlist-download-off-icon";
+import { MediaContextMenu } from "@/components/ui/media-context-menu";
 import { usePlayer } from "@/contexts/player-context";
 import {
 	playlistDownloadLabel,
@@ -19,7 +20,6 @@ import {
 	usePlaylistDownloaded,
 	usePlaylistDownloadJob,
 } from "@/lib/downloads/downloads";
-import { preventSwipeContextMenu } from "@/lib/motion/swipe-context-menu";
 import type { Song } from "@/lib/music/song";
 import { shuffleFrom } from "@/lib/player/shuffle";
 import { shareLink } from "@/lib/services/share";
@@ -144,100 +144,87 @@ export function PlaylistContextMenu({
 
 	return (
 		<>
-			<ContextMenu.Root onOpenChange={preventSwipeContextMenu}>
-				<ContextMenu.Trigger
-					className={cn(highlight && "context-menu-highlight", className)}
-				>
-					{children}
-				</ContextMenu.Trigger>
-				<ContextMenu.Portal>
-					<ContextMenu.Positioner className="z-90 outline-none" sideOffset={6}>
-						<ContextMenu.Popup className="ui-popup min-w-44 origin-(--transform-origin) rounded-xl border border-foreground/10 bg-popover p-1 text-popover-foreground shadow-xl outline-none">
-							{onEdit && (
-								<MenuItem
-									icon={Pencil}
-									label="Edit playlist"
-									onClick={onEdit}
-								/>
-							)}
-							<MenuItem
-								icon={Shuffle}
-								label="Shuffle play"
-								onClick={shufflePlay}
-							/>
-							{downloadJob ? (
-								<>
-									<MenuItem
-										disabled
-										icon={Loader2}
-										iconClassName="motion-safe:animate-spin"
-										label={playlistDownloadLabel(downloadJob)}
-										onClick={() => undefined}
-									/>
-									<MenuItem
-										icon={Square}
-										label="Stop download"
-										onClick={() => stopPlaylistDownload(playlist.id)}
-									/>
-								</>
-							) : downloaded ? (
-								<MenuItem
-									icon={PlaylistDownloadOffIcon}
-									label={`Stop downloading ${isAlbumId(playlist.id) ? "album" : "playlist"}`}
-									onClick={() => stopPlaylistDownload(playlist.id)}
-								/>
-							) : (
-								<MenuItem
-									icon={Download}
-									label={
-										isAlbumId(playlist.id)
-											? "Download album"
-											: "Download playlist"
-									}
-									onClick={() =>
-										togglePlaylistDownload(
-											playlist.id,
-											playlist.title,
-											songs,
-											songsComplete,
-										)
-									}
-								/>
-							)}
-							<MenuItem
-								icon={Pin}
-								label={isPinned ? "Unpin from sidebar" : "Pin to sidebar"}
-								onClick={onTogglePinned}
-							/>
-							<ContextMenu.Separator className="my-1 h-px bg-foreground/8" />
-							<MenuItem
-								icon={Share2}
-								label={
-									isAlbumId(playlist.id) ? "Share album" : "Share playlist"
-								}
-								onClick={() =>
-									void shareLink({
-										title: playlist.title,
-										url: isAlbumId(playlist.id)
-											? `https://music.youtube.com/browse/${playlist.id}`
-											: `https://music.youtube.com/playlist?list=${rawId}`,
-									})
-								}
-							/>
-							{allowDelete && !isAlbumId(playlist.id) && (
-								<>
-									<ContextMenu.Separator className="my-1 h-px bg-foreground/8" />
-									<MenuItem
-										icon={Trash2}
-										label="Delete playlist"
-										onClick={() => setConfirmOpen(true)}
-									/>
-								</>
-							)}
-						</ContextMenu.Popup>
-					</ContextMenu.Positioner>
-				</ContextMenu.Portal>
-			</ContextMenu.Root>
+			<MediaContextMenu
+				className={className}
+				getDetails={() => ({
+					title: playlist.title,
+					subtitle: isAlbumId(playlist.id) ? "Album" : "Playlist",
+					thumbnail: playlist.thumbnail,
+				})}
+				highlight={highlight}
+				trigger={children}
+			>
+				{onEdit && (
+					<MenuItem icon={Pencil} label="Edit playlist" onClick={onEdit} />
+				)}
+				<MenuItem icon={Shuffle} label="Shuffle play" onClick={shufflePlay} />
+				{downloadJob ? (
+					<>
+						<MenuItem
+							disabled
+							icon={Loader2}
+							iconClassName="motion-safe:animate-spin"
+							label={playlistDownloadLabel(downloadJob)}
+							onClick={() => undefined}
+						/>
+						<MenuItem
+							icon={Square}
+							label="Stop download"
+							onClick={() => stopPlaylistDownload(playlist.id)}
+						/>
+					</>
+				) : downloaded ? (
+					<MenuItem
+						icon={PlaylistDownloadOffIcon}
+						label={`Stop downloading ${isAlbumId(playlist.id) ? "album" : "playlist"}`}
+						onClick={() => stopPlaylistDownload(playlist.id)}
+					/>
+				) : (
+					<MenuItem
+						icon={Download}
+						label={
+							isAlbumId(playlist.id) ? "Download album" : "Download playlist"
+						}
+						onClick={() =>
+							togglePlaylistDownload(
+								playlist.id,
+								playlist.title,
+								songs,
+								songsComplete,
+								playlist.thumbnail,
+							)
+						}
+					/>
+				)}
+				<MenuItem
+					icon={Pin}
+					label={isPinned ? "Unpin from sidebar" : "Pin to sidebar"}
+					onClick={onTogglePinned}
+				/>
+				<ContextMenu.Separator className="my-1 h-px bg-foreground/8" />
+				<MenuItem
+					icon={Share2}
+					label={isAlbumId(playlist.id) ? "Share album" : "Share playlist"}
+					onClick={() =>
+						void shareLink({
+							title: playlist.title,
+							url: isAlbumId(playlist.id)
+								? `https://music.youtube.com/browse/${playlist.id}`
+								: `https://music.youtube.com/playlist?list=${rawId}`,
+						})
+					}
+				/>
+				{allowDelete && !isAlbumId(playlist.id) && (
+					<>
+						<ContextMenu.Separator className="my-1 h-px bg-foreground/8" />
+						<MenuItem
+							icon={Trash2}
+							label="Delete playlist"
+							onClick={() => setConfirmOpen(true)}
+						/>
+					</>
+				)}
+			</MediaContextMenu>
 			<ConfirmDeletePlaylistDialog
 				onOpenChange={setConfirmOpen}
 				open={confirmOpen}

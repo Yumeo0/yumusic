@@ -51,7 +51,7 @@ export function usePlaylistView(id: string, onDelete: () => void) {
 	const publishLoaded = useCallback(
 		(view: PlaylistView) => {
 			publish(view);
-			syncDownloadedPlaylist(id, view.title, view.songs);
+			syncDownloadedPlaylist(id, view.title, view.songs, view.thumbnail);
 		},
 		[id, publish],
 	);
