@@ -1,6 +1,6 @@
 import { type Innertube, Utils, YT } from "youtubei.js/web";
 import { botguardService } from "./botguard-service";
-import { getYoutubeClient } from "./client-session";
+import { ensurePlayer, getYoutubeClient } from "./client-session";
 import type { SongVersion } from "./song-version";
 import { getSongVersion } from "./track-meta";
 
@@ -23,12 +23,10 @@ export async function getSongStream(
 
 	// Both /player and SABR need tokens bound to this video's ID. The native
 	// minter also supplies the visitor context used to attest the request.
-	const poToken = await botguardService.preparePlayback(
-		client,
-		videoId,
-		signal,
-		background,
-	);
+	const [poToken] = await Promise.all([
+		botguardService.preparePlayback(client, videoId, signal, background),
+		ensurePlayer(client),
+	]);
 	signal?.throwIfAborted();
 
 	const playerResponse = await client.actions.execute("/player", {

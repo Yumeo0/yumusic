@@ -78,7 +78,9 @@ export async function prepareTrackSource<T>(
 	{ intent, signal, background, preferKnownVideo }: TrackSourceOptions,
 	prepare: (source: DeckSource) => Promise<T>,
 ): Promise<{ track: LoadedTrack; prepared: T }> {
-	await hydrateDownloads();
+	// A known local file can be attached in the initiating click, before
+	// React renders the new queue. Still await the index on a cold miss.
+	if (!getDownloadEntry(song.id)) await hydrateDownloads();
 	signal.throwIfAborted();
 	const entry = getDownloadEntry(song.id);
 	const fromDownload = async () => {

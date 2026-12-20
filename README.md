@@ -61,11 +61,17 @@ equalizer session support. See [Android audio](docs/android-audio.md) for detail
 ```sh
 bun run build                         # Type-check and build the frontend
 bun run test                          # Run the test suite
+bun run bench --list                  # List desktop benchmarks
+bun run bench startup playback        # Measure selected scenarios
 bun run lint                          # Check formatting and lint rules
 bun run tauri build                   # Build desktop bundles
 bun run build:android                 # Build Android APKs
 bun run release patch --no-push        # Create a local release commit and tag
 ```
+
+Run `bun run bench` for all local desktop benchmarks. See the
+[benchmark guide](docs/benchmarks.md) for individual workloads, live streaming,
+resource counters, and JSON reports.
 
 ## Release notes
 

@@ -1,7 +1,43 @@
 import { expect, mock, spyOn, test } from "bun:test";
 import type { Innertube } from "youtubei.js/web";
 import * as youtubeSession from "./client-session";
-import { getTrackDurations } from "./search";
+import { getTrackDurations, searchAll } from "./search";
+
+test("the results route shares just the latest submitted search for its client", async () => {
+	const search = mock(async (query: string) => ({ query }));
+	const client = { music: { search } } as unknown as Innertube;
+	const other = { music: { search } } as unknown as Innertube;
+	const clock = spyOn(Date, "now").mockReturnValue(100);
+	try {
+		const initial = searchAll(client, "piano");
+		expect(searchAll(client, "piano")).toBe(initial);
+		await initial;
+		expect(searchAll(client, "piano")).toBe(initial);
+		expect(searchAll(other, "piano")).not.toBe(initial);
+		clock.mockReturnValue(30_100);
+		expect(searchAll(client, "piano")).not.toBe(initial);
+		await searchAll(client, "violin");
+		await searchAll(client, "piano");
+		expect(search).toHaveBeenCalledTimes(5);
+	} finally {
+		clock.mockRestore();
+	}
+});
+
+test("a failed search can be retried and cannot evict a newer result", async () => {
+	const delayed = Promise.withResolvers<never>();
+	const search = mock(async () => ({}))
+		.mockRejectedValueOnce(new Error("offline"))
+		.mockReturnValueOnce(delayed.promise);
+	const client = { music: { search } } as unknown as Innertube;
+	await expect(searchAll(client, "piano")).rejects.toThrow("offline");
+	const retry = searchAll(client, "piano");
+	const next = searchAll(client, "violin");
+	delayed.reject(new Error("timeout"));
+	await expect(retry).rejects.toThrow("timeout");
+	expect(searchAll(client, "violin")).toBe(next);
+	expect(search).toHaveBeenCalledTimes(3);
+});
 
 function mockQueueFetch(fetch: Innertube["session"]["http"]["fetch"]) {
 	const client = { session: { http: { fetch } } } as unknown as Innertube;

@@ -2,6 +2,8 @@ import { useSearchParams } from "react-router-dom";
 import { HomeFeed } from "@/components/home/home-feed";
 import { SearchBar } from "@/components/search/search-bar";
 import { cn } from "@/lib/utils/utils";
+import { getYoutubeClient } from "@/lib/youtube/client-session";
+import { searchAll } from "@/lib/youtube/search";
 import SearchResults from "../components/search/search-results";
 
 export default function HomePage() {
@@ -11,6 +13,11 @@ export default function HomePage() {
 	const handleSearch = (next: string) => {
 		const cleaned = next.trim();
 		if (cleaned) {
+			// Start at submit, without issuing searches for partial input.
+			if (cleaned !== query)
+				void getYoutubeClient()
+					.then((client) => searchAll(client, cleaned))
+					.catch(() => undefined);
 			setSearchParams({ q: cleaned });
 		} else {
 			setSearchParams({});

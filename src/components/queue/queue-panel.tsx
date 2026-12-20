@@ -1,6 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ListMusic, ListVideo, Shuffle, X } from "lucide-react";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CoverImage } from "@/components/song/cover-image";
 import { DownloadedBadge } from "@/components/song/downloaded-badge";
 import { SongContextMenu } from "@/components/song/song-menu";
@@ -78,9 +78,12 @@ export function QueuePanel() {
 	// Shuffling mixes only the upcoming tracks, so it needs at least two.
 	const canShuffle = queue.length - currentIndex - 1 > 1;
 
-	// The queue can hold thousands of tracks; only render the visible rows.
-	// The panel stays mounted even when closed (for the drag-follow reveal),
-	// so this keeps its DOM and re-render cost tiny in every state.
+	// Mobile needs the rows while the sheet follows a finger. On desktop
+	// defer them until the first open, then retain scroll and exit animation.
+	const [opened, setOpened] = useState(false);
+	useEffect(() => {
+		if (open) setOpened(true);
+	}, [open]);
 	// The "Autoplay" separator is an extra virtual row between the user queue
 	// and the upcoming radio tracks, shown even while those are still loading
 	// so the queue visibly continues instead of ending at the last item.
@@ -91,6 +94,7 @@ export function QueuePanel() {
 	const rowCount = queue.length + radioTracks.length + autoplayOffset;
 	const scrollRef = useRef<HTMLDivElement>(null);
 	const rowVirtualizer = useVirtualizer({
+		enabled: compact || open || opened,
 		count: rowCount,
 		getScrollElement: () => scrollRef.current,
 		estimateSize: (index) =>

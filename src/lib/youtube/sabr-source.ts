@@ -39,8 +39,16 @@ export async function createSabrAudioSource(
 	const client = proof.context.client;
 	const config = {
 		videoId,
-		fetchFunction: ((input, init) =>
-			youtubeFetch(input, init, proof)) as typeof fetch,
+		fetchFunction: (async (input, init) => {
+			const response = await youtubeFetch(input, init, proof);
+			// The proxy returns 500 on a failed connection. SABR only switches
+			// hosts on a rejected fetch. Leave 4xx responses to its status handling.
+			if (response.status >= 500) {
+				void response.body?.cancel().catch(() => undefined);
+				throw new Error(`SABR media request failed (HTTP ${response.status})`);
+			}
+			return response;
+		}) as typeof fetch,
 		serverAbrStreamingUrl,
 		poToken: proof.token,
 		videoPlaybackUstreamerConfig:

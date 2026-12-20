@@ -31,5 +31,12 @@ export default defineConfig({
 	envPrefix: ["VITE_", "TAURI_"],
 	build: {
 		target: "esnext",
+		// Avoid separate WebView protocol requests for every shared dependency
+		// on launch. Dynamic routes and workers still load independently.
+		rolldownOptions: {
+			output: {
+				codeSplitting: { groups: [{ name: "shell", tags: ["$initial"] }] },
+			},
+		},
 	},
 });

@@ -23,7 +23,7 @@ import { useArtistDisplayName } from "@/lib/utils/use-song-title";
 import { biggestThumb, cn, hiResThumb } from "@/lib/utils/utils";
 import { channelSearchEntries } from "@/lib/youtube/channel-data";
 import { songFromMusicCard, songFromMusicRow } from "@/lib/youtube/music-row";
-import { getTrackDurations } from "@/lib/youtube/search";
+import { getTrackDurations, searchAll } from "@/lib/youtube/search";
 import { getArtistMixSongs } from "@/lib/youtube/track-recommendations";
 import { getYoutubeClient } from "../../lib/youtube/client-session";
 import { videoIdOf } from "../../lib/youtube/youtube.utils";
@@ -434,10 +434,9 @@ export default function SearchResults({ query }: SearchResultsPageProps) {
 					}
 					return;
 				}
-				const search = await youtube.music.search(
-					query,
-					filter ? { type: filter } : {},
-				);
+				const search = await (tab === "all"
+					? searchAll(youtube, query)
+					: youtube.music.search(query, { type: filter }));
 				if (signal.aborted) return;
 				const entries = toEntries(search, tab);
 				cache.current.set(tab, { entries, durationsLoaded: false });

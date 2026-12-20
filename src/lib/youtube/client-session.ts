@@ -1,6 +1,7 @@
 import {
 	Innertube,
 	Platform,
+	Player,
 	type Types,
 	UniversalCache,
 } from "youtubei.js/web";
@@ -78,6 +79,10 @@ export async function getYoutubeClient(
 	pending = Innertube.create({
 		cache: new UniversalCache(false),
 		generate_session_locally: true,
+		// Metadata requests need neither remote config nor a playback script.
+		// A slow or unavailable player must not block browsing.
+		retrieve_innertube_config: false,
+		retrieve_player: false,
 		cookie: desired || undefined,
 		lang: "en",
 		// Bun's `fetch` type carries a required `preconnect` member that the
@@ -103,4 +108,23 @@ export async function getYoutubeClient(
 	clientCache.pending = pending;
 
 	return pending;
+}
+
+const pendingPlayers = new WeakMap<Innertube, Promise<void>>();
+
+/** Downloads, previews and the active deck can all start on the same session. */
+export function ensurePlayer(client: Innertube): Promise<void> {
+	if (client.session.player) return Promise.resolve();
+	const pending = pendingPlayers.get(client);
+	if (pending) return pending;
+	const request = Player.create(
+		client.session.cache,
+		youtubeFetch as typeof fetch,
+	)
+		.then((player) => {
+			client.session.player = player;
+		})
+		.finally(() => pendingPlayers.delete(client));
+	pendingPlayers.set(client, request);
+	return request;
 }

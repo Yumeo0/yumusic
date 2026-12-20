@@ -218,7 +218,7 @@ pub(crate) async fn download(url: &tauri::Url) -> Result<Option<bytes::Bytes>, S
 		url.as_str(),
 		None,
 		async || {
-			let client = super::client().await?;
+			let client = super::client(url.host_str().unwrap_or_default()).await?;
 			Ok(|| client.get(url.clone()))
 		},
 	)
@@ -319,10 +319,7 @@ async fn acquire(target: &str) -> Result<Option<tokio::sync::SemaphorePermit<'st
 }
 
 async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response, String> {
-	request
-		.send()
-		.await
-		.map_err(|error| format!("Upstream request failed: {error:?}"))
+	request.send().await.map_err(super::upstream_error)
 }
 
 async fn fetch(

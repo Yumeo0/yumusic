@@ -1,5 +1,7 @@
 #[cfg(target_os = "android")]
 mod android_activity;
+#[cfg(all(desktop, feature = "benchmarks"))]
+mod benchmarks;
 mod discord;
 mod download_artwork;
 mod downloads;
@@ -24,8 +26,12 @@ use tauri::Manager;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
 	let context = tauri::generate_context!();
+	#[cfg(all(desktop, feature = "benchmarks"))]
+	let (context, benchmark_script) = benchmarks::configure(context);
 	let self_update_supported = cfg!(desktop)
 		&& !(cfg!(target_os = "linux") && std::path::Path::new("/.flatpak-info").exists());
+	#[cfg(all(desktop, feature = "benchmarks"))]
+	let self_update_supported = self_update_supported && benchmark_script.is_empty();
 	// GTK uses the program name for Wayland's app_id. Set it before GTK
 	// initializes so all windows resolve the matching desktop entry.
 	#[cfg(target_os = "linux")]
@@ -62,6 +68,9 @@ pub fn run() {
 		})
 		.plugin(tauri_plugin_opener::init())
 		.plugin(tauri_plugin_os::init());
+
+	#[cfg(all(desktop, feature = "benchmarks"))]
+	let builder = builder.append_invoke_initialization_script(benchmark_script);
 
 	// Self-updating is desktop-only (the plugins don't target Android/iOS).
 	#[cfg(desktop)]
@@ -137,6 +146,8 @@ pub fn run() {
 			Ok(())
 		})
 		.invoke_handler(tauri::generate_handler![
+			#[cfg(all(desktop, feature = "benchmarks"))]
+			benchmarks::benchmark_report,
 			#[cfg(desktop)]
 			wrapped_audio::analyze_wrapped_audio,
 			#[cfg(desktop)]

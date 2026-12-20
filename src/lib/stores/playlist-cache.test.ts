@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import {
 	LIBRARY_CACHE_KEY,
 	PLAYLIST_CACHE_PREFIX,
+	preloadPlaylistView,
 	pruneStaleCacheVersions,
+	readWarmPlaylistView,
 	writeCache,
 } from "./playlist-cache";
 
@@ -52,6 +54,42 @@ function seedEntry(key: string, timestamp: number) {
 }
 
 beforeEach(installLocalStorageStub);
+
+test("navigation shares the cached songs with the playlist page without refreshing their age", () => {
+	const id = "PLpreload";
+	const data = {
+		id,
+		title: "Downloads",
+		subtitle: "",
+		thumbnail: null,
+		complete: true,
+		editable: false,
+		songs: [
+			{
+				id: "local",
+				title: "Track",
+				artist: "Artist",
+				duration: "2:00",
+				thumbnail: "",
+			},
+		],
+	};
+	store.set(
+		PLAYLIST_CACHE_PREFIX + id,
+		JSON.stringify({ timestamp: 123, data }),
+	);
+	const loaded = preloadPlaylistView(id);
+	expect(loaded?.data).toEqual(data);
+	expect(readWarmPlaylistView(id)?.data).toBe(loaded?.data);
+	expect(preloadPlaylistView(id)?.timestamp).toBe(123);
+});
+
+test("a missing or malformed playlist cannot be promoted to the warm cache", () => {
+	expect(preloadPlaylistView("PLmissing")).toBeNull();
+	seedEntry(`${PLAYLIST_CACHE_PREFIX}PLmalformed`, 123);
+	expect(preloadPlaylistView("PLmalformed")).toBeNull();
+	expect(readWarmPlaylistView("PLmalformed")).toBeNull();
+});
 
 describe("writeCache quota recovery", () => {
 	test("evicts the oldest playlist cache and stores the new one", () => {

@@ -16,6 +16,7 @@ import {
 	Route,
 	Routes,
 	useLocation,
+	useMatch,
 	useNavigate,
 } from "react-router-dom";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -42,8 +43,8 @@ import { Player } from "./components/player/player";
 import { PlaylistContextMenu } from "./components/playlist/playlist-menu";
 import { QueuePanel } from "./components/queue/queue-panel";
 import { LinkPreviewDialog } from "./components/song/link-preview-dialog";
-import { PlayerProvider } from "./contexts/player-context";
-import { restoreDownloads } from "./lib/downloads/downloads";
+import { PlayerProvider, usePlayer } from "./contexts/player-context";
+import { restoreDownloads, useDownloads } from "./lib/downloads/downloads";
 import { startCatalogBrowseQueue } from "./lib/music/catalog-browse";
 import { useCatalogAdmin } from "./lib/music/catalog-moderation";
 import {
@@ -51,12 +52,15 @@ import {
 	usePinnedPlaylists,
 } from "./lib/stores/pinned";
 import {
+	preloadPlaylistView,
 	pruneStaleCacheVersions,
 	readLibraryCache,
 } from "./lib/stores/playlist-cache";
 import { useSettings } from "./lib/stores/settings";
 import { IS_MOBILE, proxiedImageUrl } from "./lib/utils/tauri";
 import { cn } from "./lib/utils/utils";
+import { ensurePlayer, getYoutubeClient } from "./lib/youtube/client-session";
+import { getHomeFeed } from "./lib/youtube/home-feed-cache";
 import { canonicalPlaylistId } from "./lib/youtube/playlist-id";
 import { useYouTubeSession } from "./lib/youtube/use-youtube-session";
 import HomePage from "./pages/home";
@@ -90,9 +94,30 @@ function Layout() {
 	const account = useYouTubeSession();
 	return (
 		<PlayerProvider>
+			<PlaylistPreload />
 			<AppShell {...account} />
 		</PlayerProvider>
 	);
+}
+
+// Overlap preparation with the playlist route. Only read audio from disk.
+// For online playback the shared player script can load before a song is
+// chosen, but no track is requested or played until the user selects one.
+function PlaylistPreload() {
+	const id = useMatch("/playlists/:id")?.params.id;
+	const { currentSong, preloadFile } = usePlayer();
+	const { entries } = useDownloads();
+	useEffect(() => {
+		if (!id || currentSong) return;
+		const first = preloadPlaylistView(id)?.data.songs[0];
+		const file = first && entries.get(first.id);
+		if (file) return preloadFile(file.path);
+		if (navigator.onLine)
+			void getYoutubeClient()
+				.then(ensurePlayer)
+				.catch(() => undefined);
+	}, [id, currentSong, entries, preloadFile]);
+	return null;
 }
 
 function AppShell({
@@ -446,6 +471,11 @@ function App() {
 	);
 }
 
+// Overlap the first request with mounting the shell. HomeFeed subscribes to
+// the same cache and handles errors. Don't fetch on search or deep links.
+if (navigator.onLine && ["", "#/", "#/home"].includes(location.hash)) {
+	void getHomeFeed().catch(() => undefined);
+}
 const root = createRoot(document.body);
 root.render(
 	<div style={{ isolation: "isolate" }}>

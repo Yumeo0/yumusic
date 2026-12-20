@@ -80,6 +80,7 @@ interface PlayerContextType {
 	play: (song: Song, queue?: Song[]) => void;
 	/** Replaces the queue with `songs` and starts playing at `index`. */
 	playQueue: (songs: Song[], index: number) => void;
+	preloadFile: (path: string) => (() => void) | undefined;
 	playingVideoId: string | null;
 	queue: Song[];
 	currentIndex: number;
@@ -321,6 +322,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 	if (decksRef.current.length === 0) {
 		decksRef.current = [new PlaybackDeck(deckARef), new PlaybackDeck(deckBRef)];
 	}
+	const preloadFile = useCallback((path: string) => {
+		if (!listenRoom.getSnapshot().role)
+			return decksRef.current[activeDeckRef.current].preloadFile(path);
+	}, []);
 	const crossfadeRef = useRef<CrossfadeState | null>(null);
 	const crossfadeRafRef = useRef<number | null>(null);
 	const updateCrossfadeRef = useRef<() => void>(() => undefined);
@@ -1055,7 +1060,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 	 */
 	const playQueue = useCallback(
 		async (songs: Song[], index: number) => {
-			songs = songs.map(attributeLocal);
+			if (listenRoom.getSnapshot().role === "host")
+				songs = songs.map(attributeLocal);
 			const song = songs[index];
 			if (!song) return;
 			// The entry may resolve to its album track: match and queue that.
@@ -1405,6 +1411,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 				songs ? selectionAction([song, ...songs], 0) : { type: "play", song },
 			),
 			playQueue: localControl(playQueue, selectionAction),
+			preloadFile,
 			playingVideoId,
 			queue,
 			currentIndex,
@@ -1474,6 +1481,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 			activeMedia,
 			play,
 			playQueue,
+			preloadFile,
 			playingVideoId,
 			queue,
 			currentIndex,

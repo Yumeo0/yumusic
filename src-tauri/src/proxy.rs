@@ -5,24 +5,34 @@ use crate::download_artwork::ArtworkStore;
 use serde_json::Value;
 use tauri::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode};
 use tauri::{Manager, Runtime, UriSchemeContext, UriSchemeResponder};
+use tokio::sync::OnceCell;
 
 #[path = "proxy_artwork.rs"]
 pub(crate) mod artwork;
 
 const ALLOWED_HEADERS: &str = "Origin, X-Requested-With, Content-Type, Accept, Authorization, x-goog-visitor-id, x-goog-api-key, x-origin, x-youtube-client-version, x-youtube-client-name, x-goog-api-format-version, x-goog-authuser, x-user-agent, Accept-Language, X-Goog-FieldMask, Range, Referer, Cookie, X-Proxy-Headers, X-Proxy-Body";
 
-async fn client() -> Result<&'static reqwest::Client, String> {
-	static CLIENT: tokio::sync::OnceCell<reqwest::Client> = tokio::sync::OnceCell::const_new();
-	CLIENT
-		.get_or_try_init(|| async {
-			super::http_client::builder()
-				.await?
-				.pool_max_idle_per_host(2)
-				.pool_idle_timeout(Duration::from_secs(30))
-				.build()
-				.map_err(|e| e.to_string())
-		})
-		.await
+async fn client(host: &str) -> Result<&'static reqwest::Client, String> {
+	static CLIENT: OnceCell<reqwest::Client> = OnceCell::const_new();
+	static MEDIA_CLIENT: OnceCell<reqwest::Client> = OnceCell::const_new();
+	let media = host.ends_with(".googlevideo.com");
+	let pool = if media { &MEDIA_CLIENT } else { &CLIENT };
+	pool.get_or_try_init(|| async {
+		let mut builder = super::http_client::builder().await?;
+		if media {
+			// Leave room for SABR to switch hosts before the deck's 30s
+			// startup deadline without cutting off a progressing transfer.
+			builder = builder
+				.connect_timeout(Duration::from_secs(5))
+				.read_timeout(Duration::from_secs(10));
+		}
+		builder
+			.pool_max_idle_per_host(2)
+			.pool_idle_timeout(Duration::from_secs(30))
+			.build()
+			.map_err(|e| e.to_string())
+	})
+	.await
 }
 
 #[cfg(test)]
@@ -32,7 +42,28 @@ mod tests {
 	#[test]
 	fn https_client_initializes_without_panicking() {
 		// A providerless TLS backend compiles but panics on the first proxy request.
-		tauri::async_runtime::block_on(super::client()).expect("proxy HTTP client");
+		tauri::async_runtime::block_on(client("www.youtube.com")).expect("proxy HTTP client");
+	}
+
+	#[test]
+	fn stalled_media_connection_times_out_before_playback_and_redacts_the_query() {
+		tauri::async_runtime::block_on(async {
+			// The listening socket completes TCP but never answers the TLS handshake.
+			let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+			let address = listener.local_addr().unwrap();
+			let request = client("rr4.googlevideo.com")
+				.await
+				.unwrap()
+				.post(format!("https://{address}/videoplayback?sig=private"));
+			let error = tokio::time::timeout(Duration::from_secs(8), request.send())
+				.await
+				.expect("a stalled media connection should leave time for fallback")
+				.unwrap_err();
+			assert!(error.is_timeout());
+			let message = upstream_error(error);
+			assert!(message.contains("127.0.0.1"));
+			assert!(!message.contains("private"));
+		});
 	}
 
 	#[test]
@@ -328,7 +359,7 @@ async fn prepare_upstream<'a>(
 	};
 
 	let method = request.method().clone();
-	let client = client().await?;
+	let client = client(host).await?;
 	Ok(move || {
 		let request = client
 			.request(method.clone(), target)
@@ -339,6 +370,20 @@ async fn prepare_upstream<'a>(
 			request.body(body.clone())
 		}
 	})
+}
+
+fn upstream_error(error: reqwest::Error) -> String {
+	// Both the log and the WebView receive this message. Signed playback
+	// URLs contain the listener's IP address and temporary credentials.
+	let host = error
+		.url()
+		.and_then(|url| url.host_str())
+		.unwrap_or("unknown host")
+		.to_owned();
+	format!(
+		"Upstream request failed for {host}: {:?}",
+		error.without_url()
+	)
 }
 
 async fn read_upstream(
@@ -369,7 +414,7 @@ async fn read_upstream(
 		}
 	}
 
-	let bytes = upstream_response.bytes().await.map_err(|e| e.to_string())?;
+	let bytes = upstream_response.bytes().await.map_err(upstream_error)?;
 	let mut response = Response::new(bytes);
 	*response.status_mut() = status;
 	*response.headers_mut() = passthrough;

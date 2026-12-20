@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as core from "@tauri-apps/api/core";
 import { NATIVE_AUDIO_EVENT, NativeAudioElement } from "./native-audio";
 import { PlaybackDeck } from "./playback-deck";
 
@@ -133,6 +134,63 @@ test("readiness from a superseded file cannot complete or reset its replacement"
 	} finally {
 		deck.reset();
 		media.dispose();
+	}
+});
+
+test("a local preload is released on navigation and claimed only by a matching selection", async () => {
+	const convert = spyOn(core, "convertFileSrc").mockImplementation(
+		(path) => `asset://${path}`,
+	);
+	const media = Object.assign(new EventTarget(), {
+		src: "",
+		preload: "",
+		readyState: 0,
+		paused: true,
+		volume: 0,
+		pause() {
+			this.paused = true;
+		},
+		load() {
+			this.readyState = 0;
+		},
+		removeAttribute(name: "src" | "preload") {
+			this[name] = "";
+		},
+		async play() {
+			this.paused = false;
+		},
+	});
+	const deck = new PlaybackDeck({
+		current: media as unknown as HTMLVideoElement,
+	});
+	try {
+		const leave = deck.preloadFile("first.m4a");
+		expect(media.paused).toBe(true);
+		expect(media.preload).toBe("auto");
+		leave?.();
+		expect(media.src).toBe("");
+		const cleanup = deck.preloadFile(local.path);
+		media.readyState = 4;
+		deck.reset({ replacing: true });
+		const playing = deck.mount(local, { ...prepare, autoPlay: true });
+		cleanup?.();
+		expect(media.readyState).toBe(4);
+		expect(media.paused).toBe(false);
+		await playing;
+		expect(media.src).toBe("asset://download.m4a");
+		expect(deck.preloadFile("other.m4a")).toBeUndefined();
+		deck.reset();
+		const stale = deck.preloadFile("other.m4a");
+		const different = deck.mount(local, prepare);
+		stale?.();
+		expect(media.src).toBe("asset://download.m4a");
+		media.readyState = 4;
+		media.dispatchEvent(new Event("canplay"));
+		await different;
+		expect(media.paused).toBe(true);
+	} finally {
+		convert.mockRestore();
+		deck.reset();
 	}
 });
 

@@ -29,11 +29,32 @@ interface MountOptions {
 
 export class PlaybackDeck {
 	#mount: { controller: AbortController; ready: boolean } | null = null;
+	#preload: { path: string } | null = null;
 
 	constructor(readonly ref: RefObject<PlaybackMedia | null>) {}
 
 	get ready() {
 		return this.#mount?.ready ?? false;
+	}
+
+	/** Prime only an unused browser deck. Never replace playback or a crossfade. */
+	preloadFile(path: string) {
+		const media = this.ref.current;
+		if (
+			!media ||
+			media instanceof NativeAudioElement ||
+			this.#mount ||
+			media.src
+		)
+			return;
+		const preload = { path };
+		this.#preload = preload;
+		media.preload = "auto";
+		media.src = convertFileSrc(path);
+		return () => {
+			// A click may already have claimed the file for playback.
+			if (this.#preload === preload) this.reset();
+		};
 	}
 
 	async play() {
@@ -54,6 +75,9 @@ export class PlaybackDeck {
 	}
 
 	reset(options?: { replacing: boolean }) {
+		// mount() can reuse the pending local file on a direct selection.
+		if (options?.replacing && this.#preload) return;
+		this.#preload = null;
 		const mount = this.#mount;
 		this.#mount = null;
 		mount?.controller.abort();
@@ -62,6 +86,8 @@ export class PlaybackDeck {
 		// Native load() sends stop. A separate pause would undo a completed fade.
 		if (!(media instanceof NativeAudioElement)) media.pause();
 		if (media.src) {
+			if (!(media instanceof NativeAudioElement))
+				media.removeAttribute("preload");
 			media.removeAttribute("src");
 			if (media instanceof NativeAudioElement) media.load(options?.replacing);
 			else media.load();
@@ -71,7 +97,12 @@ export class PlaybackDeck {
 	async mount(source: DeckSource, options: MountOptions) {
 		const media = this.ref.current;
 		if (!media) throw new Error("This track is unavailable on this device.");
-		this.reset();
+		const reuse =
+			source.kind === "file" &&
+			this.#preload?.path === source.path &&
+			!media.error;
+		if (reuse) this.#preload = null;
+		else this.reset();
 		const controller = new AbortController();
 		const mount = { controller, ready: false };
 		this.#mount = mount;
@@ -90,6 +121,11 @@ export class PlaybackDeck {
 		media.addEventListener("error", () => fail(mediaError(media)), { signal });
 		media.volume = options.volume();
 		try {
+			const playImmediately =
+				source.kind === "file" &&
+				!native &&
+				options.autoPlay &&
+				!options.previewStart;
 			if (source.kind === "file") {
 				if (native) {
 					await media.mountFile(
@@ -98,6 +134,8 @@ export class PlaybackDeck {
 						readiness,
 						options.autoPlay,
 					);
+				} else if (reuse) {
+					media.removeAttribute("preload");
 				} else {
 					media.src = convertFileSrc(source.path);
 					media.load();
@@ -120,7 +158,7 @@ export class PlaybackDeck {
 					})
 					.catch(fail);
 			}
-			await waitForPlayable(
+			const ready = waitForPlayable(
 				media,
 				readiness,
 				source.kind === "stream" &&
@@ -128,13 +166,17 @@ export class PlaybackDeck {
 					? PREVIEW_START_BUFFER_SECONDS
 					: 0,
 			);
+			// Start decoding and opening the audio output together. play() itself
+			// waits for playable data, and can reject early on a gesture policy.
+			if (playImmediately) await Promise.all([ready, this.play()]);
+			else await ready;
 			const start = options.previewStart;
 			if (start && start < (media.duration || Infinity)) {
 				if (native) await media.seek(start);
 				else media.currentTime = start;
 				await waitForPlayable(media, readiness, 0, start);
 			}
-			if (options.autoPlay && !native) {
+			if (options.autoPlay && !native && !playImmediately) {
 				media.volume = options.volume();
 				await this.play();
 			}

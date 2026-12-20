@@ -1,0 +1,10 @@
+[package]
+name = "yumusic-sampler"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+publish = false
+
+[dependencies]
+serde_json = "1"
+sysinfo = { version = "0.40.5", default-features = false, features = ["system", "gpu"] }

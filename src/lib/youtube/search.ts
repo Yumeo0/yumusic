@@ -1,4 +1,25 @@
+import type { Innertube } from "youtubei.js/web";
 import { getYoutubeClient } from "./client-session";
+
+type MusicSearch = ReturnType<Innertube["music"]["search"]>;
+const recentSearch = new WeakMap<
+	Innertube,
+	{ query: string; results: MusicSearch; expires: number }
+>();
+
+/** Share a submitted query with its route, including a quick trip back from a result. */
+export function searchAll(client: Innertube, query: string): MusicSearch {
+	const recent = recentSearch.get(client);
+	if (recent?.query === query && recent.expires > Date.now())
+		return recent.results;
+	const results = client.music.search(query, {});
+	recentSearch.set(client, { query, results, expires: Date.now() + 30_000 });
+	void results.catch(() => {
+		if (recentSearch.get(client)?.results === results)
+			recentSearch.delete(client);
+	});
+	return results;
+}
 
 /** Ids one bulk queue request takes; more than a search list holds anyway. */
 export const TRACK_DURATION_BATCH_SIZE = 50;

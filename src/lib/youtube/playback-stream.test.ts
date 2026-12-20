@@ -58,7 +58,11 @@ function stubPlayback(
 	const execute = mock((_: string, { videoId }: { videoId: string }) =>
 		requestTrack(videoId),
 	);
-	const client = { music: { getUpNext }, actions: { execute }, session: {} };
+	const client = {
+		music: { getUpNext },
+		actions: { execute },
+		session: { player: {} },
+	};
 	spyOn(session, "getYoutubeClient").mockResolvedValue(
 		client as unknown as Innertube,
 	);

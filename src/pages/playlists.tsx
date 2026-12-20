@@ -158,7 +158,7 @@ function PlaylistDetailsView({
 	sort: PlaylistSort;
 }) {
 	const navigate = useNavigate();
-	const { play, playQueue, addToQueue, currentSong } = usePlayer();
+	const { playQueue, addToQueue, currentSong } = usePlayer();
 	const { isPlaying } = usePlayerControls();
 	const showRowRatings = !useMediaMenuCard();
 	const onDelete = useCallback(
@@ -450,7 +450,7 @@ function PlaylistDetailsView({
 							disabled={songs.length === 0}
 							onClick={() => {
 								const shuffled = shuffleFrom(songs, 0);
-								play(shuffled[0], shuffled.slice(1));
+								playQueue(shuffled, 0);
 							}}
 							title="Shuffle play"
 							type="button"
@@ -462,7 +462,7 @@ function PlaylistDetailsView({
 							className="grid size-11 place-items-center rounded-full bg-primary text-primary-foreground shadow-[0_4px_16px_-4px_color-mix(in_oklab,var(--primary)_60%,transparent)] transition-all duration-200 hover:brightness-110 active:scale-95 disabled:pointer-events-none disabled:opacity-40"
 							disabled={songs.length === 0}
 							onClick={() => {
-								play(playOrder[0], playOrder.slice(1));
+								playQueue(playOrder, 0);
 							}}
 							title="Play all"
 							type="button"

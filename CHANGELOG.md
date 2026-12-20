@@ -7,10 +7,12 @@
 ### Improvements
 
 - Search in large playlists responds faster as you type. Browsing and signing in also cause fewer pauses when many songs are waiting for catalog updates.
+- Downloaded songs start faster and use less CPU and GPU during playback. Online search results and Home recommendations load faster, too.
 
 ### Bug fixes
 
 - Fixed intermittent volume dips and abrupt cutoffs between songs when listening over Bluetooth on Android.
+- Fixed an issue that could prevent songs from starting when a YouTube server timed out. YuMusic now tries a backup server when available.
 
 ## [1.3.0] - 2026-12-13
 

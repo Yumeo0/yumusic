@@ -166,6 +166,20 @@ export function readPlaylistView(id: string) {
 	return saved.timestamp >= legacy.timestamp ? saved : legacy;
 }
 
+/** Let the player and the lazy playlist page share one storage read on navigation. */
+export function preloadPlaylistView(id: string) {
+	const warm = readWarmPlaylistView(id);
+	if (warm) return warm;
+	const saved = readPlaylistView(id);
+	if (!Array.isArray(saved?.data?.songs)) return null;
+	warmPlaylistViews.set(canonicalPlaylistId(id), {
+		...saved,
+		libraryRevision: getLibraryRevision(),
+		revision: playlistRevision(id),
+	});
+	return saved;
+}
+
 export function writePlaylistView(
 	id: string,
 	view: PlaylistView,
